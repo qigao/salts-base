@@ -68,5 +68,27 @@ install(TARGETS native_io EXPORT SaltsBaseTargets
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 if(BUILD_TESTS)
+  if(NOT CMAKE_CROSSCOMPILING AND
+     (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin"))
+    # Source-identical native runtime, compiled only for the kernel dispatch
+    # test. Neither this archive nor its private hook is installed/exported.
+    add_library(native_io_kernel_test_runtime STATIC
+      ${native_io_sources} ${native_io_backend_sources})
+    target_compile_features(native_io_kernel_test_runtime PUBLIC c_std_11)
+    set_target_properties(native_io_kernel_test_runtime PROPERTIES
+      C_EXTENSIONS OFF FOLDER "native-io/tests")
+    target_compile_definitions(native_io_kernel_test_runtime PRIVATE
+      $<TARGET_PROPERTY:native_io,COMPILE_DEFINITIONS>
+      SALTS_NATIVE_IO_KERNEL_TEST_HOOK=1)
+    target_compile_options(native_io_kernel_test_runtime PRIVATE
+      $<TARGET_PROPERTY:native_io,COMPILE_OPTIONS>)
+    target_include_directories(native_io_kernel_test_runtime PUBLIC
+      "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(native_io_kernel_test_runtime
+      PUBLIC Salts::Core PRIVATE Salts::Coroutine)
+    if(WIN32)
+      target_link_libraries(native_io_kernel_test_runtime PRIVATE ws2_32)
+    endif()
+  endif()
   add_subdirectory(tests)
 endif()
