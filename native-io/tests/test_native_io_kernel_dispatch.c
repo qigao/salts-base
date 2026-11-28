@@ -25,6 +25,7 @@ static socket_t open_socket(void) {
 #else
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <unistd.h>
 typedef int socket_t;
 typedef socklen_t addr_length_t;
@@ -78,7 +79,7 @@ static void make_pair(socket_t *receiver, socket_t *peer) {
   socket_t listener = open_socket();
   assert(listener != INVALID_FD);
   address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  assert(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
   address.sin_port = 0;
   assert(bind(listener, (const struct sockaddr *)&address, length) == 0);
   assert(listen(listener, 1) == 0);
