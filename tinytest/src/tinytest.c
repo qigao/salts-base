@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <time.h>
 
@@ -31,6 +32,8 @@
 #include <sys/stat.h>
 #else
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -271,55 +274,71 @@ int tt_is_dir(const char *path) {
 #endif
 }
 
+/* Reserve the actual returned path. Creating an unsuffixed reservation and
+ * then renaming it with replacement permits two live callers to alias. The
+ * process-local sequence supplies candidates; exclusive OS creation is the
+ * ownership boundary, including stale files from a reused process ID. */
+static atomic_ullong ttest_temp_file_sequence__ = 0;
+
+static int ttest_create_temp_file_exclusive__(const char *path) {
+#ifdef _WIN32
+  HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                            FILE_ATTRIBUTE_NORMAL, NULL);
+  if (file == INVALID_HANDLE_VALUE) {
+    DWORD error = GetLastError();
+    return (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) ? 0 : -1;
+  }
+  if (!CloseHandle(file)) {
+    DeleteFileA(path);
+    return -1;
+  }
+#else
+  int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  if (fd < 0) return errno == EEXIST ? 0 : -1;
+  if (close(fd) != 0) {
+    unlink(path);
+    return -1;
+  }
+#endif
+  return 1;
+}
+
 char *tt_make_temp_file(const char *prefix, const char *suffix) {
   const char *name_prefix = prefix ? prefix : "tt";
   const char *name_suffix = suffix ? suffix : "";
 #ifdef _WIN32
-  char base[MAX_PATH];
-  char file[MAX_PATH];
-  if (GetTempPathA((DWORD)sizeof(base), base) == 0) return NULL;
-  if (GetTempFileNameA(base, name_prefix, 0, file) == 0) return NULL;
-  if (name_suffix[0]) {
-    char renamed[MAX_PATH];
-    size_t file_length = strlen(file);
-    int strip_tmp =
-        (file_length >= 4 && strcmp(file + file_length - 4, ".tmp") == 0) ? 4 : 0;
-    snprintf(renamed, sizeof(renamed), "%.*s%s", (int)(file_length - strip_tmp), file,
-             name_suffix);
-    if (!MoveFileExA(file, renamed, MOVEFILE_REPLACE_EXISTING)) {
-      DeleteFileA(file);
-      return NULL;
-    }
-    strncpy(file, renamed, sizeof(file) - 1);
-    file[sizeof(file) - 1] = '\0';
-  }
-  return _strdup(file);
+  char directory[MAX_PATH];
+  char path[MAX_PATH];
+  DWORD length = GetTempPathA((DWORD)sizeof(directory), directory);
+  if (length == 0 || length >= (DWORD)sizeof(directory)) return NULL;
+  const char *separator = "";
+  unsigned long pid = (unsigned long)GetCurrentProcessId();
 #else
   char *directory = tt_temp_dir();
   char path[512];
-  int fd;
   if (!directory) return NULL;
-  snprintf(path, sizeof(path), "%s/%sXXXXXX", directory, name_prefix);
-  fd = mkstemp(path);
-  if (fd < 0) {
-    free(directory);
-    return NULL;
-  }
-  close(fd);
-  if (name_suffix[0]) {
-    char renamed[512];
-    snprintf(renamed, sizeof(renamed), "%s%s", path, name_suffix);
-    if (rename(path, renamed) == 0) {
-      free(directory);
-      return ttest_strdup__(renamed);
-    }
-    unlink(path);
-    free(directory);
-    return NULL;
-  }
-  free(directory);
-  return ttest_strdup__(path);
+  const char *separator = "/";
+  unsigned long pid = (unsigned long)getpid();
 #endif
+  char *result = NULL;
+  for (;;) {
+    unsigned long long sequence = atomic_fetch_add_explicit(
+        &ttest_temp_file_sequence__, 1ULL, memory_order_relaxed);
+    int length = snprintf(path, sizeof(path), "%s%s%s-%lu-%llu%s",
+                          directory, separator, name_prefix, pid, sequence,
+                          name_suffix);
+    if (length < 0 || (size_t)length >= sizeof(path)) break;
+    int status = ttest_create_temp_file_exclusive__(path);
+    if (status == 0) continue; /* Name collision, not an I/O retry. */
+    if (status < 0) break;
+    result = ttest_strdup__(path);
+    if (!result) tt_remove_file(path);
+    break;
+  }
+#ifndef _WIN32
+  free(directory);
+#endif
+  return result;
 }
 
 char *tt_make_temp_dir(const char *prefix) {
