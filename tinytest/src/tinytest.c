@@ -18,7 +18,6 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdatomic.h>
 #include <string.h>
 #include <time.h>
 
@@ -34,6 +33,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -278,7 +278,20 @@ int tt_is_dir(const char *path) {
  * then renaming it with replacement permits two live callers to alias. The
  * process-local sequence supplies candidates; exclusive OS creation is the
  * ownership boundary, including stale files from a reused process ID. */
+#ifdef _WIN32
+static DECLSPEC_ALIGN(8) volatile LONG64 ttest_temp_file_sequence__ = 0;
+#else
 static atomic_ullong ttest_temp_file_sequence__ = 0;
+#endif
+
+static unsigned long long ttest_next_temp_file_sequence__(void) {
+#ifdef _WIN32
+  return (unsigned long long)InterlockedIncrement64(&ttest_temp_file_sequence__);
+#else
+  return atomic_fetch_add_explicit(&ttest_temp_file_sequence__, 1ULL,
+                                   memory_order_relaxed) + 1ULL;
+#endif
+}
 
 static int ttest_create_temp_file_exclusive__(const char *path) {
 #ifdef _WIN32
@@ -309,8 +322,8 @@ char *tt_make_temp_file(const char *prefix, const char *suffix) {
 #ifdef _WIN32
   char directory[MAX_PATH];
   char path[MAX_PATH];
-  DWORD length = GetTempPathA((DWORD)sizeof(directory), directory);
-  if (length == 0 || length >= (DWORD)sizeof(directory)) return NULL;
+  DWORD directory_length = GetTempPathA((DWORD)sizeof(directory), directory);
+  if (directory_length == 0 || directory_length >= (DWORD)sizeof(directory)) return NULL;
   const char *separator = "";
   unsigned long pid = (unsigned long)GetCurrentProcessId();
 #else
@@ -322,8 +335,7 @@ char *tt_make_temp_file(const char *prefix, const char *suffix) {
 #endif
   char *result = NULL;
   for (;;) {
-    unsigned long long sequence = atomic_fetch_add_explicit(
-        &ttest_temp_file_sequence__, 1ULL, memory_order_relaxed);
+    unsigned long long sequence = ttest_next_temp_file_sequence__();
     int length = snprintf(path, sizeof(path), "%s%s%s-%lu-%llu%s",
                           directory, separator, name_prefix, pid, sequence,
                           name_suffix);
