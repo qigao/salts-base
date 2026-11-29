@@ -70,5 +70,26 @@ cmake_add_test(saltsbase_native_io_socket_cpp_test SOURCES test_native_io_socket
 set_tests_properties(saltsbase_native_io_socket_test saltsbase_native_io_socket_cpp_test
   PROPERTIES TIMEOUT 45)
 
+if(TARGET native_io_kernel_test_runtime)
+  add_executable(saltsbase_native_io_kernel_dispatch_test test_native_io_kernel_dispatch.c)
+  target_link_libraries(saltsbase_native_io_kernel_dispatch_test PRIVATE native_io_kernel_test_runtime)
+  target_include_directories(saltsbase_native_io_kernel_dispatch_test PRIVATE
+    "${PROJECT_SOURCE_DIR}/native-io/src")
+  target_compile_definitions(saltsbase_native_io_kernel_dispatch_test PRIVATE
+    SALTS_NATIVE_IO_KERNEL_TEST_HOOK=1)
+  set_target_properties(saltsbase_native_io_kernel_dispatch_test PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF FOLDER "native-io/tests")
+  if(WIN32)
+    target_compile_definitions(saltsbase_native_io_kernel_dispatch_test PRIVATE
+      WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0600)
+    target_link_libraries(saltsbase_native_io_kernel_dispatch_test PRIVATE ws2_32)
+  else()
+    target_compile_definitions(saltsbase_native_io_kernel_dispatch_test PRIVATE
+      _POSIX_C_SOURCE=200809L)
+  endif()
+  add_test(NAME saltsbase.native_io_kernel_dispatch COMMAND saltsbase_native_io_kernel_dispatch_test)
+  set_tests_properties(saltsbase.native_io_kernel_dispatch PROPERTIES TIMEOUT 60)
+endif()
+
 get_property(_native_io_tests DIRECTORY PROPERTY TESTS)
 set_tests_properties(${_native_io_tests} PROPERTIES LABELS native_io)

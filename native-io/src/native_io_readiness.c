@@ -3,6 +3,9 @@
 #endif
 
 #include "native_io_readiness.h"
+#ifdef SALTS_NATIVE_IO_KERNEL_TEST_HOOK
+#include "native_io_kernel_test.h"
+#endif
 #include "native_io_accept_escrow.h"
 
 #include <core/clock.h>
@@ -1070,6 +1073,12 @@ static int readiness_observe(io_impl *base, native_io_completion *events,
       return SALTS_OK;
     }
     if (status != SALTS_OK) return status;
+#ifdef SALTS_NATIVE_IO_KERNEL_TEST_HOOK
+    /* Same-owner test seam: after the real driver wait, before dispatch.
+     * Never compiled into the shipped native_io archive. */
+    if (ready_count != 0u)
+      salts_native_io_test_before_ready_dispatch(base, impl->ready_events, ready_count);
+#endif
     for (size_t cursor = 0u; cursor < ready_count; ++cursor) {
       const io_ready_event *ready = &impl->ready_events[cursor];
       if ((ready->interests & SALTS_IO_READY_WAKE) != 0u) {
