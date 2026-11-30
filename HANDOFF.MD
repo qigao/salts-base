@@ -51,6 +51,10 @@ generator rejects the mismatch before emitting Ninja rules.
 The generator tasks use the restored re2c and Lemon packages specified by
 the repository locks. Use `SALTS_BUILD_RE2C_ROOT` and
 `SALTS_BUILD_LEMON_ROOT` to select a different location for those packages.
+Native Windows ARM64 CI uses the published Slate 0.1.20 ARM64 archive. The
+LLVM-MinGW thread benchmark imports WinPthreads. Its manifest stages the
+target architecture's `libwinpthread-1.dll` next to the executable so it can
+start without resolving a different architecture's DLL from `PATH`.
 Slate checks the pinned Unicode 17 data and validates the restored
 conformance fixtures against `unicode/data/sources.lock.json` before running
 the corresponding tests.

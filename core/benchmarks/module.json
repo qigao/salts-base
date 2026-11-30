@@ -67,6 +67,18 @@
               "pthread"
             ]
           }
+        },
+        {
+          "when": { "driver": "llvm-mingw", "arch": "x64" },
+          "runtimeBins": [
+            "${envPath:LLVM_MINGW_ROOT}/x86_64-w64-mingw32/bin/libwinpthread-1.dll"
+          ]
+        },
+        {
+          "when": { "driver": "llvm-mingw", "arch": "arm64" },
+          "runtimeBins": [
+            "${envPath:LLVM_MINGW_ROOT}/aarch64-w64-mingw32/bin/libwinpthread-1.dll"
+          ]
         }
       ],
       "test": {
