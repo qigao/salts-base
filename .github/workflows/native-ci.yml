@@ -495,8 +495,8 @@ jobs:
           & python $reader locked slates/dependencies/re2c.lock.json `
             --destination build/host-tools/re2c `
             --payload "tools/$env:HOST_RID" `
-            --required-file share/re2c/stdlib/unicode_properties.re `
-            --required-file share/re2c/stdlib/unicode_categories.re `
+            --require share/re2c/stdlib/unicode_properties.re `
+            --require share/re2c/stdlib/unicode_categories.re `
             --executable "bin/re2c$exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $re2cReceipt = Get-Content build/host-tools/re2c/receipt.json -Raw | ConvertFrom-Json
@@ -505,7 +505,7 @@ jobs:
           & python $reader locked slates/dependencies/lemon.lock.json `
             --destination build/host-tools/lemon `
             --payload "tools/$env:HOST_RID" `
-            --required-file share/lemon/lempar.c `
+            --require share/lemon/lempar.c `
             --executable "bin/lemon$exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $lemonReceipt = Get-Content build/host-tools/lemon/receipt.json -Raw | ConvertFrom-Json
