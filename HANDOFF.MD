@@ -26,6 +26,12 @@ Core functions link Core explicitly. Rebuild static consumers against the
 new shared libraries and deploy the matching runtime components. Roll back
 using the previous SDK and a matching rebuild.
 
+The standalone clients in `core/tests/compiler` exercise the Windows DLL ABI
+with TinyCC. Compile them with TinyCC using `core/include` and
+`core/src/threads` as include directories, then pass the matching
+`libsalts.dll` path as the sole executable argument. The formal Slate
+presets run the native Core tests.
+
 ## Slate platform matrix
 
 The Windows x64 Slate suite has 116 tests. `slate test --preset release`
