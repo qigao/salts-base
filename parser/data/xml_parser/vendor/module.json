@@ -43,7 +43,8 @@
   "private": {
     "deps": [
       "salts",
-      "query_vm"
+      "query_vm",
+      "salts_parser_regex"
     ],
     "defines": {
       "CXML_USE_QUERY_MOD": null,

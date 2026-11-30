@@ -71,6 +71,30 @@ spec("tinytest runtime regression") {
     check_within(entry.mib_s, 500.0, 0.001);
   }
 
+  it("reserves distinct suffixed temporary files and preserves all live contents") {
+    enum { count = 64 };
+    char *paths[count];
+    for (size_t i = 0; i < count; ++i) {
+      paths[i] = tt_make_temp_file("tt-credential", ".pem");
+      check_not_null(paths[i]);
+      const size_t length = strlen(paths[i]);
+      check_true(length >= 4);
+      check_equal(strcmp(paths[i] + length - 4, ".pem"), 0);
+      const unsigned char value = (unsigned char)i;
+      check_equal(tt_write_file(paths[i], &value, 1), 0);
+    }
+    for (size_t i = 0; i < count; ++i) {
+      size_t size = 0;
+      char *content = tt_read_file(paths[i], &size);
+      check_not_null(content);
+      check_equal(size, 1);
+      check_equal((unsigned char)content[0], (unsigned char)i);
+      free(content);
+      check_equal(tt_remove_file(paths[i]), 0);
+      free(paths[i]);
+    }
+  }
+
   group("fixture assertion handling") {
     before_each() { check_equal(1, 2); }
     after_each() { ++fixture_cleanup_runs; }

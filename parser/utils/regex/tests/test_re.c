@@ -1,20 +1,12 @@
 /* Original tests from utils/tests/test_re.c blob a4fef94edb32f4225c001550a6d15f86bb455225.
- * Only internal first-byte accelerator identifier changed, no tests removed.
+ * Covers the bounded parser engine and its internal first-byte accelerator.
  */
-#include <core/re.h>
+#include "regex_internal.h"
 #include "re_scan.h"
 #include "tinytest.h"
 
 #include <stdint.h>
 #include <string.h>
-
-#ifndef SALTS_API
-  #error "re.h must use the Salts export contract"
-#endif
-
-#ifdef RE_API
-  #error "re.h must not expose the legacy RE_API macro"
-#endif
 
 static void check_match_at(const char *pattern, const char *text, int expected_idx,
                            int expected_len) {

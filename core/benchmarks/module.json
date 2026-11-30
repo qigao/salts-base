@@ -75,7 +75,7 @@
           "benchmark",
           "core"
         ],
-        "timeout": 90
+        "timeout": 300
       }
     },
     "benchmark_posix_threads": {

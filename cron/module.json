@@ -25,6 +25,12 @@
       "$builddir/gen/cron"
     ]
   },
+  "variants": [
+    {
+      "when": { "os": ["linux", "macos", "android", "ios"] },
+      "private": { "defines": { "_POSIX_C_SOURCE": "200809L" } }
+    }
+  ],
   "preTasks": [
     {
       "name": "cron_lexer",

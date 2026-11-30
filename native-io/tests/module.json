@@ -1,5 +1,35 @@
 {
   "targets": {
+    "saltsbase_native_io_kernel_dispatch_test": {
+      "kind": "executable",
+      "when": { "os": ["windows", "linux", "macos"], "native": true },
+      "sources": { "files": ["test_native_io_kernel_dispatch.c"] },
+      "private": {
+        "includeDirs": ["../src"],
+        "defines": { "SALTS_NATIVE_IO_KERNEL_TEST_HOOK": "1" },
+        "deps": ["native_io", "coroutine"]
+      },
+      "variants": [
+        {
+          "when": { "os": "windows" },
+          "sources": { "files": ["../src/native_io_iocp.c"] },
+          "private": {
+            "defines": { "WIN32_LEAN_AND_MEAN": null, "_WIN32_WINNT": "0x0600" },
+            "libs": ["ws2_32"]
+          }
+        },
+        {
+          "when": { "os": ["linux", "macos"] },
+          "sources": { "files": ["../src/native_io_readiness.c"] },
+          "private": { "defines": { "_POSIX_C_SOURCE": "200809L" } }
+        },
+        {
+          "when": { "os": "macos" },
+          "private": { "defines": { "_DARWIN_C_SOURCE": "1" } }
+        }
+      ],
+      "test": { "name": "saltsbase.native_io_kernel_dispatch", "labels": ["native_io"], "timeout": 60 }
+    },
     "saltscore_native_io_test": {
       "kind": "executable",
       "sources": {

@@ -4,10 +4,9 @@
  */
 /**
  * @file re.c
- * @brief Bounded byte-oriented regex engine backing the public re.h API.
+ * @brief Bounded byte-oriented regex engine for the parser query adapters.
  *
- * Single implementation owned by Salts (utils/src/re.c); JSONPath and
- * TBE data_bind consume it from Salts::Core.
+ * JSONPath, YPath and XPath use the same implementation.
  *
  * re_match_borrowed() accelerates patterns whose first atom is a mandatory
  * single literal byte: candidate start positions are located with a native platform SIMD
@@ -18,7 +17,7 @@
  * (JSONPath treats both as "no match").
  */
 
-#include <core/re.h>
+#include "regex_internal.h"
 #include "re_scan.h"
 
 #include <limits.h>

@@ -219,6 +219,12 @@ platform link dependencies listed in their module manifests. Use a matching
 compiler ABI and build configuration. Make required shared libraries
 available on the application's runtime search path.
 
+With the Slate migration, Core drops the Zstd adapter and the public
+`<core/re.h>` header and symbols. Applications that used the adapter can
+link Zstandard directly. JSONPath, YPath and XPath use the parser's internal
+regex engine. Link the staged `salts_parser_regex` archive when manually
+linking those parsers.
+
 ### Strings and borrowed views
 
 ```c

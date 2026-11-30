@@ -4,7 +4,7 @@
  *
  * Only the acceleration implementation changes: intrinsic SSE2 on x86,
  * NEON on ARM and strictly bounded C11 scalar scanning on other targets and
- * the tail. This helper is PRIVATE to the sole Salts::Core regex engine and
+ * the tail. This helper is private to the parser regex engine and
  * does not create a second regex parser, provider, or dynamically selected
  * runtime fallback. It always yields the first matching byte or NULL.
  */

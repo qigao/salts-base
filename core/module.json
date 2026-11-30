@@ -33,7 +33,6 @@
       "src/queue/spsc_ring.c",
       "src/random.c",
       "src/rcu.c",
-      "src/re.c",
       "src/runtime_abi.c",
       "src/scan.c",
       "src/threads/c11_threads.c",
@@ -45,7 +44,7 @@
       "src/tlog.c",
       "src/tstr.c",
       "src/uuid.c",
-      "src/vstr.c", 
+      "src/vstr.c",
       "src/threads/c11_mutex_posix.c",
       "src/threads/c11_sleep_posix.c",
       "src/threads/portable_thread_posix.c",
@@ -152,7 +151,8 @@
       "sources": {
         "files": [
           "src/file/fs_watch_macos.m",
-          "src/threads/condition_permit_posix.c"
+          "src/threads/condition_permit_posix.c",
+          "src/threads/c11_mutex_darwin.c"
         ],
         "exclude": [
           "src/file/fs_watch_unsupported.c"
@@ -194,7 +194,8 @@
       },
       "sources": {
         "files": [
-          "src/threads/condition_permit_posix.c"
+          "src/threads/condition_permit_posix.c",
+          "src/threads/c11_mutex_darwin.c"
         ]
       },
       "private": {

@@ -1,5 +1,22 @@
 # Native thread runtime verification
 
+## Slate migration and SDK compatibility
+
+The Slate presets own library builds, tests, benchmarks and SDK staging.
+Use `slate test` with the platform's test preset, then stage `runtime,dev`
+with `slate install` and compare the SDK on the same toolchain and ABI.
+The Windows CI runners need `pkgconf` itself for JPEG metadata. The archive
+rules pass response files directly to the archiver. Linux GCC uses GNU
+`ar` and macOS uses `llvm-ar` with Apple's compiler.
+
+The Core SDK removes the public Zstd and regex adapters. Zstd callers must
+link a Zstandard implementation directly. Keeping the bounded regex engine
+in one parser-owned static archive preserves the JSONPath, YPath and XPath
+match behavior. An archive per parser would duplicate the implementation
+and its tests. The runtime and dev SDK components must be staged together
+to keep those static link dependencies available. Roll back with a
+matching, previously qualified SDK in a separate prefix.
+
 ## Slate platform matrix
 
 The Windows x64 Slate suite has 116 tests. `slate test --preset release`
@@ -48,15 +65,9 @@ declarations. SIMDe and miniaudio use the installed file lists, and JPEG uses
 `libjpeg.pc` for the selected triplet and configuration. Keep `vcpkg/info`
 beside the triplet directory when restoring a tree.
 
-The LLVM-MinGW SDK's `libzstd.pc` reports `-lzstd_static` while its installed
-archive is `libzstd.a`. The Zstd prebuilt selects the actual static archive
-for each driver. The libyuv prebuilt follows the Windows import library or
-the Linux/Android static library selected by the existing build.
-
-The LLVM-MinGW Core uses the Salts Windows thread backend. The restored x64
-and ARM64 Zstd archives define their own `ZSTD_pthread_*` wrappers and use
-`_beginthreadex`. Keep pthread linkage scoped to the POSIX backends and the
-opt-in MinGW thread comparison benchmark.
+The libyuv prebuilt follows the Windows import library or the Linux/Android
+static archive selected by the published SDK. Keep pthread linkage scoped to
+the POSIX backends and the MinGW thread comparison benchmark.
 
 If a restored SDK path contains spaces, quoted `${pcfiledir}` expansions in
 the vendor `.pc` files can produce doubled escapes. The updated generator

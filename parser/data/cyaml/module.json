@@ -29,7 +29,8 @@
   },
   "private": {
     "deps": [
-      "salts"
+      "salts",
+      "salts_parser_regex"
     ],
     "includeDirs": [
       "src",

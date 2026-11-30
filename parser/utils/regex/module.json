@@ -1,0 +1,14 @@
+{
+  "include": ["tests/module.json"],
+  "name": "salts_parser_regex",
+  "kind": "static",
+  "sources": { "files": ["re.c"] },
+  "public": { "includeDirs": ["."] },
+  "visibility": ["json_parser", "cyaml", "salts_cxml", "benchmark_regex", "test_parser_regex_smoke", "test_parser_regex_contract"],
+  "variants": [
+    {
+      "when": { "driver": ["clang", "gcc", "llvm-mingw"] },
+      "private": { "flags": ["-fvisibility=hidden"] }
+    }
+  ]
+}

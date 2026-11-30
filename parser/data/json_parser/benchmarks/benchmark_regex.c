@@ -6,7 +6,7 @@
 
 #include <json_parser.h>
 #include "jsonpath_contains.h"
-#include <core/re.h>
+#include "regex_internal.h"
 #include "tinytest.h"
 #include <core/scan.h>
 

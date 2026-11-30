@@ -4,6 +4,7 @@
     "datetime_parser/module.json",
     "dotenv_parser/module.json",
     "query_vm/module.json",
+    "regex/module.json",
     "selector/module.json",
     "toml/module.json",
     "toon/module.json",

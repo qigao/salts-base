@@ -183,18 +183,6 @@
       ],
       "test": { "name": "saltscore.original_simd_scan_contract", "labels": ["core"] }
     },
-    "saltscore_original_re_smoke": {
-      "kind": "executable",
-      "sources": { "files": ["test_re_smoke.c"] },
-      "private": { "deps": ["salts", "tinytest"] },
-      "test": { "name": "saltscore.original_re_smoke", "labels": ["core"], "timeout": 25 }
-    },
-    "saltscore_original_re_contract": {
-      "kind": "executable",
-      "sources": { "files": ["test_re.c"] },
-      "private": { "includeDirs": ["../src"], "deps": ["salts", "tinytest"] },
-      "test": { "name": "saltscore.original_re_25_case_contract", "labels": ["core"], "timeout": 60 }
-    },
     "saltscore_original_disruptor_test": {
       "kind": "executable",
       "sources": { "files": ["disruptor_test.c"] },

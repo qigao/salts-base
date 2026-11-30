@@ -1,4 +1,7 @@
 #include "native_io_internal.h"
+#ifdef SALTS_NATIVE_IO_KERNEL_TEST_HOOK
+#include "native_io_kernel_test.h"
+#endif
 #include "native_io_accept_escrow.h"
 
 #include <core/error_codes.h>
@@ -1058,6 +1061,11 @@ static int iocp_observe(io_impl *base, native_io_completion *events, size_t even
       *out_count = count;
       return SALTS_EPROTO;
     }
+#ifdef SALTS_NATIVE_IO_KERNEL_TEST_HOOK
+    /* Real GQCS returned the OVERLAPPED and its generation is still owned.
+     * The same-owner test may attempt cancellation, never free the slot. */
+    salts_native_io_test_before_iocp_dispatch(base, request->request);
+#endif
     iocp_make_completion(impl, request, request_index, bytes, native_error, &events[count]);
     ++count;
   }

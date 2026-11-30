@@ -394,7 +394,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          brew install ninja pkgconf
+          brew install ninja pkgconf llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
 
       - name: Install Windows build tools
         if: runner.os == 'Windows'
@@ -404,10 +405,12 @@ jobs:
             choco install ninja --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          if (-not (Get-Command pkg-config -ErrorAction SilentlyContinue) -and -not (Get-Command pkgconf -ErrorAction SilentlyContinue)) {
-            choco install pkgconfiglite --yes --no-progress
+          if (-not (Get-Command pkgconf -CommandType Application -ErrorAction SilentlyContinue)) {
+            choco install pkgconf --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          & pkgconf --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install Slate CLI from qigao/slates-build
         run: |

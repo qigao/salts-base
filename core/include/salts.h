@@ -32,7 +32,6 @@
 #include <core/platform.h>
 #include <core/process.h>
 #include <core/rcu.h>
-#include <core/re.h>
 #include <core/scan.h>
 #include <core/tlog.h>
 #include <core/tlog_helper.h>

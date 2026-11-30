@@ -1,8 +1,8 @@
 /* Original bounded regex engine: TinyTest is test-only; native C11
- * parser and limits remain the single Core-owned runtime implementation.
+ * parser and limits are shared by the query adapters.
  * The original 25 more detailed TinyTest cases remain in test_re.c.
  */
-#include <core/re.h>
+#include "regex_internal.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

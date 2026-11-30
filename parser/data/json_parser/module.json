@@ -34,7 +34,8 @@
       "$builddir/gen/json"
     ],
     "deps": [
-      "simde"
+      "simde",
+      "salts_parser_regex"
     ]
   },
   "preTasks": [
