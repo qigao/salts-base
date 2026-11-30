@@ -465,7 +465,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path build/ci-infrastructure/vcpkg-cache -Force | Out-Null
           $archive = [IO.Path]::GetFullPath('build/ci-inputs/infrastructure.tar')
-          & slate fs unpack $archive -C build/ci-infrastructure/vcpkg-cache
+          & slate fs unpack $archive build/ci-infrastructure/vcpkg-cache
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath build/ci-inputs/unicode-data -Destination build/unicode-data -Recurse
           $cacheSource = (Resolve-Path 'build/ci-infrastructure/vcpkg-cache').Path.Replace('\', '/')
