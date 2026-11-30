@@ -79,6 +79,6 @@ test "$streams" = 1 || {
   exit 1
 }
 
-# One invocation of the formal TinyTest suite. CTest owns status and timeout;
-# this fixture only owns the private virtual device and synthetic PCM feeder.
+# Slate controls the test timeout and reads the exit status. This fixture
+# owns the private virtual device and synthetic PCM feeder.
 "$exe"

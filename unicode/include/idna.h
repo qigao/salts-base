@@ -77,7 +77,7 @@ typedef struct idna_workspace {
  * DNS needs 255 bytes for a maximal absolute name, including terminal NUL.
  * With DNS, "b\xC3\xBC" "cher.de.\xC2\xAD" yields "xn--bcher-kva.de.".
  */
-idna_status idna_to_ascii(vstr input, uint32_t profile,
+SALTS_UNICODE_API idna_status idna_to_ascii(vstr input, uint32_t profile,
     const idna_workspace *workspace, char *output, size_t output_capacity,
     size_t *out_size);
 

@@ -17,6 +17,15 @@ and its tests. The runtime and dev SDK components must be staged together
 to keep those static link dependencies available. Roll back with a
 matching, previously qualified SDK in a separate prefix.
 
+Unicode and Media now have their own shared libraries and SDK manifests.
+Keeping them separate from Core lets a Core-only consumer avoid loading
+Unicode data or native capture dependencies. Their existing public headers
+define the DLL exports. Markdown continues to link Unicode, and the Media
+backend tests still use their existing test fixtures. Consumers that call
+Core functions link Core explicitly. Rebuild static consumers against the
+new shared libraries and deploy the matching runtime components. Roll back
+using the previous SDK and a matching rebuild.
+
 ## Slate platform matrix
 
 The Windows x64 Slate suite has 116 tests. `slate test --preset release`

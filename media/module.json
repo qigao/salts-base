@@ -1,7 +1,31 @@
 {
   "include": ["tests/module.json"],
   "name": "media",
-  "kind": "static",
+  "kind": "shared",
+  "outputPrefix": "lib",
+  "options": { "symbolVisibility": "hidden" },
+  "targets": {
+    "media_win32_capture_deps": {
+      "kind": "header_only",
+      "when": { "os": "windows" },
+      "visibility": ["media", "capture_exposure_windows_test"],
+      "public": {
+        "deps": ["libyuv"],
+        "libs": [
+          "mfplat",
+          "mf",
+          "mfuuid",
+          "mfreadwrite",
+          "strmiids",
+          "ole32",
+          "oleaut32",
+          "d3d11",
+          "dxgi",
+          "dxguid"
+        ]
+      }
+    }
+  },
   "sources": {
     "files": [
       "src/capture_video.c",
@@ -16,7 +40,8 @@
         "from": "include",
         "to": "include"
       }
-    ]
+    ],
+    "exportTarget": true
   },
   "public": {
     "includeDirs": [
@@ -27,6 +52,7 @@
     ]
   },
   "private": {
+    "defines": { "SALTS_MEDIA_BUILD": "1" },
     "includeDirs": [
       "src"
     ],
@@ -48,21 +74,7 @@
         ]
       },
       "private": {
-        "libs": [
-          "mfplat",
-          "mf",
-          "mfuuid",
-          "mfreadwrite",
-          "strmiids",
-          "ole32",
-          "oleaut32",
-          "d3d11",
-          "dxgi",
-          "dxguid"
-        ],
-        "deps": [
-          "libyuv"
-        ]
+        "deps": ["media_win32_capture_deps"]
       },
       "install": {
         "assets": [
@@ -113,7 +125,8 @@
           "libyuv"
         ],
         "linkFlags": [
-          "-pthread"
+          "-pthread",
+          "-Wl,--exclude-libs,ALL"
         ]
       },
       "install": {
@@ -179,10 +192,16 @@
           "OpenSLES",
           "mediandk",
           "camera2ndk",
-          "dl"
+          "dl",
+          "m"
         ],
         "deps": [
           "libyuv"
+        ],
+        "linkFlags": [
+          "-Wl,--exclude-libs,ALL",
+          "-Wl,-z,max-page-size=16384",
+          "-Wl,-z,common-page-size=16384"
         ]
       },
       "install": {

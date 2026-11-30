@@ -1,7 +1,9 @@
 {
   "include": ["test/module.json", "benchmarks/module.json"],
   "name": "unicode",
-  "kind": "static",
+  "kind": "shared",
+  "outputPrefix": "lib",
+  "options": { "symbolVisibility": "hidden" },
   "targets": {
     "unicode_data": {
       "kind": "header_only",
@@ -63,7 +65,8 @@
   },
   "install": {
     "headers": [{ "from": "include", "to": "include" }],
-    "assets": [{ "from": "data/LICENSE.txt", "to": "share/licenses/SaltsCore/unicode" }]
+    "assets": [{ "from": "data/LICENSE.txt", "to": "share/licenses/SaltsCore/unicode" }],
+    "exportTarget": true
   },
   "public": {
     "includeDirs": [
@@ -74,6 +77,7 @@
     ]
   },
   "private": {
+    "defines": { "SALTS_UNICODE_BUILD": "1" },
     "includeDirs": [
       "src"
     ],
@@ -81,6 +85,16 @@
       "simd"
     ]
   },
+  "variants": [
+    {
+      "when": { "os": ["linux", "android"] },
+      "private": { "linkFlags": ["-Wl,--exclude-libs,ALL"] }
+    },
+    {
+      "when": { "os": "android" },
+      "private": { "linkFlags": ["-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384"] }
+    }
+  ],
   "preTasks": [
     {
       "name": "verify_release",

@@ -109,8 +109,9 @@ unicode_is_xid(trimmed, &is_identifier);
 `unicode_is_xid` 即使已经发现非 XID 字符，也会继续验证余下 UTF-8。空串不是 XID。
 `SALTS_UNICODE_NO_MATCH`、`SALTS_UNICODE_END` 与负错误码可明确区分。
 
-在源码树内通过 Slate 依赖 `unicode`。使用已安装库时，见
-[SDK 链接说明](../README.md#link-the-installed-sdk)。
+在源码树内通过 Slate 依赖共享库目标 `unicode`。使用已安装 SDK 时，通过 Salts
+provider 导入 `share/slate/unicode/pkg.json`，并部署同一 SDK 的 Unicode 和 Core
+共享库。[SDK 链接说明](../README.md#link-the-installed-sdk)
 
 输入是 caller-owned borrowed `vstr`；返回的子 view 使用期间，源存储不得修改或释放。函数不保留 view、无堆分配、
 无全局可变状态；不同线程可并发扫描不同或相同的 immutable input。每次调用最多复制 4 bytes

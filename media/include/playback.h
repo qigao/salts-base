@@ -2,6 +2,7 @@
 #define SALTS_PLAYBACK_H
 
 
+#include <media_api.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -73,16 +74,16 @@ typedef struct playback playback_t;
 typedef void (*playback_state_cb)(playback_t *playback, playback_state_t state,
                                         void *user_data);
 
- int playback_list_devices(playback_device_t *devices,
+SALTS_MEDIA_API int playback_list_devices(playback_device_t *devices,
                                                    size_t capacity, size_t *out_count);
- int playback_get_default_device(playback_device_t *device);
+SALTS_MEDIA_API int playback_get_default_device(playback_device_t *device);
 
 /**
  * Creates a bounded PCM sink. The object owns its native device and internal
  * storage. device is NULL for the default device; otherwise it must be an
  * unchanged enumeration result. Failure clears out_playback.
  */
- int playback_create(const playback_device_t *device,
+SALTS_MEDIA_API int playback_create(const playback_device_t *device,
                                              const playback_config_t *config,
                                              playback_t **out_playback);
 
@@ -90,20 +91,20 @@ typedef void (*playback_state_cb)(playback_t *playback, playback_state_t state,
  * Stops the device, waits for its callback to quiesce, and discards storage.
  * The producer must be quiescent before this call.
  */
- void playback_destroy(playback_t *playback);
+SALTS_MEDIA_API void playback_destroy(playback_t *playback);
 
- int playback_set_state_callback(playback_t *playback,
+SALTS_MEDIA_API int playback_set_state_callback(playback_t *playback,
                                                          playback_state_cb callback,
                                                          void *user_data);
- int playback_start(playback_t *playback);
- int playback_stop(playback_t *playback);
- int playback_pause(playback_t *playback);
- int playback_resume(playback_t *playback);
- playback_state_t
+SALTS_MEDIA_API int playback_start(playback_t *playback);
+SALTS_MEDIA_API int playback_stop(playback_t *playback);
+SALTS_MEDIA_API int playback_pause(playback_t *playback);
+SALTS_MEDIA_API int playback_resume(playback_t *playback);
+SALTS_MEDIA_API playback_state_t
 playback_get_state(const playback_t *playback);
 
- int playback_set_volume(playback_t *playback, float volume);
- int playback_get_volume(const playback_t *playback,
+SALTS_MEDIA_API int playback_set_volume(playback_t *playback, float volume);
+SALTS_MEDIA_API int playback_get_volume(const playback_t *playback,
                                                  float *out_volume);
 
 /**
@@ -111,22 +112,22 @@ playback_get_state(const playback_t *playback);
  * call this function. Success may write fewer than len bytes; that is explicit
  * backpressure. Failure clears out_written and preserves input ownership.
  */
- int playback_write(playback_t *playback, const void *samples,
+SALTS_MEDIA_API int playback_write(playback_t *playback, const void *samples,
                                             size_t len, size_t *out_written);
- size_t playback_get_available(const playback_t *playback);
- size_t playback_get_buffered(const playback_t *playback);
+SALTS_MEDIA_API size_t playback_get_available(const playback_t *playback);
+SALTS_MEDIA_API size_t playback_get_buffered(const playback_t *playback);
 
 /**
  * Clears retained PCM without changing the public lifecycle state. The sole
  * producer must be quiescent for the duration of this call.
  */
- int playback_clear(playback_t *playback);
+SALTS_MEDIA_API int playback_clear(playback_t *playback);
 
 /**
  * Waits until retained PCM is consumed. It does not stop the device or change
  * state. timeout_ms must be positive.
  */
- int playback_drain(playback_t *playback, uint32_t timeout_ms);
+SALTS_MEDIA_API int playback_drain(playback_t *playback, uint32_t timeout_ms);
 
 #ifdef __cplusplus
 }

@@ -8,10 +8,12 @@
         ]
       },
       "private": {
+        "defines": { "SALTS_MEDIA_TEST_STATIC": "1" },
         "deps": [
           "media",
+          "salts",
           "tinytest",
-          "libyuv"
+          "media_win32_capture_deps"
         ]
       },
       "test": {
@@ -72,6 +74,7 @@
         ]
       },
       "public": {
+        "defines": { "SALTS_MEDIA_TEST_STATIC": "1" },
         "includeDirs": [
           "../include"
         ]

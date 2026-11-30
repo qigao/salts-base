@@ -86,9 +86,9 @@ Slate module manifests declare each target and its link dependencies.
 | Scheduling | `cron` | [`cron.h`](cron/include/cron.h) |
 | Tests and benchmarks | `tinytest` | [`tinytest.h`](tinytest/include/tinytest.h), `tinytest.hpp` |
 
-Core builds as a shared library, including a DLL on Windows. NativeIO and Serial
-build as static libraries. `<salts.h>` is the Core umbrella. Other modules
-expose their own headers.
+Core, Unicode and Media build as shared libraries. NativeIO and Serial build
+as static libraries. `<salts.h>` is the Core umbrella. Other modules expose
+their own headers.
 
 ## Quick start
 
@@ -186,7 +186,8 @@ Cross builds use the configured host-tool roots for re2c and Lemon. Use
 `slate build --tests` to compile target tests for a device or runner.
 
 CI builds and installs the complete graph, runs the formal suite on native
-runners and checks 16 KiB ELF load alignment for the Android Core shared library.
+runners and checks 16 KiB ELF load alignment for the Android Core, Unicode
+and Media shared libraries.
 The Linux x64 Clang ThreadSanitizer job tests with `tsan` and stages its
 instrumented SDK with `tsan-release`. Its software audio-monitor test requires
 PulseAudio and its utilities. The job archives the staged SDK as a workflow
@@ -213,9 +214,11 @@ external target.
 }
 ```
 
-Add `salts` to the consumer's `private.deps` or `public.deps`. Serial exports
-`share/slate/serial/pkg.json` for the same provider. For libraries without
-a package manifest, use the staged headers and library files with the
+Add `salts` to the consumer's `private.deps` or `public.deps`. Unicode, Media and
+Serial export `share/slate/<target>/pkg.json` for the same provider. Rebuild
+applications that previously linked the Unicode or Media static archive and
+deploy the matching shared libraries with them. For libraries without a
+package manifest, use the staged headers and library files with the
 platform link dependencies listed in their module manifests. Use a matching
 compiler ABI and build configuration. Make required shared libraries
 available on the application's runtime search path.

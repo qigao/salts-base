@@ -11,6 +11,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(_WIN32) && defined(SALTS_UNICODE_BUILD)
+  #define SALTS_UNICODE_API __declspec(dllexport)
+#elif defined(_WIN32)
+  #define SALTS_UNICODE_API __declspec(dllimport)
+#elif defined(__GNUC__) && __GNUC__ >= 4
+  #define SALTS_UNICODE_API __attribute__((visibility("default")))
+#else
+  #define SALTS_UNICODE_API
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -197,14 +207,14 @@ typedef enum unicode_bidi_class {
  * @param out_scalar Output scalar record.
  * @return `SALTS_UNICODE_OK`, `SALTS_UNICODE_END`, or a negative error code.
  */
-unicode_status unicode_utf8_next(vstr input, size_t *cursor,
+SALTS_UNICODE_API unicode_status unicode_utf8_next(vstr input, size_t *cursor,
                                              unicode_scalar *out_scalar);
 
 /**
  * Query the Unicode 17.0.0 Grapheme_Cluster_Break value for one scalar.
  * Scalars not explicitly assigned by the UCD return OTHER.
  */
-unicode_status unicode_grapheme_break_class(
+SALTS_UNICODE_API unicode_status unicode_grapheme_break_class(
     uint32_t scalar, unicode_grapheme_break *out_class);
 
 
@@ -214,7 +224,7 @@ unicode_status unicode_grapheme_break_class(
  * @param scalar Unicode scalar value; surrogates and values above U+10FFFF are invalid.
  * @param result Receives zero or one on success and is unchanged on error.
  */
-unicode_status unicode_is_extended_pictographic(
+SALTS_UNICODE_API unicode_status unicode_is_extended_pictographic(
     uint32_t scalar, int *result);
 
 /**
@@ -224,7 +234,7 @@ unicode_status unicode_is_extended_pictographic(
  * receives a borrowed subview of input. At end or on error both outputs remain
  * unchanged. Embedded NUL is ordinary text and no normalization is performed.
  */
-unicode_status unicode_grapheme_next(vstr input, size_t *cursor,
+SALTS_UNICODE_API unicode_status unicode_grapheme_next(vstr input, size_t *cursor,
                                                  vstr *cluster);
 
 /**
@@ -234,7 +244,7 @@ unicode_status unicode_grapheme_next(vstr input, size_t *cursor,
  * success it moves to the cluster start and *cluster receives a borrowed view.
  * At start or on error both outputs remain unchanged.
  */
-unicode_status unicode_grapheme_prev(vstr input, size_t *cursor,
+SALTS_UNICODE_API unicode_status unicode_grapheme_prev(vstr input, size_t *cursor,
                                                  vstr *cluster);
 
 
@@ -242,7 +252,7 @@ unicode_status unicode_grapheme_prev(vstr input, size_t *cursor,
  * Query the Unicode 17.0.0 Word_Break value for one scalar.
  * Scalars not explicitly assigned by the UCD return OTHER.
  */
-unicode_status unicode_word_break_class(
+SALTS_UNICODE_API unicode_status unicode_word_break_class(
     uint32_t scalar, unicode_word_break *out_class);
 
 /**
@@ -254,7 +264,7 @@ unicode_status unicode_word_break_class(
  * At end or on error both outputs remain unchanged. No locale tailoring,
  * normalization, allocation, or source-lifetime extension is performed.
  */
-unicode_status unicode_word_next(vstr input, size_t *cursor,
+SALTS_UNICODE_API unicode_status unicode_word_next(vstr input, size_t *cursor,
                                              vstr *segment);
 
 /**
@@ -264,13 +274,13 @@ unicode_status unicode_word_next(vstr input, size_t *cursor,
  * it moves to the segment start and *segment receives a borrowed input view.
  * At start or on error both outputs remain unchanged.
  */
-unicode_status unicode_word_prev(vstr input, size_t *cursor,
+SALTS_UNICODE_API unicode_status unicode_word_prev(vstr input, size_t *cursor,
                                              vstr *segment);
 
 /**
  * Query the raw Unicode 17.0.0 Line_Break value for one scalar.
  */
-unicode_status unicode_line_break_class(
+SALTS_UNICODE_API unicode_status unicode_line_break_class(
     uint32_t scalar, unicode_line_break *out_class);
 
 /**
@@ -281,13 +291,13 @@ unicode_status unicode_line_break_class(
  * At end or on error all outputs remain unchanged. The complete input is
  * validated before success is reported.
  */
-unicode_status unicode_line_break_next(
+SALTS_UNICODE_API unicode_status unicode_line_break_next(
     vstr input, size_t *cursor, size_t *break_offset,
     unicode_line_break_opportunity *opportunity);
 
 
 /** Query the Unicode 17.0.0 Bidi_Class value for one scalar. */
-unicode_status unicode_bidi_class_of(
+SALTS_UNICODE_API unicode_status unicode_bidi_class_of(
     uint32_t scalar, unicode_bidi_class *out_class);
 
 /**
@@ -297,7 +307,7 @@ unicode_status unicode_bidi_class_of(
  * Returns level 0 for LTR/no-strong paragraphs and level 1 for R/AL.
  * The complete input is UTF-8 validated before success is reported.
  */
-unicode_status unicode_bidi_paragraph_level(
+SALTS_UNICODE_API unicode_status unicode_bidi_paragraph_level(
     vstr input, uint8_t *out_level);
 
 /**
@@ -307,7 +317,7 @@ unicode_status unicode_bidi_paragraph_level(
  * @param out_properties Receives `unicode_property` flags.
  * @return `SALTS_UNICODE_OK` or `SALTS_UNICODE_ERR_INVALID_ARGUMENT`.
  */
-unicode_status unicode_scalar_properties(uint32_t scalar, uint32_t *out_properties);
+SALTS_UNICODE_API unicode_status unicode_scalar_properties(uint32_t scalar, uint32_t *out_properties);
 
 /**
  * Query whether one Unicode 17.0.0 scalar belongs to General_Category P*
@@ -321,7 +331,7 @@ unicode_status unicode_scalar_properties(uint32_t scalar, uint32_t *out_properti
  * out-of-range scalar or NULL output returns INVALID_ARGUMENT and leaves
  * the supplied output unchanged.
  */
-unicode_status unicode_is_punctuation_or_symbol(
+SALTS_UNICODE_API unicode_status unicode_is_punctuation_or_symbol(
     uint32_t scalar, int *out_result);
 
 /**
@@ -333,7 +343,7 @@ unicode_status unicode_is_punctuation_or_symbol(
  *         invalid scalar or NULL output. No shared mutable state is accessed.
  * Example: unicode_decimal_value(0x0662u, &value) writes 2 and returns OK.
  */
-unicode_status unicode_decimal_value(uint32_t scalar, uint32_t *out_value);
+SALTS_UNICODE_API unicode_status unicode_decimal_value(uint32_t scalar, uint32_t *out_value);
 
 /**
  * Resolve a Unicode 17 character name or name alias to one scalar.
@@ -347,7 +357,7 @@ unicode_status unicode_decimal_value(uint32_t scalar, uint32_t *out_value);
  * safe for concurrent calls; no storage is retained from name.
  * Example: unicode_name_lookup(vstr_from_cstr("LF"), &scalar) writes 10.
  */
-unicode_status unicode_name_lookup(vstr name, uint32_t *out_scalar);
+SALTS_UNICODE_API unicode_status unicode_name_lookup(vstr name, uint32_t *out_scalar);
 
 /**
  * Trim Unicode White_Space scalars from both ends of a UTF-8 view.
@@ -360,14 +370,14 @@ unicode_status unicode_name_lookup(vstr name, uint32_t *out_scalar);
  * @param output Receives the trimmed borrowed view; unchanged on error.
  * @return `SALTS_UNICODE_OK` or a negative error code.
  */
-unicode_status unicode_trim_whitespace(vstr input, vstr *output);
+SALTS_UNICODE_API unicode_status unicode_trim_whitespace(vstr input, vstr *output);
 
 /** Transform UTF-8 using Unicode 17.0.0 default full case mappings. The input
  * is fully validated before callbacks begin. Mappings can expand a scalar;
  * lowercase applies Greek final sigma, while title maps every scalar's default
  * titlecase mapping. Locale-specific mappings are excluded. Callback chunks
  * borrow valid UTF-8 and a nonzero return stops with ERR_CALLBACK. */
-unicode_status unicode_case_transform(vstr input, unicode_case_mode mode,
+SALTS_UNICODE_API unicode_status unicode_case_transform(vstr input, unicode_case_mode mode,
                                                   unicode_case_write write, void *userdata);
 
 /** Unicode 17 Default Full Case Folding, C/F mappings (not locale or
@@ -377,7 +387,7 @@ unicode_status unicode_case_transform(vstr input, unicode_case_mode mode,
  * All malformed UTF-8 and capacity failures occur before output is changed.
  * No heap allocation or global mutable state.
  */
-unicode_status unicode_case_fold(vstr input, char *output,
+SALTS_UNICODE_API unicode_status unicode_case_fold(vstr input, char *output,
                                              size_t capacity, size_t *out_length);
 
 /**
@@ -394,7 +404,7 @@ unicode_status unicode_case_fold(vstr input, char *output,
  * @return `SALTS_UNICODE_OK`, `SALTS_UNICODE_END`,
  *         `SALTS_UNICODE_NO_MATCH`, or a negative error code.
  */
-unicode_status unicode_xid_span(vstr input, size_t start, size_t *end);
+SALTS_UNICODE_API unicode_status unicode_xid_span(vstr input, size_t start, size_t *end);
 
 /**
  * Validate that a complete UTF-8 view is one Unicode XID identifier.
@@ -408,10 +418,10 @@ unicode_status unicode_xid_span(vstr input, size_t start, size_t *end);
  * @param result Receives zero or one on success.
  * @return `SALTS_UNICODE_OK` or a negative error code.
  */
-unicode_status unicode_is_xid(vstr input, int *result);
+SALTS_UNICODE_API unicode_status unicode_is_xid(vstr input, int *result);
 
 /** Return the immutable Unicode Character Database version string. */
-const char *unicode_version(void);
+SALTS_UNICODE_API const char *unicode_version(void);
 
 #ifdef __cplusplus
 }
