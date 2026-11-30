@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 env:
-  SLATE_VERSION: ${{ vars.SLATE_VERSION || '0.1.19' }}
+  SLATE_VERSION: ${{ vars.SLATE_VERSION || '0.1.20' }}
   VCPKG_CACHE_VERSION: ${{ vars.VCPKG_CACHE_VERSION }}
 
 jobs:
