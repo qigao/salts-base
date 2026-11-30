@@ -1,7 +1,7 @@
 # NativeIO composition across SDKs
 
 The public contracts are in `include/native_io.h`, `native_io_sharded.h`,
-`native_ipc.h` and `native_io_accept.h`. Link `Salts::NativeIO` from SaltsBase.
+`native_ipc.h` and `native_io_accept.h`. Link `native_io` from SaltsBase.
 
 ## Listener accept ownership
 
@@ -82,7 +82,7 @@ must pair the previous CNet revision with its matching SaltsBase SDK; do not
 install parallel socket implementations or overwrite an existing SDK release.
 
 The public entry points are `<native_io_socket.h>` and
-`<native_io_transport.h>`, linked through `Salts::NativeIO`. Management returns
+`<native_io_transport.h>`, linked through `native_io`. Management returns
 `native_io_socket_result`: `status` is the Salts error, and `native_status` is
 the captured OS code (zero for a library validation failure). Endpoint/option
 codecs return a Salts status directly. IPv4/IPv6 addresses and ports in the

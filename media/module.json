@@ -1,0 +1,217 @@
+{
+  "include": ["tests/module.json"],
+  "name": "media",
+  "kind": "shared",
+  "outputPrefix": "lib",
+  "options": { "symbolVisibility": "hidden" },
+  "targets": {
+    "media_win32_capture_deps": {
+      "kind": "header_only",
+      "when": { "os": "windows" },
+      "visibility": ["media", "capture_exposure_windows_test"],
+      "public": {
+        "deps": ["libyuv"],
+        "libs": [
+          "mfplat",
+          "mf",
+          "mfuuid",
+          "mfreadwrite",
+          "strmiids",
+          "ole32",
+          "oleaut32",
+          "d3d11",
+          "dxgi",
+          "dxguid"
+        ]
+      }
+    }
+  },
+  "sources": {
+    "files": [
+      "src/capture_video.c",
+      "src/playback.c",
+      "src/playback_buffer.c",
+      "src/miniaudio_impl.c"
+    ]
+  },
+  "install": {
+    "headers": [
+      {
+        "from": "include",
+        "to": "include"
+      }
+    ],
+    "exportTarget": true
+  },
+  "public": {
+    "includeDirs": [
+      "include"
+    ],
+    "deps": [
+      "salts"
+    ]
+  },
+  "private": {
+    "defines": { "SALTS_MEDIA_BUILD": "1" },
+    "includeDirs": [
+      "src"
+    ],
+    "deps": [
+      "miniaudio"
+    ]
+  },
+  "variants": [
+    {
+      "when": {
+        "os": "windows"
+      },
+      "sources": {
+        "files": [
+          "src/capture_audio_miniaudio.c",
+          "src/capture_screen_win32.c",
+          "src/capture_video_win32.c",
+          "src/capture_win32.c"
+        ]
+      },
+      "private": {
+        "deps": ["media_win32_capture_deps"]
+      },
+      "install": {
+        "assets": [
+          {
+            "from": "$vcpkg/share/libyuv/copyright",
+            "to": "share/licenses/SaltsCore/libyuv"
+          },
+          {
+            "from": "$vcpkg/share/libjpeg-turbo/copyright",
+            "to": "share/licenses/SaltsCore/libjpeg-turbo"
+          }
+        ]
+      }
+    },
+    {
+      "when": {
+        "os": "linux"
+      },
+      "sources": {
+        "files": [
+          "src/capture_linux.c",
+          "src/capture_screen_linux.c",
+          "src/capture_video_linux.c",
+          "src/capture_audio_miniaudio.c"
+        ]
+      },
+      "private": {
+        "defines": {
+          "_GNU_SOURCE": "1",
+          "SALTS_HAS_PIPEWIRE": null,
+          "SALTS_HAS_X11": null
+        },
+        "requiredIncludeDirs": [
+          "${env:SALTS_BUILD_PIPEWIRE_INCLUDE_DIR}",
+          "${env:SALTS_BUILD_SPA_INCLUDE_DIR}"
+        ],
+        "flags": [
+          "-pthread"
+        ],
+        "libs": [
+          "pipewire-0.3",
+          "X11",
+          "Xext",
+          "dl",
+          "m"
+        ],
+        "deps": [
+          "libyuv"
+        ],
+        "linkFlags": [
+          "-pthread",
+          "-Wl,--exclude-libs,ALL"
+        ]
+      },
+      "install": {
+        "assets": [
+          {
+            "from": "$vcpkg/share/libyuv/copyright",
+            "to": "share/licenses/SaltsCore/libyuv"
+          }
+        ]
+      }
+    },
+    {
+      "when": {
+        "os": "macos"
+      },
+      "sources": {
+        "files": [
+          "src/capture_macos.c",
+          "src/capture_screen_macos.m",
+          "src/capture_video_macos.m",
+          "src/capture_audio_miniaudio.c"
+        ],
+        "objc": [
+          "src/miniaudio_impl.c"
+        ]
+      },
+      "private": {
+        "libs": [
+          "objc"
+        ],
+        "linkFlags": [
+          "-Wl,-framework,Foundation",
+          "-Wl,-framework,AVFoundation",
+          "-Wl,-framework,CoreAudio",
+          "-Wl,-framework,AudioToolbox",
+          "-Wl,-framework,CoreFoundation",
+          "-Wl,-framework,CoreGraphics",
+          "-Wl,-framework,CoreMedia",
+          "-Wl,-framework,CoreVideo",
+          "-Wl,-framework,ScreenCaptureKit"
+        ]
+      }
+    },
+    {
+      "when": {
+        "os": "android"
+      },
+      "sources": {
+        "files": [
+          "src/android/capture_android.c",
+          "src/android/capture_audio_android.c",
+          "src/android/capture_screen_android.c",
+          "src/android/capture_video_android.c"
+        ]
+      },
+      "private": {
+        "defines": {
+          "_GNU_SOURCE": "1",
+          "SALTS_CAPTURE_ANDROID": "1"
+        },
+        "libs": [
+          "android",
+          "OpenSLES",
+          "mediandk",
+          "camera2ndk",
+          "dl",
+          "m"
+        ],
+        "deps": [
+          "libyuv"
+        ],
+        "linkFlags": [
+          "-Wl,--exclude-libs,ALL",
+          "-Wl,-z,max-page-size=16384",
+          "-Wl,-z,common-page-size=16384"
+        ]
+      },
+      "install": {
+        "assets": [
+          {
+            "from": "$vcpkg/share/libyuv/copyright",
+            "to": "share/licenses/SaltsCore/libyuv"
+          }
+        ]
+      }
+    }
+  ]
+}

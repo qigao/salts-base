@@ -1,6 +1,6 @@
 # Salts SIMD
 
-`Salts::SIMD` is the independent C11 128-bit SIMD execution module in
+`simd` is the independent C11 128-bit SIMD execution module in
 SaltsCore. It owns the native carrier, lane descriptors and execution code.
 Its public header is `<simd.h>`; it neither includes nor links CMeta,
 CFlow, Core or a reflection runtime. SIMDe remains a private implementation
@@ -103,15 +103,13 @@ least 32, while swizzle writes zero for indices at least 16.
 ## Build and validation
 
 The root build includes SIMD and consumes SIMDe from the selected vcpkg-cache installation.
-SIMDe is required at configure time and used privately; there is no alternate
-provider when it is missing. `Salts::SIMD` is always a static library,
-independent of `BUILD_SHARED_LIBS`, and installs an archive plus its public
-headers. Function and `extern const` declarations use ordinary C linkage;
+SIMDe is a required private build dependency. `simd` installs a static
+archive and its public headers. Function and `extern const` declarations use ordinary C linkage;
 the headers keep `extern "C"` for C++ without DLL import/export macros.
 
 The archive is position-independent so an upper-layer DSO can link it.
-Non-Windows consumers receive the required `libm` dependency through CMake's
-static `LINK_ONLY` interface; private SIMDe include paths do not propagate.
+The Slate manifest adds `libm` when linking the archive on Linux, macOS and
+Android. SIMDe include paths remain private.
 No runtime allocation, mutable global state or shared-library lifecycle is
 introduced by static linking. Each descriptor remains a value rather than
 a process-wide address identity.
@@ -135,7 +133,7 @@ unaligned buffers, failure output preservation and null boundaries. It also
 checks signed-minimum abs/neg and modular add/subtract/multiply at 8/16/32/64
 bits against an independent unsigned oracle, including rejection and output
 preservation for unsupported 8-bit multiplication. Enabling
-`BUILD_TESTS=ON` also registers:
+The Slate `tests` preset also registers:
 
 - `saltscore.simd_original_c11`: the original 25 case names; 24 numeric test
   bodies retain original behavior after descriptor identifier substitution.

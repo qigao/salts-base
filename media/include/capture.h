@@ -6,6 +6,7 @@
 #ifndef SALTS_CAPTURE_H
 #define SALTS_CAPTURE_H
 
+#include <media_api.h>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -202,17 +203,17 @@ struct capture_s {
  * @param max_count Maximum devices to return
  * @return          Number of devices found, or negative on error
  */
- int capture_list_audio_devices(capture_device_t *devices, int max_count);
+SALTS_MEDIA_API int capture_list_audio_devices(capture_device_t *devices, int max_count);
 
 /**
  * List video input devices (cameras)
  */
- int capture_list_video_devices(capture_device_t *devices, int max_count);
+SALTS_MEDIA_API int capture_list_video_devices(capture_device_t *devices, int max_count);
 
 /**
  * List screens/monitors
  */
- int capture_list_screens(capture_device_t *devices, int max_count);
+SALTS_MEDIA_API int capture_list_screens(capture_device_t *devices, int max_count);
 
 /**
  * List GPU adapters.
@@ -220,7 +221,7 @@ struct capture_s {
  * Device indexes are platform adapter indexes and are not compacted when
  * unusable software adapters are skipped.
  */
- int capture_list_gpu_devices(capture_device_t *devices, int max_count);
+SALTS_MEDIA_API int capture_list_gpu_devices(capture_device_t *devices, int max_count);
 
 /* =============================================================================
  * Audio Capture
@@ -235,13 +236,13 @@ struct capture_s {
  * @param config        Capture configuration
  * @return              Capture instance, or NULL on error
  */
- capture_t *audio_capture_create(const char *device_id,
+SALTS_MEDIA_API capture_t *audio_capture_create(const char *device_id,
                                                         const audio_capture_config_t *config);
 
 /**
  * Set audio capture callback
  */
- void audio_capture_set_callback(capture_t *capture,
+SALTS_MEDIA_API void audio_capture_set_callback(capture_t *capture,
                                                   audio_capture_cb cb,
                                                   void *user_data);
 
@@ -253,25 +254,25 @@ struct capture_s {
  * Nearest-integer frame rate of a native mode, in fps.
  * Returns 0 when the frame rate cannot be represented.
  */
- int video_mode_fps(const video_native_mode_t *mode);
+SALTS_MEDIA_API int video_mode_fps(const video_native_mode_t *mode);
 
 /**
  * Standard broadcast/webcam frame rate check: 24/25/30/50/60/90/120 fps,
  * matched on the rounded integer rate (29.97 -> 30, 59.94 -> 60, ...).
  */
- int video_mode_is_standard_fps(
+SALTS_MEDIA_API int video_mode_is_standard_fps(
     const video_native_mode_t *mode);
 
 /**
  * Open a video device adapter. The returned handle owns the platform device
  * enumeration context and must be closed with video_device_close().
  */
- int video_device_open(
+SALTS_MEDIA_API int video_device_open(
     const char *device_id,
     video_device_t **out_device);
 
 /** Close a video device adapter. Existing captures remain independently owned. */
- void video_device_close(video_device_t *device);
+SALTS_MEDIA_API void video_device_close(video_device_t *device);
 
 /**
  * List video capture modes, defaulting to standard frame rates
@@ -283,7 +284,7 @@ struct capture_s {
  * written. If *out_count reaches capacity, the device may expose more
  * modes; the caller should retry with a larger buffer.
  */
- int video_device_list_modes(
+SALTS_MEDIA_API int video_device_list_modes(
     video_device_t *device,
     video_native_mode_t *modes,
     size_t capacity,
@@ -294,7 +295,7 @@ struct capture_s {
  * Same contract as video_device_list_modes() except no frame-rate
  * filtering is applied.
  */
- int video_device_list_modes_all(
+SALTS_MEDIA_API int video_device_list_modes_all(
     video_device_t *device,
     video_native_mode_t *modes,
     size_t capacity,
@@ -305,7 +306,7 @@ struct capture_s {
  * video_device_list_modes(). The backend validates mode_id and every
  * public field before creating the stream.
  */
- int video_device_create_capture(
+SALTS_MEDIA_API int video_device_create_capture(
     video_device_t *device,
     const video_native_mode_t *mode,
     capture_t **out_capture);
@@ -313,7 +314,7 @@ struct capture_s {
 /**
  * Set video capture callback
  */
- void video_capture_set_callback(capture_t *capture,
+SALTS_MEDIA_API void video_capture_set_callback(capture_t *capture,
                                                   video_capture_cb cb,
                                                   void *user_data);
 
@@ -327,7 +328,7 @@ struct capture_s {
  * supported modes (0/1), step is 1, and current_value is read from the driver.
  * default_value is -1 for this control: the driver does not expose a default mode.
  */
- int video_capture_get_control_range(capture_t *capture,
+SALTS_MEDIA_API int video_capture_get_control_range(capture_t *capture,
                                                      camera_control_t control,
                                                      camera_control_range_t *range);
 
@@ -344,14 +345,14 @@ struct capture_s {
  * Example: video_capture_set_control(camera, SALTS_CAMERA_CONTROL_AUTO_EXPOSURE, 1).
  * Controls must be called by the capture owner, serialized with stop/destroy.
  */
- int video_capture_set_control(capture_t *capture,
+SALTS_MEDIA_API int video_capture_set_control(capture_t *capture,
                                                camera_control_t control,
                                                int value);
 
 /** Read the driver value. AUTO_EXPOSURE returns 0/1, not the exposure magnitude.
  * On failure the output is unchanged. Null capture/output returns ERR_DEVICE.
  */
- int video_capture_get_control(capture_t *capture,
+SALTS_MEDIA_API int video_capture_get_control(capture_t *capture,
                                                camera_control_t control,
                                                int *value);
 
@@ -360,10 +361,10 @@ struct capture_s {
  *
  * Passing NULL or a rectangle with non-positive width/height disables crop.
  */
- int video_capture_set_crop(capture_t *capture,
+SALTS_MEDIA_API int video_capture_set_crop(capture_t *capture,
                                             const video_crop_t *crop);
 
- int video_capture_get_crop(capture_t *capture,
+SALTS_MEDIA_API int video_capture_get_crop(capture_t *capture,
                                             video_crop_t *crop);
 
 /* =============================================================================
@@ -373,12 +374,12 @@ struct capture_s {
 /**
  * Create screen capture instance
  */
- capture_t *screen_capture_create(const screen_capture_config_t *config);
+SALTS_MEDIA_API capture_t *screen_capture_create(const screen_capture_config_t *config);
 
 /**
  * Set screen capture callback (uses video callback signature)
  */
- void screen_capture_set_callback(capture_t *capture,
+SALTS_MEDIA_API void screen_capture_set_callback(capture_t *capture,
                                                    video_capture_cb cb,
                                                    void *user_data);
 
@@ -391,27 +392,27 @@ struct capture_s {
  *
  * @return  0 on success
  */
- int capture_start(capture_t *capture);
+SALTS_MEDIA_API int capture_start(capture_t *capture);
 
 /**
  * Stop capture
  */
- void capture_stop(capture_t *capture);
+SALTS_MEDIA_API void capture_stop(capture_t *capture);
 
 /**
  * Destroy capture instance
  */
- void capture_destroy(capture_t *capture);
+SALTS_MEDIA_API void capture_destroy(capture_t *capture);
 
 /**
  * Get capture state
  */
- capture_state_t capture_get_state(capture_t *capture);
+SALTS_MEDIA_API capture_state_t capture_get_state(capture_t *capture);
 
 /**
  * Set state change callback
  */
- void capture_on_state(capture_t *capture,
+SALTS_MEDIA_API void capture_on_state(capture_t *capture,
                                         capture_state_cb cb);
 
 #ifdef __cplusplus

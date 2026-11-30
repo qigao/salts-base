@@ -26,7 +26,7 @@ typedef struct unicode_normalization_properties {
 
 /** Query Unicode 17.0.0 properties. Invalid scalar/output: INVALID_ARGUMENT;
  * output is unchanged on error. This does not normalize the scalar. */
-unicode_status unicode_normalization_properties_of(
+SALTS_UNICODE_API unicode_status unicode_normalization_properties_of(
     uint32_t scalar, unicode_normalization_properties *out);
 
 /** Explicit Unicode 17 NFC; no compatibility folding or locale processing.
@@ -47,7 +47,7 @@ unicode_status unicode_normalization_properties_of(
  * unicode_nfc(vstr_from_cstr("e\xCC\x81"), SALTS_UNICODE_NFC_17_0_0,
  *                   w, 8, out, sizeof out, &n); // UTF-8 U+00E9, n=2
  */
-unicode_nfc_status unicode_nfc(
+SALTS_UNICODE_API unicode_nfc_status unicode_nfc(
     vstr input, uint32_t version, uint32_t *workspace, size_t workspace_capacity,
     char *output, size_t output_capacity, size_t *out_size);
 

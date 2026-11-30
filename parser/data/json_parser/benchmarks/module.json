@@ -1,0 +1,31 @@
+{
+  "forEach": [
+    {
+      "files": ["benchmark_*.c"],
+      "exclude": ["benchmark_json_cserde_reader.c", "benchmark_regex.c"],
+      "target": {
+        "kind": "executable",
+        "when": { "config": "benchmark" },
+        "private": { "includeDirs": ["../parser"], "deps": ["json_parser", "simde", "tinytest"] }
+      }
+    }
+  ],
+  "targets": {
+    "benchmark_json_cserde_reader": {
+      "kind": "executable",
+      "when": { "config": "benchmark" },
+      "sources": { "files": ["benchmark_json_cserde_reader.c"] },
+      "private": { "deps": ["json_cserde_adapter", "tinytest"] },
+      "test": { "name": "json.cserde_reader_benchmark", "labels": ["benchmark", "json"], "timeout": 60 }
+    },
+    "benchmark_regex": {
+      "kind": "executable",
+      "when": { "config": "benchmark" },
+      "sources": { "files": ["benchmark_regex.c"] },
+      "private": {
+        "includeDirs": ["../parser"],
+        "deps": ["json_parser", "salts_parser_regex", "simde", "tinytest"]
+      }
+    }
+  }
+}

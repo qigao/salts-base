@@ -1,0 +1,16 @@
+{
+  "targets": {
+    "test_parser_regex_smoke": {
+      "kind": "executable",
+      "sources": { "files": ["test_re_smoke.c"] },
+      "private": { "deps": ["salts_parser_regex", "tinytest"] },
+      "test": { "name": "parser.regex_smoke", "labels": ["parser"], "timeout": 25 }
+    },
+    "test_parser_regex_contract": {
+      "kind": "executable",
+      "sources": { "files": ["test_re.c"] },
+      "private": { "deps": ["salts_parser_regex", "tinytest"] },
+      "test": { "name": "parser.regex_contract", "labels": ["parser"], "timeout": 60 }
+    }
+  }
+}

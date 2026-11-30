@@ -1,0 +1,61 @@
+{
+  "targets": {
+    "toon_debug_test": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "debug_test.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "toon",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "toon_debug_test"
+      }
+    },
+    "test_toonc": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_toonc.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "toon",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": { "os": ["linux", "macos", "android", "ios"] },
+          "private": { "defines": { "_POSIX_C_SOURCE": "200809L" } }
+        }
+      ],
+      "test": {
+        "name": "test_toonc"
+      }
+    },
+    "test_toon_json_adapter": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_toon_json_adapter.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "toon",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "test_toon_json_adapter"
+      }
+    }
+  }
+}

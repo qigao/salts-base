@@ -1,0 +1,11 @@
+{
+  "targets": {
+    "benchmark_asn1_scan": {
+      "kind": "executable",
+      "when": { "config": "benchmark" },
+      "sources": { "files": ["benchmark_asn1_scan.c"] },
+      "private": { "deps": ["asn1", "tinytest"] },
+      "test": { "name": "asn1.scan_benchmark", "labels": ["benchmark", "asn1"], "timeout": 60 }
+    }
+  }
+}

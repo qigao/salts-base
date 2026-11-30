@@ -175,11 +175,8 @@ This advances the runner to a chosen local minute and fires every due callback e
 
 ## Build
 
-Link against:
-
-```cmake
-target_link_libraries(your_target PRIVATE Salts::Cron)
-```
+Depend on the Slate target `cron` from the source tree. For an installed
+library, follow the [SDK linking instructions](../README.md#link-the-installed-sdk).
 
 ## Tests
 

@@ -1,0 +1,477 @@
+{
+  "targets": {
+    "test_unicode": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode",
+        "timeout": 300
+      }
+    },
+    "test_unicode_normalize": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_normalize.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ],
+        "defines": {
+          "SALTS_NFC_TEST_DATA": "\"${envPath:SALTS_UNICODE_DATA_DIR}/NormalizationTest.txt\""
+        }
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_normalize",
+        "timeout": 300
+      },
+      "preTasks": [
+        {
+          "name": "verify_fixture",
+          "tool": "python",
+          "args": [
+            "$moduledir/../data/download.py",
+            "--data-dir",
+            "${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--verify-fixture",
+            "NormalizationTest.txt",
+            "--stamp",
+            "$builddir/gen/unicode/test/NormalizationTest.txt.verified"
+          ],
+          "inputs": [
+            "${envPath:SALTS_UNICODE_DATA_DIR}/NormalizationTest.txt",
+            "../data/download.py",
+            "../data/sources.lock.json"
+          ],
+          "outputs": [
+            "$builddir/gen/unicode/test/NormalizationTest.txt.verified"
+          ]
+        }
+      ]
+    },
+    "test_unicode_casefold": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_casefold.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ],
+        "defines": {
+          "SALTS_UNICODE_CASEFOLD_TEST_DATA": "\"${envPath:SALTS_UNICODE_DATA_DIR}/CaseFolding.txt\""
+        }
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_casefold",
+        "timeout": 300
+      },
+      "preTasks": [
+        {
+          "name": "verify_fixture",
+          "tool": "python",
+          "args": [
+            "$moduledir/../data/download.py",
+            "--data-dir",
+            "${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--verify-fixture",
+            "CaseFolding.txt",
+            "--stamp",
+            "$builddir/gen/unicode/test/CaseFolding.txt.verified"
+          ],
+          "inputs": [
+            "${envPath:SALTS_UNICODE_DATA_DIR}/CaseFolding.txt",
+            "../data/download.py",
+            "../data/sources.lock.json"
+          ],
+          "outputs": [
+            "$builddir/gen/unicode/test/CaseFolding.txt.verified"
+          ]
+        }
+      ]
+    },
+    "test_unicode_ascii_simd": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_ascii_simd.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_ascii_simd",
+        "timeout": 300
+      }
+    },
+    "test_unicode_combined_abi": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_combined_abi.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_combined_abi",
+        "timeout": 300
+      }
+    },
+    "test_unicode_category_conformance": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_category_conformance.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ],
+        "defines": {
+          "SALTS_UNICODE_CATEGORY_TEST_DATA": "\"${envPath:SALTS_UNICODE_DATA_DIR}/UnicodeData.txt\""
+        }
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_category_conformance",
+        "timeout": 300
+      },
+      "preTasks": [
+        {
+          "name": "verify_fixture",
+          "tool": "python",
+          "args": [
+            "$moduledir/../data/download.py",
+            "--data-dir",
+            "${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--verify-fixture",
+            "UnicodeData.txt",
+            "--stamp",
+            "$builddir/gen/unicode/test/UnicodeData.txt.verified"
+          ],
+          "inputs": [
+            "${envPath:SALTS_UNICODE_DATA_DIR}/UnicodeData.txt",
+            "../data/download.py",
+            "../data/sources.lock.json"
+          ],
+          "outputs": [
+            "$builddir/gen/unicode/test/UnicodeData.txt.verified"
+          ]
+        }
+      ]
+    },
+    "test_unicode_grapheme": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_grapheme.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_grapheme",
+        "timeout": 300
+      }
+    },
+    "test_unicode_grapheme_conformance": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_grapheme_conformance.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ],
+        "defines": {
+          "SALTS_UNICODE_GRAPHEME_TEST_DATA": "\"${envPath:SALTS_UNICODE_DATA_DIR}/GraphemeBreakTest.txt\""
+        }
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_grapheme_conformance",
+        "timeout": 300
+      },
+      "preTasks": [
+        {
+          "name": "verify_fixture",
+          "tool": "python",
+          "args": [
+            "$moduledir/../data/download.py",
+            "--data-dir",
+            "${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--verify-fixture",
+            "GraphemeBreakTest.txt",
+            "--stamp",
+            "$builddir/gen/unicode/test/GraphemeBreakTest.txt.verified"
+          ],
+          "inputs": [
+            "${envPath:SALTS_UNICODE_DATA_DIR}/GraphemeBreakTest.txt",
+            "../data/download.py",
+            "../data/sources.lock.json"
+          ],
+          "outputs": [
+            "$builddir/gen/unicode/test/GraphemeBreakTest.txt.verified"
+          ]
+        }
+      ]
+    },
+    "test_unicode_word": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_word.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_word",
+        "timeout": 300
+      }
+    },
+    "test_unicode_word_conformance": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_word_conformance.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ],
+        "defines": {
+          "SALTS_UNICODE_WORD_TEST_DATA": "\"${envPath:SALTS_UNICODE_DATA_DIR}/WordBreakTest.txt\""
+        }
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_word_conformance",
+        "timeout": 300
+      },
+      "preTasks": [
+        {
+          "name": "verify_fixture",
+          "tool": "python",
+          "args": [
+            "$moduledir/../data/download.py",
+            "--data-dir",
+            "${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--verify-fixture",
+            "WordBreakTest.txt",
+            "--stamp",
+            "$builddir/gen/unicode/test/WordBreakTest.txt.verified"
+          ],
+          "inputs": [
+            "${envPath:SALTS_UNICODE_DATA_DIR}/WordBreakTest.txt",
+            "../data/download.py",
+            "../data/sources.lock.json"
+          ],
+          "outputs": [
+            "$builddir/gen/unicode/test/WordBreakTest.txt.verified"
+          ]
+        }
+      ]
+    },
+    "test_unicode_line_break_conformance": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_line_break_conformance.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ],
+        "defines": {
+          "SALTS_UNICODE_LINE_BREAK_TEST_DATA": "\"${envPath:SALTS_UNICODE_DATA_DIR}/LineBreakTest.txt\""
+        }
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_line_break_conformance",
+        "timeout": 300
+      },
+      "preTasks": [
+        {
+          "name": "verify_fixture",
+          "tool": "python",
+          "args": [
+            "$moduledir/../data/download.py",
+            "--data-dir",
+            "${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--verify-fixture",
+            "LineBreakTest.txt",
+            "--stamp",
+            "$builddir/gen/unicode/test/LineBreakTest.txt.verified"
+          ],
+          "inputs": [
+            "${envPath:SALTS_UNICODE_DATA_DIR}/LineBreakTest.txt",
+            "../data/download.py",
+            "../data/sources.lock.json"
+          ],
+          "outputs": [
+            "$builddir/gen/unicode/test/LineBreakTest.txt.verified"
+          ]
+        }
+      ]
+    },
+    "test_unicode_bidi": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_bidi.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_bidi",
+        "timeout": 300
+      }
+    },
+    "test_unicode_bidi_conformance": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_bidi_conformance.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ],
+        "defines": {
+          "SALTS_UNICODE_BIDI_PARAGRAPH_TEST_DATA": "\"$moduledir/data/BidiParagraphTest.txt\""
+        }
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_bidi_conformance",
+        "timeout": 300
+      }
+    },
+    "test_unicode_emoji": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_emoji.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_emoji",
+        "timeout": 300
+      }
+    },
+    "test_unicode_emoji_conformance": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_emoji_conformance.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ],
+        "defines": {
+          "SALTS_UNICODE_EMOJI_TEST_DATA": "\"${envPath:SALTS_UNICODE_DATA_DIR}/emoji-data.txt\""
+        }
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_emoji_conformance",
+        "timeout": 300
+      },
+      "preTasks": [
+        {
+          "name": "verify_fixture",
+          "tool": "python",
+          "args": [
+            "$moduledir/../data/download.py",
+            "--data-dir",
+            "${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--verify-fixture",
+            "emoji-data.txt",
+            "--stamp",
+            "$builddir/gen/unicode/test/emoji-data.txt.verified"
+          ],
+          "inputs": [
+            "${envPath:SALTS_UNICODE_DATA_DIR}/emoji-data.txt",
+            "../data/download.py",
+            "../data/sources.lock.json"
+          ],
+          "outputs": [
+            "$builddir/gen/unicode/test/emoji-data.txt.verified"
+          ]
+        }
+      ]
+    },
+    "test_unicode_header_cpp": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_unicode_header_cpp.cpp"
+        ]
+      },
+      "private": {
+        "deps": [
+          "unicode",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "saltscore.native.test_unicode_header_cpp",
+        "timeout": 120
+      }
+    }
+  }
+}

@@ -52,7 +52,7 @@ draft 或 Goessner 语法完全一致。
   支持负数（相对数组尾部），step 为 0 时结果为空列表；step > 0 升序、step < 0
   降序取元素；只作用于数组，对对象返回空；
 - 比较 `== != < <= > >=`，逻辑 `&& || !`，字面量：布尔、数字、字符串、`/.../ `；
-- `~` 为有界字节级正则匹配（内置 `re` 引擎，`utils/include/salts/re.h`）：支持
+- `~` 为有界字节级正则匹配（解析器内部正则引擎）：支持
   `.` `^` `$` `*` `+` `?`、区间量词 `{m}` `{m,}` `{m,n}`、惰性量词 `*?` `+?` `??`、
   字符类 `[...]`、取反类 `[^...]`、范围 `[a-z]`、分支 `|`、分组 `()`、
   非捕获组 `(?:...)`、词边界 `\b \B`、正/负 lookahead `(?=...)` `(?!...)`、
@@ -60,7 +60,7 @@ draft 或 Goessner 语法完全一致。
 - `contains(@.x, 'needle')`：大小写敏感的子串包含（字面量，无正则元字符语义）；
   用于需要旧 `~` 子串语义的场景。`contains` 后跟 `(` 时作为运算符，否则保留
   为普通属性名（`$.contains` 不受影响）；
-- 正则预算限制（`re.h` 默认值）：pattern ≤ 255 字节、text ≤ 1 MiB、递归深度
+- 正则预算限制（引擎默认值）：pattern ≤ 255 字节、text ≤ 1 MiB、递归深度
   ≤ 256、执行步数 ≤ 1,000,000；超限或非法 pattern 在 filter 中视为不匹配。
 - 过滤表达式中数组、对象与 null 节点不可作为比较操作数，类型不匹配时比较
   结果为 false。
@@ -238,9 +238,9 @@ compile-once API 的收益前提是同一表达式被重复执行多次：词法
 的编译成本只发生一次，之后每次执行只做指令数组跳转与索引查找。对一次性查询，
 `json_path_get()` / `json_path_query()` 的 compile-execute-free 包装即可，无需迁移。
 
-复现命令：Release 构建后运行 `benchmark_query`、`benchmark_json_parser`、
-`benchmark_json_whitespace`、`benchmark_regex` 与 `benchmark_filter`（由
-`parser/data/json_parser/benchmarks/CMakeLists.txt` 生成）。
+历史 Release 测量使用 `benchmark_query`、`benchmark_json_parser`、
+`benchmark_json_whitespace`、`benchmark_regex` 和 `benchmark_filter`。用
+`slate build --preset benchmark --target <name>` 构建对应的独立基准。
 
 SIMD 相关基准（本机 MSVC x64 Release，simde 0.8.2，64 KiB 缓冲、无命中最坏
 场景；仓库当前未提交跨机器基线，数字仅用于本机相对对比）：

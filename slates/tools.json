@@ -1,0 +1,17 @@
+{
+  "tools": {
+    "python": {
+      "program": "python3",
+      "variants": [
+        {
+          "when": { "os": "windows" },
+          "program": "python"
+        }
+      ]
+    },
+    "curl": {
+      "program": "curl",
+      "args": ["--fail", "--location", "--silent", "--show-error", "--remove-on-error"]
+    }
+  }
+}

@@ -5,7 +5,7 @@
 TinyTest is the testing component shipped with Salts. Its runtime is a static
 library with no dependency beyond libc, so tests do not need the Salts execution
 runtime merely to use the framework. C tests include `tinytest.h`; C++ tests
-include `tinytest.hpp`; both link `Salts::TinyTest`.
+include `tinytest.hpp`; both link `tinytest`.
 
 Features include spec/describe/it, given/when/then, TDD
 `TEST_CASE`/`SECTION`, fatal/non-fatal checks, strict-C11 generic
@@ -29,15 +29,43 @@ spec("strncmp") {
 }
 ```
 
-```cmake
-add_executable(strncmp_spec strncmp_spec.c)
-target_link_libraries(strncmp_spec PRIVATE Salts::TinyTest)
+A Slate test target for the example can declare `tinytest` as a private dependency.
+
+```json
+{
+  "name": "strncmp_spec",
+  "kind": "executable",
+  "sources": { "files": ["strncmp_spec.c"] },
+  "private": { "deps": ["tinytest"] },
+  "test": { "name": "strncmp_spec" }
+}
 ```
 
 ```
 strncmp
   should return 0 when strings are equal (OK)
   should return non-0 when strings differ (OK)
+```
+
+## Build the examples and JUnit dashboard
+
+From the repository root, build the TinyTest examples and XML-to-HTML tool
+using the [Windows x64 Slate setup](../README.md#build-on-windows-x64).
+
+```powershell
+slate build --preset tests --build-dir out/tinytest-tools --targets `
+  tinytest_example tinytest_cpp_example `
+  tinytest_group_suite_example junit_to_html
+slate test --preset tests --build-dir out/tinytest-tools --filter junit_to_html_test
+.\out\tinytest-tools\bin\tinytest_example.exe --list
+```
+
+Ninja stages `dashboard.html` next to `junit_to_html.exe`. Pass its path
+explicitly when running the converter from the repository root.
+
+```powershell
+.\out\tinytest-tools\bin\junit_to_html.exe --input results.xml `
+  --template out/tinytest-tools/bin/dashboard.html --output results.html
 ```
 
 ## Assertions
@@ -229,7 +257,7 @@ separate `Salts::TinyMock` component and consumes canonical CMeta metadata.
 Tests that need mocking link `Salts::TinyMock` explicitly and use
 `tinymock_cmeta.h` or `tinymock_function.h`.
 
-This keeps `Salts::TinyTest` independent of both TinyMock and CMeta.
+This keeps `tinytest` independent of both TinyMock and CMeta.
 
 ## Benchmarking
 

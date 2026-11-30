@@ -1,7 +1,7 @@
 # cxml vendor record for Salts
 
 - Upstream: <https://github.com/ziord/cxml>
-- Declared upstream version: `0.1.0` (`CMakeLists.txt` in the imported tree)
+- Declared upstream version: `0.1.0`
 - License: MIT (`LICENSE.txt`)
 - Import source: `turbo-parser/vendor/cxml` at TurboParser commit
   `f2cdcb1d7b48584e16b5e67dee2d9a67c5efbede` (2026-08-29)
@@ -12,7 +12,7 @@
 Salts builds cxml core, DOM XML, query, XPath, and utility sources. SAX,
 upstream tests, examples, and tools are retained as source reference where
 present but are not compiled into `cxml`. Query and XPath remain
-private implementations behind `Salts::XmlParser`.
+private implementations behind `xml_parser`.
 
 Local patches:
 
@@ -51,4 +51,4 @@ Local patches:
     optional `standalone` field order and value grammar.
 
 No cxml header, target, or allocation/lifetime contract is installed or
-exported. `Salts::XmlParser` is the only supported consumer boundary.
+exported. `xml_parser` is the only supported consumer boundary.

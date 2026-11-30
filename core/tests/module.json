@@ -1,0 +1,384 @@
+{
+  "targets": {
+    "runtime_abi_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_runtime_abi.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.runtime_abi_0_1", "labels": ["core"] }
+    },
+    "vstr_contract_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_vstr_contract.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.vstr_c11", "labels": ["core"] }
+    },
+    "base64_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_base64_utils.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.base64_unique_owner", "labels": ["core"] }
+    },
+    "bytes_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_bytes.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.bytes", "labels": ["core"] }
+    },
+    "error_contract": {
+      "kind": "executable",
+      "sources": { "files": ["error_native_contract.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.error_native_contract", "labels": ["core"], "timeout": 30 }
+    },
+    "error_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_error.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.error", "labels": ["core"] }
+    },
+    "buffer_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_buffer.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.buffer", "labels": ["core"] }
+    },
+    "ring_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_ring.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.ring", "labels": ["core"] }
+    },
+    "tstr_v2_contract": {
+      "kind": "executable",
+      "sources": { "files": ["test_tstr_v2_contract.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.tstr_v2_contract", "labels": ["core"] }
+    },
+    "object_pool_contract": {
+      "kind": "executable",
+      "sources": { "files": ["test_object_pool.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.object_pool_contract", "labels": ["core"], "timeout": 45 }
+    },
+    "priority_queue_contract": {
+      "kind": "executable",
+      "sources": { "files": ["test_bucket_priority_queue.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.priority_queue_contract", "labels": ["core"] }
+    },
+    "fmt_lexer_smoke": {
+      "kind": "executable",
+      "sources": { "files": ["test_fmt_lexer_smoke.c"] },
+      "private": { "includeDirs": ["../parser"], "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.fmt_lexer_smoke", "labels": ["core"] }
+    },
+    "fmt_lexer_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_fmt_re2c.c"] },
+      "private": { "includeDirs": ["../parser"], "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.fmt_lexer_contract", "labels": ["core"] }
+    },
+    "fmt_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_fmt.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.fmt_c11", "labels": ["core"] }
+    },
+    "fmt_cpp_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_fmt.cpp"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.fmt_cpp17", "labels": ["core"] }
+    },
+    "fmt_view_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_fmt_vstr_pattern.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.fmt_bounded_vstr", "labels": ["core"] }
+    },
+    "fmt_smoke": {
+      "kind": "executable",
+      "sources": { "files": ["test_fmt_smoke.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.fmt_smoke", "labels": ["core"] }
+    },
+    "log_pattern_lexer_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_log_pattern_lexer.c"] },
+      "private": { "includeDirs": ["../parser"], "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.log_pattern_lexer", "labels": ["core"] }
+    },
+    "tlog_smoke": {
+      "kind": "executable",
+      "sources": { "files": ["test_tlog_smoke.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.tlog_smoke", "labels": ["core"], "timeout": 40 }
+    },
+    "tlog_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_tlog.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.tlog", "labels": ["core"], "timeout": 120 }
+    },
+    "tlog_vstr_abi_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_tlog_vstr_abi.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.tlog_vstr_abi", "labels": ["core"], "timeout": 120 }
+    },
+    "tlog_header_collision_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_tlog_header_collision.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.tlog_header_collision", "labels": ["core"], "timeout": 120 }
+    },
+    "tlog_cpp_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_tlog.cpp"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.tlog_cpp", "labels": ["core"], "timeout": 120 }
+    },
+    "uuid_smoke": {
+      "kind": "executable",
+      "sources": { "files": ["test_uuid_smoke.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.uuid_smoke", "labels": ["core"] }
+    },
+    "uuid_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_uuid.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.uuid_c11", "labels": ["core"] }
+    },
+    "uuid_cpp_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_uuid.cpp"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.uuid_cpp17", "labels": ["core"] }
+    },
+    "byte_buffer_smoke": {
+      "kind": "executable",
+      "sources": { "files": ["test_byte_buffer_smoke.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.bytes_accumulator_smoke", "labels": ["core"] }
+    },
+    "bytes_accumulator": {
+      "kind": "executable",
+      "sources": { "files": ["test_byte_buffer.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.bytes_accumulator_contract", "labels": ["core"] }
+    },
+    "simd_scan_contract": {
+      "kind": "executable",
+      "sources": { "files": ["test_simd_scan_contract.c"] },
+      "private": {
+        "includeDirs": ["../src"],
+        "deps": ["salts", "tinytest", "simde"]
+      },
+      "variants": [
+        {
+          "when": { "os": ["linux", "macos", "android"] },
+          "private": { "defines": { "_DEFAULT_SOURCE": "1" } }
+        }
+      ],
+      "test": { "name": "saltscore.simd_scan_contract", "labels": ["core"] }
+    },
+    "disruptor_test": {
+      "kind": "executable",
+      "sources": { "files": ["disruptor_test.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.concurrency.disruptor_test", "labels": ["core"], "timeout": 120 }
+    },
+    "thread_pool_test": {
+      "kind": "executable",
+      "sources": { "files": ["thread_pool_test.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.concurrency.thread_pool_test", "labels": ["core"], "timeout": 120 }
+    },
+    "thread_pool_lf_test": {
+      "kind": "executable",
+      "sources": { "files": ["thread_pool_lf_test.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.concurrency.thread_pool_lf_test", "labels": ["core"], "timeout": 120 }
+    },
+    "deadline_queue_test": {
+      "kind": "executable",
+      "sources": { "files": ["deadline_queue_test.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.concurrency.deadline_queue_test", "labels": ["core"], "timeout": 120 }
+    },
+    "rcu_test": {
+      "kind": "executable",
+      "sources": { "files": ["rcu_test.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.concurrency.rcu_test", "labels": ["core"], "timeout": 120 }
+    },
+    "typed_primitives_test": {
+      "kind": "executable",
+      "sources": { "files": ["typed_primitives_test.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.concurrency.typed_primitives_test", "labels": ["core"], "timeout": 120 }
+    },
+    "concurrency_header_cpp_test": {
+      "kind": "executable",
+      "sources": { "files": ["concurrency_header_cpp_test.cpp"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.concurrency.concurrency_header_cpp_test", "labels": ["core"], "timeout": 120 }
+    },
+    "typed_rcu_cpp_test": {
+      "kind": "executable",
+      "sources": { "files": ["typed_rcu_cpp_test.cpp"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.concurrency.typed_rcu_cpp_test", "labels": ["core"], "timeout": 120 }
+    },
+    "ring_spsc_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_ring_buffer_spsc.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.ring_spsc", "labels": ["core"] }
+    },
+    "bucket_spsc_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_bucket_priority_queue_spsc.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.bucket_priority_spsc", "labels": ["core"], "timeout": 50 }
+    },
+    "bucket_mpmc_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_bucket_priority_queue_mpmc.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.bucket_mpmc", "labels": ["core"], "timeout": 30 }
+    },
+    "platform_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_platform.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.platform", "labels": ["core"], "timeout": 30 }
+    },
+    "platform_cpp_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_platform.cpp"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.platform_cpp17", "labels": ["core"], "timeout": 30 }
+    },
+    "concurrency_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_concurrency.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.concurrency", "labels": ["core"], "timeout": 45 }
+    },
+    "portable_concurrency_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_portable_concurrency.c"] },
+      "private": { "includeDirs": ["../src/threads"], "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.portable_concurrency", "labels": ["core"], "timeout": 45 }
+    },
+    "timing_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_portable_timing.c"] },
+      "private": { "includeDirs": ["../src/threads"], "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.timing", "labels": ["core"], "timeout": 30 }
+    },
+    "tss_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_portable_tss.c"] },
+      "private": { "includeDirs": ["../src/threads"], "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.tss", "labels": ["core"], "timeout": 30 }
+    },
+    "timed_mutex_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_portable_timed_mutex.c"] },
+      "private": { "includeDirs": ["../src/threads"], "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.timed_mutex", "labels": ["core"], "timeout": 35 }
+    },
+    "c11_threads_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_c11_threads.c"] },
+      "private": {
+        "deps": [
+          "salts",
+          "tinytest"
+        ],
+        "includeDirs": [
+          "../src/threads"
+        ]
+      },
+      "variants": [
+        {
+          "when": { "os": "windows" },
+          "sources": { "files": ["test_native_threads_win.c"] }
+        },
+        {
+          "when": { "os": ["linux", "macos", "android", "ios"] },
+          "sources": {
+            "files": [
+              "test_c11_sleep_posix.c",
+              "test_native_threads_posix.c",
+              "test_condition_permit.c",
+              "../src/threads/condition_permit_posix.c"
+            ]
+          }
+        },
+        {
+          "when": { "os": "macos" },
+          "sources": { "files": ["../src/threads/c11_mutex_darwin.c"] },
+          "private": {
+            "defines": {
+              "_DARWIN_C_SOURCE": "1",
+              "SALTS_TEST_DARWIN_MUTEX": "1"
+            }
+          }
+        }
+      ],
+      "test": {
+        "name": "saltscore.c11_threads_facade",
+        "labels": ["core"],
+        "timeout": 35
+      }
+    },
+    "thread_unload_test": {
+      "kind": "executable",
+      "when": { "os": "windows" },
+      "sources": { "files": ["test_thread_unload_win.c"] },
+      "private": {
+        "includeDirs": ["../include"],
+        "deps": ["tinytest"],
+        "defines": {
+          "SALTS_TEST_CORE_DLL": "L\"$builddir/bin/libsalts.dll\""
+        }
+      },
+      "runtimeDeps": ["salts"],
+      "test": { "name": "thread_unload_test", "labels": ["core"], "timeout": 45 }
+    },
+    "clock_atomic_owner_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_clock_atomic_owner.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.clock_atomic_owner", "labels": ["core"], "timeout": 30 }
+    },
+    "fs_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_fs.c", "test_fs_capabilities.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.fs_owner_and_root", "labels": ["core"], "timeout": 25 }
+    },
+    "fs_watch_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_fs_watch.c", "test_fs_watch_init_failure.c"] },
+      "private": { "includeDirs": ["../src/file"], "deps": ["salts", "tinytest"] },
+      "test": { "name": "fs_watch_test", "labels": ["core"], "timeout": 60 }
+    },
+    "process_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_process.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "saltscore.process_spawn_reap", "labels": ["core"], "timeout": 30 }
+    },
+    "c11_atomics_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_c11_atomics.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "c11_atomics_test", "labels": ["core"], "timeout": 30 }
+    }
+  }
+}

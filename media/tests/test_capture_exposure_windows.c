@@ -191,7 +191,7 @@ suite("Windows automatic exposure") {
         check_equal(device.sets, 0);
     }
 
-    it("verifies both static Media API owners without opening devices") {
+    it("calls capture and playback entry points in the Media DLL without opening devices") {
         /* Pull the actual Win32 Capture dispatcher and the PCM Playback owner
          * from the same static archive; do not just inspect target metadata. */
         check_equal(capture_get_state(NULL), SALTS_CAPTURE_STATE_STOPPED);

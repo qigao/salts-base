@@ -10,22 +10,33 @@ SHA-256，升级需同时审查版本、哈希、生成表、公开契约及一�
 需移除对应文件后重新下载。下载使用 TLS 校验、文件锁和校验后的原子发布，失败不会
 留下可被当作有效数据使用的文件。有效缓存可离线使用。
 
-普通库构建直接编译已提交的 `unicode/src/*_data.h`，不下载原始数据，也不需要 Python。
-`BUILD_TESTS=ON` 时，configure 自动恢复 Unicode 一致性测试需要的七个官方文件。
+普通库构建编译已提交的 `unicode/src/*_data.h`。运行常规 Slate 测试前，先恢复
+完整的一致性测试缓存，并用 `SALTS_UNICODE_DATA_DIR` 指定其路径。
 `BidiParagraphTest.txt` 是项目维护的 28 条派生用例，保留于 `unicode/test/data/`。
 生成表和运行时行为不因本次数据存放方式调整而改变；运行时无网络或外部数据文件依赖。
 
 ## 恢复全部生成器输入
 
-从仓库根目录运行（CMake 3.25+）：
+从仓库根目录运行（Python 3.10+）：
 
 ```powershell
-cmake -DSALTS_UNICODE_DATA_DIR=build/unicode-data/17.0.0 -P unicode/data/Download.cmake
+python unicode/data/download.py --download-all --data-dir build/unicode-data/17.0.0
 ```
 
+Slate 的 `unicode_data` 目标可以单独准备 `UnicodeData.txt` 和
+`CaseFolding.txt`。它使用 `slates/tools.json` 里的 `curl` 和 `python`
+工具，先通过 `unicode/data/download.py` 校验 Unicode 17 官方 ZIP 的 SHA-256，再解压到构建目录：
+
+```powershell
+slate build --target unicode_data --build-dir out/unicode-data
+```
+
+输出文件位于 `out/unicode-data/unicode/17.0.0/`。完整的测试与再生成缓存
+由上面的 `unicode/data/download.py --download-all` 恢复。
+
 下载失败会终止，诊断中保留文件 URL 和错误。受限网络需配置所在环境的 HTTPS 代理及
-可信 CA；CMake 支持 `CMAKE_TLS_CAINFO`。不得关闭 TLS 校验来绕过证书错误。
-离线构建前可在联网环境恢复后，将完整缓存复制到目标环境并通过该变量指定。
+可信 CA（例如 `SSL_CERT_FILE`）。不得关闭 TLS 校验来绕过证书错误。
+离线构建前可在联网环境恢复后，将完整缓存复制到目标环境并通过 `SALTS_UNICODE_DATA_DIR` 指定。
 
 ## 重新生成
 

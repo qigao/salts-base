@@ -32,13 +32,11 @@
 #include <core/platform.h>
 #include <core/process.h>
 #include <core/rcu.h>
-#include <core/re.h>
 #include <core/scan.h>
 #include <core/tlog.h>
 #include <core/tlog_helper.h>
 #include <core/tstr.h>
 #include <core/uuid.h>
 #include <core/vstr.h>
-#include <core/zstd.h>
 
 #endif /* SALTS_H */

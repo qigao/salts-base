@@ -1,0 +1,27 @@
+{
+  "targets": {
+    "test_dotenv": {
+      "kind": "executable",
+      "sources": {
+        "files": [
+          "test_dotenv.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "dotenv_parser",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": { "os": ["linux", "macos", "android", "ios"] },
+          "private": { "defines": { "_POSIX_C_SOURCE": "200809L" } }
+        }
+      ],
+      "test": {
+        "name": "test_dotenv"
+      }
+    }
+  }
+}

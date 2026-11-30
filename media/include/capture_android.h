@@ -35,7 +35,7 @@ typedef struct android_screen_capture_config_s {
  *         SALTS_CAPTURE_ERR_NOMEM on allocation failure, or
  *         SALTS_CAPTURE_ERR_DEVICE when the Android backend cannot start.
  */
- int android_screen_capture_create(
+SALTS_MEDIA_API int android_screen_capture_create(
     const android_screen_capture_config_t *config,
     capture_t **out_capture);
 
@@ -51,7 +51,7 @@ typedef struct android_screen_capture_config_s {
  * @return SALTS_CAPTURE_OK, SALTS_CAPTURE_ERR_FORMAT for invalid arguments or
  *         capture type, or SALTS_CAPTURE_ERR_DEVICE on JNI conversion failure.
  */
- int android_screen_capture_get_surface(
+SALTS_MEDIA_API int android_screen_capture_get_surface(
     JNIEnv *env, capture_t *capture, jobject *out_surface);
 
 /**
@@ -64,7 +64,7 @@ typedef struct android_screen_capture_config_s {
  * @return SALTS_CAPTURE_OK or SALTS_CAPTURE_ERR_FORMAT for invalid arguments
  *         or capture type.
  */
- int android_screen_capture_get_frame_count(
+SALTS_MEDIA_API int android_screen_capture_get_frame_count(
     const capture_t *capture, uint64_t *out_frame_count);
 
 #ifdef __cplusplus

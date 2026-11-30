@@ -28,17 +28,12 @@ cyaml was written to support [Dawn](https://github.com/andrewmd5/dawn), which ne
 
 ## Building
 
-cyaml is built as a static TurboParser module and uses the repository's
-global compiler, sanitizer, testing, and benchmark configuration.
+Slate builds `cyaml` as a static library from the SaltsBase root.
 
-```bash
-cmake --preset win-release-user
-cmake --build --preset win-release-user --target cyaml
-ctest --preset win-release-user -R "^(test_api|test_ypath_lexer|test_ypath_ast|test_cyaml_json_adapter|ypath_test)$"
+```sh
+slate build --preset release --target cyaml
+slate test --preset tests --targets test_api test_sax test_ypath_lexer test_ypath_ast test_cyaml_json_adapter ypath_test
 ```
-
-Use `linux-release-user` on Linux. Tests follow the global `BUILD_TESTS`
-setting and benchmarks follow `BUILD_BENCHMARKS`.
 
 ## Usage
 
@@ -178,8 +173,8 @@ The suite validates:
 - **Emit**: Re-parsing emitted output produces equivalent documents
 
 Additional testing:
-- `./ypath_test` validates the YPATH implementation using the CMake-provided source path; pass a file path to override it
-- `./test_api` runs API-level unit tests
+- `slate test --preset tests --filter ypath_test` validates the YPATH implementation using the fixture path supplied by the module manifest.
+- `slate test --preset tests --filter test_api` runs API-level unit tests.
 - AFL fuzzing harnesses in `fuzz/` for parser, ypath, and roundtrip testing
 
 ## License

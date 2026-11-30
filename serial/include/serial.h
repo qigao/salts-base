@@ -7,13 +7,7 @@
 
 #include <stddef.h>
 
-#if defined(_WIN32) || defined(__CYGWIN__)
-  #if defined(SALTS_SERIAL_EXPORTS)
-    #define SALTS_SERIAL_API __declspec(dllexport)
-  #else
-    #define SALTS_SERIAL_API __declspec(dllimport)
-  #endif
-#elif defined(__GNUC__) && __GNUC__ >= 4
+#if !defined(_WIN32) && !defined(__CYGWIN__) && defined(__GNUC__) && __GNUC__ >= 4
   #define SALTS_SERIAL_API __attribute__((visibility("default")))
 #else
   #define SALTS_SERIAL_API

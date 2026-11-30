@@ -24,7 +24,7 @@ execution.
   scalar parsing, aliases, slices, and node-set truthiness. A dialect extension
   adds bitwise operators (`&` `|` `^` `<<` `>>` `~`), a ternary
   (`cond ? a : b`, lowered to `QVM_OP_SELECT`), `idiv` (integer division), and
-  `matches(str, re)` (bounded re engine, `re.h`) — these make YPath the first
+  `matches(str, re)` (bounded parser regex engine) — these make YPath the first
   consumer of the QVM bitwise/select opcodes.
 - XPath: lowers binary and unary expression ASTs while retaining cxml's
   node-set coercion, context position/size, function calls, and union resolver.
@@ -39,7 +39,7 @@ execution.
   lowered to `QVM_OP_DIV` with `arg == CXML_XP_OP_IDIV`), `if (c) then a else b`
   (lazy: only the selected branch is evaluated; the condition uses truthiness),
   `matches()` and `ends-with()`; `matches()` evaluates the pattern with the
-  bounded re engine (`re.h`) and does not accept XSD regex flags or capture
+  bounded parser regex engine and does not accept XSD regex flags or capture
   groups. `if` is a dedicated AST node (`CXML_XP_AST_IF_NODE`) evaluated by the
   cxml layer, so it composes with QVM lowering as an operand.
 

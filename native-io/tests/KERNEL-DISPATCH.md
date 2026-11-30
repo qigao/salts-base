@@ -1,9 +1,8 @@
 # NativeIO real kernel dispatch test
 
-Tracks #25. The native test builds the actual NativeIO implementation in a
-private static target with `SALTS_NATIVE_IO_KERNEL_TEST_HOOK=1`. The shipping
-archive is unchanged: no hook implementation or export, new ABI, shared
-mutable instrumentation state or alternate backend. The two private
+Tracks #25. The native test recompiles the selected NativeIO backend source
+with `SALTS_NATIVE_IO_KERNEL_TEST_HOOK=1` and links the remaining implementation from the
+shipping archive. The hook definition belongs to the test executable. The two private
 callbacks run on the same NativeIO owner inside its real observe call.
 
 - epoll/kqueue: observe returns actual readable endpoint tokens before

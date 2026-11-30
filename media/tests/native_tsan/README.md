@@ -25,7 +25,7 @@ a private `unix:` URL, the *only* enumerated input is named
 Only bounded digital-zero PCM is fed into the null sink; no audio is
 recorded or persisted.
 
-### What every repeated test proves
+### What the test covers
 
 - Actual original miniaudio/Pulse native Capture
   `create/start/callback/stop/join/destroy` over **three lifecycle
@@ -48,12 +48,9 @@ recorded or persisted.
 - Invalid PCM and unknown explicit device IDs fail closed without an
   implicit system/default-device fallback.
 
-The workflow repeats the test **12 times**, checks all six exact test
-markers, and requires the same executable to import its **own
-source-built `libsaltscore_media.a`** rather than the uninstrumented
-published SDK image. `__tsan_init` must be present in the static Media archive.
-`TSAN_OPTIONS=halt_on_error=1:exitcode=66:history_size=7`;
-**no sanitizer suppressions**.
+The Slate `tsan` preset builds and tests against the instrumented
+`libmedia.so` from the same build directory. The fixture sets
+`TSAN_OPTIONS=halt_on_error=1:exitcode=66:history_size=7`.
 
 The earlier [unmodified-source negative](https://github.com/qigao/TurboAgent/actions/runs/38865018002)
 caught the actual public-`capture->state` callback/control data race.

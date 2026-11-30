@@ -1,5 +1,0 @@
-add_subdirectory(ini_parser)
-add_subdirectory(json_parser)
-add_subdirectory(xml_parser)
-add_subdirectory(csv_parser)
-add_subdirectory(cyaml)
