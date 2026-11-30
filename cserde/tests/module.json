@@ -1,6 +1,6 @@
 {
   "targets": {
-    "saltscore_cserde_recording_support": {
+    "cserde_recording_support": {
       "kind": "static",
       "testOnly": true,
       "sources": {
@@ -13,7 +13,7 @@
           "support"
         ],
         "deps": [
-          "saltscore_cserde"
+          "cserde"
         ]
       }
     },
@@ -26,7 +26,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_cserde",
+          "cserde",
           "tinytest"
         ]
       },
@@ -44,7 +44,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_cserde",
+          "cserde",
           "tinytest"
         ]
       },
@@ -62,7 +62,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_cserde",
+          "cserde",
           "tinytest"
         ]
       },
@@ -80,9 +80,9 @@
       },
       "private": {
         "deps": [
-          "saltscore_cserde",
+          "cserde",
           "tinytest",
-          "saltscore_cserde_recording_support"
+          "cserde_recording_support"
         ]
       },
       "test": {
@@ -99,7 +99,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_cserde",
+          "cserde",
           "tinytest"
         ]
       },

@@ -124,7 +124,7 @@
         ],
         "deps": [
           "json_parser",
-          "saltscore_cserde"
+          "cserde"
         ]
       },
       "private": {

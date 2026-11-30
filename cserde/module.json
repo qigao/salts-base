@@ -1,6 +1,6 @@
 {
   "include": ["tests/module.json"],
-  "name": "saltscore_cserde",
+  "name": "cserde",
   "kind": "static",
   "sources": {
     "files": [

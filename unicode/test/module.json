@@ -9,7 +9,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ]
       },
@@ -27,7 +27,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ],
         "defines": {
@@ -71,7 +71,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ],
         "defines": {
@@ -115,7 +115,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ]
       },
@@ -133,7 +133,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ]
       },
@@ -151,7 +151,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ],
         "defines": {
@@ -195,7 +195,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ]
       },
@@ -213,7 +213,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ],
         "defines": {
@@ -257,7 +257,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ]
       },
@@ -275,7 +275,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ],
         "defines": {
@@ -319,7 +319,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ],
         "defines": {
@@ -363,7 +363,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ]
       },
@@ -381,7 +381,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ],
         "defines": {
@@ -402,7 +402,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ]
       },
@@ -420,7 +420,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ],
         "defines": {
@@ -464,7 +464,7 @@
       },
       "private": {
         "deps": [
-          "saltscore_unicode",
+          "unicode",
           "tinytest"
         ]
       },

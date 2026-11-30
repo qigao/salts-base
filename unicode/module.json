@@ -1,6 +1,6 @@
 {
   "include": ["test/module.json", "benchmarks/module.json"],
-  "name": "saltscore_unicode",
+  "name": "unicode",
   "kind": "static",
   "targets": {
     "unicode_data": {

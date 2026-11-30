@@ -4,7 +4,7 @@
       "kind": "executable",
       "when": { "config": "benchmark" },
       "sources": { "files": ["benchmark_unicode_ascii.c"] },
-      "private": { "deps": ["saltscore_unicode", "tinytest"] },
+      "private": { "deps": ["unicode", "tinytest"] },
       "test": { "name": "saltscore.unicode_ascii_benchmark", "labels": ["benchmark", "unicode"], "timeout": 60 }
     }
   }

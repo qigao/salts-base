@@ -28,17 +28,16 @@ slate test --preset tests --filter saltscore.serial_
 slate install --preset release --components runtime,dev --prefix out/stage
 ```
 
-Slate selects the same native backend for the shared library and its test
-archive. The POSIX profiles also register the pseudo-terminal test. Add
-`serial` as a dependency in the source tree or follow the
-[SDK linking instructions](../README.md#link-the-installed-sdk) for the
-installed library.
+Slate builds `serial.lib` with MSVC and `libserial.a` with other compilers.
+The test archive uses the same native backend. The POSIX profiles also
+register the pseudo-terminal test.
 
-`serial` is a shared owner. Its native dependencies remain private.
-Windows additionally uses `setupapi` and `cfgmgr32`; Unix uses the native
-Platform thread implementation. The public header contains only its own types
-and standard C declarations, and retains its original C++ linkage and export
-macro. Do not define `SALTS_SERIAL_EXPORTS` in an application.
+Depend on `serial` in the source tree. For an installed SDK, import
+`share/slate/serial/pkg.json` via the Salts provider. The manifest records
+the archive, Core and the platform link dependencies. If you link manually,
+link Core and, on Windows, `setupapi`, `cfgmgr32` and `advapi32`.
+Rebuild applications that linked the shared Serial library.
+[SDK linking instructions](../README.md#link-the-installed-sdk)
 
 ## Ownership and byte behavior
 

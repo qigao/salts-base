@@ -1,7 +1,7 @@
 {
   "include": ["examples/module.json", "test/module.json"],
   "name": "serial",
-  "kind": "shared",
+  "kind": "static",
   "options": { "symbolVisibility": "hidden" },
   "sources": {
     "files": [
@@ -10,7 +10,8 @@
     ]
   },
   "install": {
-    "headers": [{ "from": "include", "to": "include" }]
+    "headers": [{ "from": "include", "to": "include" }],
+    "exportTarget": true
   },
   "public": {
     "includeDirs": [
@@ -23,10 +24,7 @@
     ],
     "deps": [
       "salts"
-    ],
-    "defines": {
-      "SALTS_SERIAL_EXPORTS": null
-    }
+    ]
   },
   "variants": [
     {
@@ -56,11 +54,7 @@
     {
       "when": { "os": "android" },
       "private": {
-        "defines": { "_DEFAULT_SOURCE": "1", "_POSIX_C_SOURCE": "200809L" },
-        "linkFlags": [
-          "-Wl,-z,max-page-size=16384",
-          "-Wl,-z,common-page-size=16384"
-        ]
+        "defines": { "_DEFAULT_SOURCE": "1", "_POSIX_C_SOURCE": "200809L" }
       }
     },
     {
@@ -73,6 +67,5 @@
         }
       }
     }
-  ],
-  "outputPrefix": "lib"
+  ]
 }

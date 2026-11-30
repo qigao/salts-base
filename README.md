@@ -77,8 +77,8 @@ Slate module manifests declare each target and its link dependencies.
 | Native I/O | `native_io` | [`native_io.h`](native-io/include/native_io.h), `readiness.h`, `fs_file.h` |
 | Coroutines | `coroutine` | [`salts/coro.h`](coroutine/include/salts/coro.h), `salts/coro_executor.h` |
 | Parsers | `json_parser`, `ini_parser`, `xml_parser`, [and more](parser/) | `json_parser.h`, `ini_parser.h`, `xml_parser/xml_parser.h` |
-| Serialization | `saltscore_cserde` | [`cserde/cserde.h`](cserde/include/cserde/cserde.h) |
-| Unicode | `saltscore_unicode` | [`unicode.h`](unicode/include/unicode.h) |
+| Serialization | `cserde` | [`cserde/cserde.h`](cserde/include/cserde/cserde.h) |
+| Unicode | `unicode` | [`unicode.h`](unicode/include/unicode.h) |
 | ASN.1 BER/DER, X.509 and MIB/OID tooling | `asn1` | [`asn1.h`](asn1/include/asn1.h), `asn1_value.h`, `asn1/x509_cert.h`, [`mib_compiler.h`](asn1/include/mib_compiler.h) |
 | SIMD | `simd` | [`simd.h`](simd/include/simd.h) |
 | Serial ports | `serial` | [`serial.h`](serial/include/serial.h) |
@@ -86,8 +86,8 @@ Slate module manifests declare each target and its link dependencies.
 | Scheduling | `cron` | [`cron.h`](cron/include/cron.h) |
 | Tests and benchmarks | `tinytest` | [`tinytest.h`](tinytest/include/tinytest.h), `tinytest.hpp` |
 
-Core builds as a shared library, including a DLL on Windows. NativeIO builds as
-the static `native_io` archive. `<salts.h>` is the Core umbrella; other modules
+Core builds as a shared library, including a DLL on Windows. NativeIO and Serial
+build as static libraries. `<salts.h>` is the Core umbrella. Other modules
 expose their own headers.
 
 ## Quick start
@@ -186,7 +186,7 @@ Cross builds use the configured host-tool roots for re2c and Lemon. Use
 `slate build --tests` to compile target tests for a device or runner.
 
 CI builds and installs the complete graph, runs the formal suite on native
-runners and checks 16 KiB ELF load alignment for the Android shared libraries.
+runners and checks 16 KiB ELF load alignment for the Android Core shared library.
 The Linux x64 Clang ThreadSanitizer job tests with `tsan` and stages its
 instrumented SDK with `tsan-release`. Its software audio-monitor test requires
 PulseAudio and its utilities. The job archives the staged SDK as a workflow
@@ -213,8 +213,9 @@ external target.
 }
 ```
 
-Add `salts` to the consumer's `private.deps` or `public.deps`. For other
-installed libraries, use the staged headers and library files with the
+Add `salts` to the consumer's `private.deps` or `public.deps`. Serial exports
+`share/slate/serial/pkg.json` for the same provider. For libraries without
+a package manifest, use the staged headers and library files with the
 platform link dependencies listed in their module manifests. Use a matching
 compiler ABI and build configuration. Make required shared libraries
 available on the application's runtime search path.

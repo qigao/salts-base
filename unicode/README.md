@@ -1,7 +1,7 @@
 <!-- Migrated from qigao/salts-utils @ c259f4c6fabc8c5d4c9663c44c5cb738519f5c30 (Unicode 17.0.0). -->
 # Salts Unicode
 
-`saltscore_unicode` 是一个独立的 C11 库：用 re2c 生成的 UTF-8 DFA 顺序读取 Unicode scalar，
+`unicode` 是一个独立的 C11 库：用 re2c 生成的 UTF-8 DFA 顺序读取 Unicode scalar，
 并返回固定 Unicode 17.0.0 版本的 `XID_Start`、`XID_Continue` 与 `White_Space` 属性。
 它不包含 Jinja 或 Mustache 语义，也不替代 Salts 的 `tstr` / `vstr` 字符串能力。
 
@@ -22,7 +22,7 @@ NULL输出、surrogate或超出U+10FFFF返回`SALTS_UNICODE_ERR_INVALID_ARGUMENT
 提供 Unicode 17.0.0 的标点与符号分类，覆盖 P*、S*，例如 `<!-- Migrated from qigao/salts-utils @ c259f4c6fabc8c5d4c9663c44c5cb738519f5c30 (Unicode 17.0.0). -->
 # Salts Unicode
 
-`saltscore_unicode` 是一个独立的 C11 库：用 re2c 生成的 UTF-8 DFA 顺序读取 Unicode scalar，
+`unicode` 是一个独立的 C11 库：用 re2c 生成的 UTF-8 DFA 顺序读取 Unicode scalar，
 并返回固定 Unicode 17.0.0 版本的 `XID_Start`、`XID_Continue` 与 `White_Space` 属性。
 它不包含 Jinja 或 Mustache 语义，也不替代 Salts 的 `tstr` / `vstr` 字符串能力。
 
@@ -109,7 +109,7 @@ unicode_is_xid(trimmed, &is_identifier);
 `unicode_is_xid` 即使已经发现非 XID 字符，也会继续验证余下 UTF-8。空串不是 XID。
 `SALTS_UNICODE_NO_MATCH`、`SALTS_UNICODE_END` 与负错误码可明确区分。
 
-在源码树内通过 Slate 依赖 `saltscore_unicode`。使用已安装库时，见
+在源码树内通过 Slate 依赖 `unicode`。使用已安装库时，见
 [SDK 链接说明](../README.md#link-the-installed-sdk)。
 
 输入是 caller-owned borrowed `vstr`；返回的子 view 使用期间，源存储不得修改或释放。函数不保留 view、无堆分配、
@@ -137,7 +137,7 @@ Unicode 数据。运行一致性测试前，按 [Unicode 数据说明](data/READ
 `SALTS_UNICODE_DATA_DIR`。
 
 ```sh
-slate build --preset release --target saltscore_unicode
+slate build --preset release --target unicode
 slate test --preset tests --filter saltscore.native.test_unicode
 ```
 
