@@ -8,6 +8,12 @@
       "private": {
         "deps": ["cmd_parser", "tinytest"]
       },
+      "variants": [
+        {
+          "when": { "os": ["linux", "macos", "android", "ios"] },
+          "private": { "defines": { "_POSIX_C_SOURCE": "200809L" } }
+        }
+      ],
       "test": {
         "name": "test_cmd_parser"
       }

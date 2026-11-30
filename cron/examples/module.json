@@ -1,0 +1,10 @@
+{
+  "targets": {
+    "cron_example": {
+      "kind": "executable",
+      "testOnly": true,
+      "sources": { "files": ["cron_example.c"] },
+      "private": { "deps": ["cron", "salts"] }
+    }
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "include": ["test/module.json"],
+  "include": ["test/module.json", "benchmarks/module.json"],
   "name": "json_parser",
   "kind": "static",
   "sources": {

@@ -1,0 +1,21 @@
+{
+  "targets": {
+    "benchmark_parser_scan": {
+      "kind": "executable",
+      "when": { "config": "benchmark" },
+      "sources": { "files": ["benchmark_parser_scan.c"] },
+      "private": { "deps": ["xml_parser", "cyaml", "toml_parser", "csv_parser", "tinytest"] },
+      "test": { "name": "parser.scan_benchmark", "labels": ["benchmark", "parser"], "timeout": 60 }
+    },
+    "benchmark_query_scan": {
+      "kind": "executable",
+      "when": { "config": "benchmark" },
+      "sources": { "files": ["benchmark_query_scan.c"] },
+      "private": {
+        "includeDirs": ["../utils/cmd_parser/src", "../data/cyaml/src"],
+        "deps": ["selector", "cmd_parser", "cyaml", "csv_parser", "salts", "tinytest"]
+      },
+      "test": { "name": "parser.query_scan_benchmark", "labels": ["benchmark", "parser"], "timeout": 60 }
+    }
+  }
+}

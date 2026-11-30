@@ -208,7 +208,7 @@ jobs:
             preset_bench: benchmark-msvc
             triplet: arm64-windows
             host_rid: windows-arm64
-            slate_rid: windows-x64
+            slate_rid: windows-arm64
             vcpkg_env: SALTS_BUILD_MSVC_ARM64_VCPKG_INSTALLED_DIR
             python_arch: x64
             test: true
@@ -233,7 +233,7 @@ jobs:
             preset_bench: benchmark
             triplet: qigao-arm64-windows-llvm-mingw
             host_rid: windows-arm64
-            slate_rid: windows-x64
+            slate_rid: windows-arm64
             vcpkg_env: SALTS_BUILD_LLVM_MINGW_ARM64_VCPKG_INSTALLED_DIR
             python_arch: x64
             test: true
@@ -405,12 +405,14 @@ jobs:
             choco install ninja --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          if (-not (Get-Command pkgconf -CommandType Application -ErrorAction SilentlyContinue)) {
-            choco install pkgconf --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          & pkgconf --version
+          $pkgconfVersion = '3.0.10'
+          choco install pkgconf --version $pkgconfVersion --yes --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The MSI changes the machine PATH. Publish its directory to later steps.
+          $pkgconfDirectory = Join-Path $env:ProgramFiles "pkgconf-$pkgconfVersion"
+          & (Join-Path $pkgconfDirectory 'pkgconf.exe') --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pkgconfDirectory >> $env:GITHUB_PATH
 
       - name: Install Slate CLI from qigao/slates-build
         run: |

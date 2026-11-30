@@ -1,5 +1,5 @@
 {
-  "include": ["tests/module.json"],
+  "include": ["tests/module.json", "benchmarks/module.json"],
   "targets": {
     "markdown_parser": {
       "kind": "static",

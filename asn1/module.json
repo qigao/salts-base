@@ -1,5 +1,5 @@
 {
-  "include": ["tests/module.json"],
+  "include": ["tests/module.json", "benchmarks/module.json"],
   "name": "asn1",
   "kind": "static",
   "sources": {

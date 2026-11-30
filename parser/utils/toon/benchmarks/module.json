@@ -1,0 +1,10 @@
+{
+  "targets": {
+    "benchmark_toon": {
+      "kind": "executable",
+      "when": { "config": "benchmark" },
+      "sources": { "files": ["benchmark_toon.c"] },
+      "private": { "deps": ["toon"] }
+    }
+  }
+}

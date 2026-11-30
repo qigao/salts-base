@@ -1,0 +1,18 @@
+{
+  "forEach": [
+    {
+      "files": ["*.c"],
+      "target": {
+        "kind": "executable",
+        "testOnly": true,
+        "private": { "deps": ["toon"] },
+        "variants": [
+          {
+            "when": { "os": ["linux", "macos", "android", "ios"] },
+            "private": { "defines": { "_POSIX_C_SOURCE": "200809L" } }
+          }
+        ]
+      }
+    }
+  ]
+}
