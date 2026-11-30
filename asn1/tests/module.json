@@ -187,6 +187,23 @@
           ]
         }
       ]
+    },
+    "asn1_mib_cli_test": {
+      "kind": "header_only",
+      "when": {
+        "native": true
+      },
+      "runtimeDeps": [
+        "mib_compiler"
+      ],
+      "test": {
+        "name": "asn1.mib_cli",
+        "tool": "python",
+        "args": [
+          "$moduledir/test_mib_cli.py",
+          "$builddir/bin/mib_compiler${host:exe}"
+        ]
+      }
     }
   }
 }

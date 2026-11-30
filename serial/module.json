@@ -56,7 +56,11 @@
     {
       "when": { "os": "android" },
       "private": {
-        "defines": { "_DEFAULT_SOURCE": "1", "_POSIX_C_SOURCE": "200809L" }
+        "defines": { "_DEFAULT_SOURCE": "1", "_POSIX_C_SOURCE": "200809L" },
+        "linkFlags": [
+          "-Wl,-z,max-page-size=16384",
+          "-Wl,-z,common-page-size=16384"
+        ]
       }
     },
     {

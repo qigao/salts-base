@@ -338,6 +338,63 @@
       "test": {
         "name": "markdown_unicode17_candidate_test"
       }
+    },
+    "markdown_ast_dump": {
+      "kind": "executable",
+      "testOnly": true,
+      "when": {
+        "native": true
+      },
+      "sources": {
+        "files": [
+          "markdown_c11_dump.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "markdown_parser",
+          "markdown_html"
+        ]
+      }
+    },
+    "markdown_html_dump": {
+      "kind": "executable",
+      "testOnly": true,
+      "when": {
+        "native": true
+      },
+      "sources": {
+        "files": [
+          "markdown_html_dump.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "markdown_parser",
+          "markdown_html"
+        ]
+      }
+    },
+    "markdown_strict_commonmark_gfm": {
+      "kind": "header_only",
+      "when": {
+        "native": true
+      },
+      "runtimeDeps": [
+        "markdown_html_dump",
+        "markdown_ast_dump"
+      ],
+      "test": {
+        "name": "markdown_strict_commonmark_gfm",
+        "tool": "python",
+        "args": [
+          "$moduledir/run_strict_markdown.py",
+          "$builddir/bin/markdown_html_dump${host:exe}",
+          "$builddir/bin/markdown_ast_dump${host:exe}",
+          "$builddir/parser/markdown/oracle"
+        ],
+        "timeout": 360
+      }
     }
   }
 }

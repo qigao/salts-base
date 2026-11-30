@@ -12,6 +12,7 @@
       "namePrefix": "saltscore_serial_example_",
       "target": {
         "kind": "executable",
+        "testOnly": true,
         "private": { "deps": ["serial"] }
       }
     }

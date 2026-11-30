@@ -1,5 +1,5 @@
 {
-  "include": ["tests/module.json"],
+  "include": ["tests/module.json", "benchmarks/module.json"],
   "name": "salts",
   "kind": "shared",
   "outputPrefix": "lib",
@@ -45,8 +45,7 @@
       "src/tlog.c",
       "src/tstr.c",
       "src/uuid.c",
-      "src/vstr.c",
-      "src/zstd.c",
+      "src/vstr.c", 
       "src/threads/c11_mutex_posix.c",
       "src/threads/c11_sleep_posix.c",
       "src/threads/portable_thread_posix.c",
@@ -68,10 +67,7 @@
   "public": {
     "includeDirs": [
       "include"
-    ],
-    "defines": {
-      "HAS_ZSTD": "1"
-    }
+    ]
   },
   "private": {
     "includeDirs": [
@@ -80,12 +76,10 @@
       "parser"
     ],
     "defines": {
-      "SALTS_CORE_BUILD": "1",
-      "ZSTD_MULTITHREAD": null
+      "SALTS_CORE_BUILD": "1"
     },
     "deps": [
-      "simde",
-      "zstd"
+      "simde"
     ]
   },
   "variants": [
@@ -148,10 +142,7 @@
           "_DEFAULT_SOURCE": "1",
           "_POSIX_C_SOURCE": "200809L",
           "_XOPEN_SOURCE": "700"
-        },
-        "linkFlags": [
-          "-Wl,--exclude-libs,libzstd.a"
-        ]
+        }
       }
     },
     {
@@ -192,7 +183,8 @@
           "_XOPEN_SOURCE": "700"
         },
         "linkFlags": [
-          "-Wl,--exclude-libs,libzstd.a"
+          "-Wl,-z,max-page-size=16384",
+          "-Wl,-z,common-page-size=16384"
         ]
       }
     },

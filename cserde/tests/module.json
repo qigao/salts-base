@@ -2,6 +2,7 @@
   "targets": {
     "saltscore_cserde_recording_support": {
       "kind": "static",
+      "testOnly": true,
       "sources": {
         "files": [
           "support/recording.c"

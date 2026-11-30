@@ -1,4 +1,0 @@
-add_subdirectory(tlv_parser)
-add_subdirectory(ltv_parser)
-add_subdirectory(modbus_parser)
-add_subdirectory(soa_parser)

@@ -1,20 +1,49 @@
 {
-    "presets": {
-        "base": {
-            "cStd": "c17",
-            "cxxStd": "c++20",
-            "options": { "warnings": "strict" }
-        },
-        "debug": {
-            "inherits": "base",
-            "config": "debug",
-            "options": { "optimization": "none", "debugInfo": "full" }
-        },
-        "release": {
-            "inherits": "base",
-            "config": "release",
-            "options": { "optimization": "speed", "debugInfo": "none" },
-            "defines": { "NDEBUG": null }
-        }
+  "presets": {
+    "base": {
+      "cStd": "c17",
+      "cxxStd": "c++20",
+      "tests": false,
+      "options": { "warnings": "strict" }
+    },
+    "debug": {
+      "inherits": "base",
+      "config": "debug",
+      "options": { "optimization": "none", "debugInfo": "full" }
+    },
+    "release": {
+      "inherits": "base",
+      "config": "release",
+      "options": { "optimization": "speed", "debugInfo": "none" },
+      "defines": { "NDEBUG": null }
+    },
+    "tests": {
+      "inherits": "release",
+      "tests": true
+    },
+    "debug-tests": {
+      "inherits": "debug",
+      "tests": true
+    },
+    "tsan": {
+      "inherits": "release",
+      "config": "tsan",
+      "tests": true,
+      "options": {
+        "optimization": "speed",
+        "debugInfo": "minimal",
+        "sanitizers": "thread"
+      },
+      "flags": ["-fno-omit-frame-pointer"]
+    },
+    "tsan-release": {
+      "inherits": "tsan",
+      "tests": false
+    },
+    "benchmark": {
+      "inherits": "release",
+      "config": "benchmark",
+      "tests": true
     }
+  }
 }

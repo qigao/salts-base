@@ -7,6 +7,7 @@
       "namePrefix": "tinytest_",
       "target": {
         "kind": "executable",
+        "testOnly": true,
         "private": {
           "deps": [
             "tinytest"
@@ -21,6 +22,7 @@
       "namePrefix": "tinytest_cpp_",
       "target": {
         "kind": "executable",
+        "testOnly": true,
         "private": {
           "deps": [
             "tinytest"

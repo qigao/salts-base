@@ -4,7 +4,6 @@ on:
   push:
     branches: [master, main]
     paths-ignore:
-      - '.github/**'
       - '**/*.md'
       - '**/README*'
       - '**/LICENSE*'
@@ -15,7 +14,6 @@ on:
       - '.editorconfig'
   pull_request:
     paths-ignore:
-      - '.github/**'
       - '**/*.md'
       - '**/README*'
       - '**/LICENSE*'
@@ -30,6 +28,7 @@ permissions:
   contents: read
 
 env:
+  SLATE_VERSION: ${{ vars.SLATE_VERSION || '0.1.19' }}
   VCPKG_CACHE_VERSION: ${{ vars.VCPKG_CACHE_VERSION }}
 
 jobs:
@@ -40,7 +39,7 @@ jobs:
     outputs:
       build: ${{ steps.paths.outputs.build }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -67,12 +66,10 @@ jobs:
                   if ($LASTEXITCODE -ne 0) { throw "Cannot fetch comparison commit $revision" }
                 }
               }
-              # Synchronize events compare this push, not the entire PR diff.
               $comparison = if ($isPullRequest -and -not $isUpdate) { "$baseSha...$headSha" } else { "$baseSha..$headSha" }
               $changedFiles = @(& git -c core.quotepath=false diff --name-only --no-renames $comparison --)
               if ($LASTEXITCODE -ne 0) { throw 'Cannot determine changed files.' }
-              # Keep this policy aligned with the event-level paths-ignore lists.
-              $ignored = '^(?:\.github/|docs/)|(?:^|/)(?:README|LICENSE|NOTICE)[^/]*$|\.md$|^\.(?:gitignore|gitattributes|editorconfig)$'
+              $ignored = '^docs/|(?:^|/)(?:README|LICENSE|NOTICE)[^/]*$|\.md$|^\.(?:gitignore|gitattributes|editorconfig)$'
               $runBuild = @($changedFiles | Where-Object { $_ -cnotmatch $ignored }).Count -gt 0
             }
           }
@@ -94,34 +91,34 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Check out released cache infrastructure
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v4
         with:
           repository: qigao/vcpkg-cache
           ref: v${{ env.VCPKG_CACHE_VERSION }}
           path: build/ci-infrastructure/vcpkg-cache
           persist-credentials: false
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Reuse verified download blobs and Unicode data
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@v4
         with:
           path: |
             build/ci-inputs/blobs
             build/ci-inputs/unicode-data
             build/ci-inputs/python-wheels
-          key: shared-inputs-v2-${{ env.VCPKG_CACHE_VERSION }}-${{ hashFiles('cmake/*.lock.json', 'cmake/dependencies/*.lock.json', 'unicode/data/sources.lock.json', 'parser/markdown/tests/oracle-requirements.txt', 'build/ci-infrastructure/vcpkg-cache/compiler-contracts/release-obfuscation.json') }}
+          key: shared-inputs-v3-${{ env.VCPKG_CACHE_VERSION }}-${{ hashFiles('slates/dependencies/*.lock.json', 'unicode/data/sources.lock.json', 'parser/markdown/tests/oracle-requirements.txt', 'build/ci-infrastructure/vcpkg-cache/compiler-contracts/release-obfuscation.json') }}
           restore-keys: |
-            shared-inputs-v1-
+            shared-inputs-v3-
       - name: Download locked dependency archives and host-tool packages
         run: |
           $ErrorActionPreference = 'Stop'
           $reader = 'build/ci-infrastructure/vcpkg-cache/scripts/restore-native-dependency.py'
-          $locks = @(Get-ChildItem -LiteralPath cmake/dependencies -Filter '*.lock.json')
+          $locks = @(Get-ChildItem -LiteralPath slates/dependencies -Filter '*.lock.json' | Where-Object { $_.Name -notin @('lemon.lock.json', 're2c.lock.json') })
           foreach ($lock in $locks) {
             $resolved = "build/ci-inputs/locks/$($lock.Name)"
             & python $reader resolve-release $lock.FullName --output-lock $resolved
@@ -129,7 +126,7 @@ jobs:
             & python $reader download $resolved --destination build/ci-inputs/blobs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          foreach ($lock in (Get-Item cmake/lemon.lock.json, cmake/re2c.lock.json)) {
+          foreach ($lock in (Get-Item slates/dependencies/lemon.lock.json, slates/dependencies/re2c.lock.json)) {
             $identity = Get-Content -LiteralPath $lock.FullName -Raw | ConvertFrom-Json
             $restoreArguments = @('download', $lock.FullName, '--destination', 'build/ci-inputs/blobs')
             if (-not (Test-Path -LiteralPath "build/ci-inputs/blobs/$($identity.sha256)" -PathType Leaf)) {
@@ -163,14 +160,14 @@ jobs:
       - name: Download pinned Unicode inputs
         run: |
           $data = [IO.Path]::GetFullPath('build/ci-inputs/unicode-data/17.0.0')
-          & cmake "-DSALTS_UNICODE_DATA_DIR=$data" -P unicode/data/Download.cmake
+          & python unicode/data/download.py --download-all --data-dir $data
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Archive the same infrastructure sources for every runner
         run: |
           $archive = [IO.Path]::GetFullPath('build/ci-inputs/infrastructure.tar')
           & git -C build/ci-infrastructure/vcpkg-cache archive --format=tar HEAD --output $archive
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@v4
         with:
           name: shared-inputs-${{ github.run_id }}
           path: build/ci-inputs/
@@ -192,65 +189,150 @@ jobs:
         include:
           - id: windows-msvc-x64
             runner: windows-2025
-            profile: msvc-release-user
+            slate_platform: windows-x64
+            slate_compiler: msvc
+            preset_release: release-msvc
+            preset_test: tests-msvc
+            preset_bench: benchmark-msvc
             triplet: x64-windows
+            host_rid: windows-x64
+            slate_rid: windows-x64
+            vcpkg_env: SALTS_BUILD_MSVC_VCPKG_INSTALLED_DIR
             test: true
           - id: windows-msvc-arm64
             runner: windows-11-arm
-            profile: msvc-arm64-release-user
+            slate_platform: windows-arm64
+            slate_compiler: msvc
+            preset_release: release-msvc
+            preset_test: tests-msvc
+            preset_bench: benchmark-msvc
             triplet: arm64-windows
+            host_rid: windows-arm64
+            slate_rid: windows-x64
+            vcpkg_env: SALTS_BUILD_MSVC_ARM64_VCPKG_INSTALLED_DIR
             python_arch: x64
             test: true
           - id: windows-llvm-mingw-x64
             runner: windows-2025
-            profile: llvm-mingw-x64-release-user
+            slate_platform: windows-x64
+            slate_compiler: llvm-mingw
+            preset_release: release
+            preset_test: tests
+            preset_bench: benchmark
             triplet: qigao-x64-windows-llvm-mingw
+            host_rid: windows-x64
+            slate_rid: windows-x64
+            vcpkg_env: VCPKG_INSTALLED_DIR
             test: true
           - id: windows-llvm-mingw-arm64
             runner: windows-11-arm
-            profile: llvm-mingw-arm64-release-user
+            slate_platform: windows-arm64
+            slate_compiler: llvm-mingw
+            preset_release: release
+            preset_test: tests
+            preset_bench: benchmark
             triplet: qigao-arm64-windows-llvm-mingw
+            host_rid: windows-arm64
+            slate_rid: windows-x64
+            vcpkg_env: SALTS_BUILD_LLVM_MINGW_ARM64_VCPKG_INSTALLED_DIR
             python_arch: x64
             test: true
           - id: linux-clang-x64
             runner: ubuntu-24.04
-            profile: llvm-native-release-user
+            slate_platform: linux-x64
+            slate_compiler: clang
+            preset_release: release
+            preset_test: tests
+            preset_bench: benchmark
             triplet: x64-linux
+            host_rid: linux-x64
+            slate_rid: linux-x64
+            vcpkg_env: SALTS_BUILD_POSIX_VCPKG_INSTALLED_DIR
             test: true
           - id: linux-clang-x64-tsan
             runner: ubuntu-24.04
-            profile: llvm-native-tsan-user
+            slate_platform: linux-x64
+            slate_compiler: clang
+            preset_release: tsan-release
+            preset_test: tsan
+            preset_bench: benchmark
             triplet: x64-linux
+            host_rid: linux-x64
+            slate_rid: linux-x64
+            vcpkg_env: SALTS_BUILD_POSIX_VCPKG_INSTALLED_DIR
+            tsan: true
             test: true
           - id: linux-gcc-x64
             runner: ubuntu-24.04
-            profile: gcc-release-user
+            slate_platform: linux-x64
+            slate_compiler: gcc
+            preset_release: release
+            preset_test: tests
+            preset_bench: benchmark
             triplet: x64-linux
+            host_rid: linux-x64
+            slate_rid: linux-x64
+            vcpkg_env: SALTS_BUILD_POSIX_VCPKG_INSTALLED_DIR
             test: true
           - id: linux-clang-arm64
             runner: ubuntu-24.04-arm
-            profile: llvm-native-release-user
+            slate_platform: linux-arm64
+            slate_compiler: clang
+            preset_release: release
+            preset_test: tests
+            preset_bench: benchmark
             triplet: arm64-linux
+            host_rid: linux-arm64
+            slate_rid: linux-arm64
+            vcpkg_env: SALTS_BUILD_POSIX_VCPKG_INSTALLED_DIR
             test: true
           - id: linux-gcc-arm64
             runner: ubuntu-24.04-arm
-            profile: gcc-arm64-release-user
+            slate_platform: linux-arm64
+            slate_compiler: gcc
+            preset_release: release
+            preset_test: tests
+            preset_bench: benchmark
             triplet: arm64-linux
+            host_rid: linux-arm64
+            slate_rid: linux-arm64
+            vcpkg_env: SALTS_BUILD_POSIX_VCPKG_INSTALLED_DIR
             test: true
           - id: macos-clang-arm64
             runner: macos-15
-            profile: llvm-native-release-user
+            slate_platform: macos-arm64
+            slate_compiler: clang
+            preset_release: release
+            preset_test: tests
+            preset_bench: benchmark
             triplet: arm64-osx
+            host_rid: macos-arm64
+            slate_rid: macos-arm64
+            vcpkg_env: SALTS_BUILD_POSIX_VCPKG_INSTALLED_DIR
             test: true
           - id: android-arm64
             runner: ubuntu-24.04
-            profile: android-arm64-release-user
+            slate_platform: android-arm64
+            slate_compiler: clang
+            preset_release: release
+            preset_test: tests
+            preset_bench: benchmark
             triplet: arm64-android
+            host_rid: linux-x64
+            slate_rid: linux-x64
+            vcpkg_env: SALTS_BUILD_ANDROID_VCPKG_INSTALLED_DIR
             test: false
           - id: android-x64
             runner: ubuntu-24.04
-            profile: android-x64-release-user
+            slate_platform: android-x64
+            slate_compiler: clang
+            preset_release: release
+            preset_test: tests
+            preset_bench: benchmark
             triplet: x64-android
+            host_rid: linux-x64
+            slate_rid: linux-x64
+            vcpkg_env: SALTS_BUILD_ANDROID_VCPKG_INSTALLED_DIR
             test: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -258,44 +340,138 @@ jobs:
       run:
         shell: pwsh
     env:
-      CI_PRESET: ci-${{ matrix.profile }}
       THREAD_BENCHMARK: ${{ matrix.id == 'linux-gcc-x64' || matrix.id == 'macos-clang-arm64' || matrix.id == 'windows-msvc-arm64' || startsWith(matrix.id, 'windows-llvm-mingw-') }}
       VCPKG_TARGET_TRIPLET: ${{ matrix.triplet }}
       QIGAO_PREPARED_INPUTS: ${{ github.workspace }}/build/ci-inputs
+      HOST_RID: ${{ matrix.host_rid }}
+      SLATE_RID: ${{ matrix.slate_rid }}
+      SLATE_PLATFORM: ${{ matrix.slate_platform }}
+      SLATE_COMPILER: ${{ matrix.slate_compiler }}
 
     steps:
       - name: Check out product
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
 
       - name: Receive prepared shared inputs
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@v4
         with:
           name: shared-inputs-${{ github.run_id }}
           path: build/ci-inputs
 
       - name: Select Python
         id: python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@v5
         with:
-          # The Markdown oracle has a Windows x64 wheel. CTest runs native target binaries.
           architecture: ${{ matrix.python_arch }}
           python-version: '3.12'
 
-      - name: Select the released infrastructure helpers
+      - name: Install Linux build and development packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          packages=(ninja-build pkg-config)
+          if [[ '${{ matrix.id }}' == linux-* ]]; then
+            packages+=(libpipewire-0.3-dev libx11-dev libxext-dev)
+          fi
+          if [[ '${{ matrix.slate_compiler }}' == clang ]]; then
+            packages+=(clang llvm)
+          fi
+          if [[ '${{ matrix.tsan }}' == 'true' ]]; then
+            packages+=(pulseaudio pulseaudio-utils)
+          fi
+          sudo apt-get install --yes --no-install-recommends "${packages[@]}"
+          if [[ '${{ matrix.id }}' == linux-* ]]; then
+            echo "SALTS_BUILD_PIPEWIRE_INCLUDE_DIR=/usr/include/pipewire-0.3" >> "$GITHUB_ENV"
+            echo "SALTS_BUILD_SPA_INCLUDE_DIR=/usr/include/spa-0.2" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install ninja pkgconf
+
+      - name: Install Windows build tools
+        if: runner.os == 'Windows'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Get-Command pkg-config -ErrorAction SilentlyContinue) -and -not (Get-Command pkgconf -ErrorAction SilentlyContinue)) {
+            choco install pkgconfiglite --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Install Slate CLI from qigao/slates-build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:SLATE_VERSION
+          if (-not $ver) { throw 'SLATE_VERSION is required' }
+          $slateRid = $env:SLATE_RID
+          $ext = if ($IsWindows) { 'zip' } else { 'tar.gz' }
+          $archiveName = "slate-$ver-$slateRid.$ext"
+          $baseUrl = "https://github.com/qigao/slates-build/releases/download/v$ver"
+          $downloadDir = (New-Item -ItemType Directory -Path 'build/tools/slate' -Force).FullName
+          $sumsPath = Join-Path $downloadDir 'SHA256SUMS'
+          $archivePath = Join-Path $downloadDir $archiveName
+
+          $curl = if ($IsWindows) { 'curl.exe' } else { 'curl' }
+          & $curl -fsSL "$baseUrl/SHA256SUMS" -o $sumsPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $curl -fsSL "$baseUrl/$archiveName" -o $archivePath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $expectedHash = $null
+          foreach ($line in Get-Content -LiteralPath $sumsPath) {
+            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $archiveName) {
+              $expectedHash = $Matches[1].ToLowerInvariant()
+              break
+            }
+          }
+          if (-not $expectedHash) { throw "Missing checksum entry for $archiveName in SHA256SUMS" }
+          $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "SHA-256 mismatch for ${archiveName}: expected $expectedHash, got $actualHash"
+          }
+
+          Push-Location $downloadDir
+          try {
+            & tar -xf $archivePath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+          $slateBinDir = Join-Path $downloadDir "slate-$ver-$slateRid/bin"
+          $slateName = if ($IsWindows) { 'slate.exe' } else { 'slate' }
+          $slateExe = Join-Path $slateBinDir $slateName
+          if (-not (Test-Path -LiteralPath $slateExe -PathType Leaf)) {
+            throw "Extracted Slate binary not found at $slateExe"
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $slateBinDir -Encoding utf8
+          & $slateExe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Select the released infrastructure helpers and Unicode data
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path build/ci-infrastructure/vcpkg-cache -Force | Out-Null
           $archive = [IO.Path]::GetFullPath('build/ci-inputs/infrastructure.tar')
-          Push-Location build/ci-infrastructure/vcpkg-cache
-          try {
-            & cmake -E tar xf $archive
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally { Pop-Location }
+          & slate fs unpack $archive -C build/ci-infrastructure/vcpkg-cache
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath build/ci-inputs/unicode-data -Destination build/unicode-data -Recurse
           $cacheSource = (Resolve-Path 'build/ci-infrastructure/vcpkg-cache').Path.Replace('\', '/')
+          $unicodeDir = (Resolve-Path 'build/unicode-data/17.0.0').Path.Replace('\', '/')
           "VCPKG_CACHE_REPOSITORY_ROOT=$cacheSource" >> $env:GITHUB_ENV
+          "SALTS_UNICODE_DATA_DIR=$unicodeDir" >> $env:GITHUB_ENV
 
       - name: Install prepared native test oracles offline
         if: matrix.test
@@ -305,24 +481,46 @@ jobs:
             --requirement parser/markdown/tests/oracle-requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Restore the preinstalled dependency SDK
+      - name: Restore the preinstalled dependency SDK and host generators
         id: dependencies
         run: |
           $ErrorActionPreference = 'Stop'
-          & python "$env:VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py" `
-            locked "build/ci-inputs/locks/$env:VCPKG_TARGET_TRIPLET.lock.json" `
-            --destination "build/$env:CI_PRESET-dependencies" `
+          $reader = "$env:VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py"
+          & python $reader locked "build/ci-inputs/locks/$env:VCPKG_TARGET_TRIPLET.lock.json" `
+            --destination "build/deps-$env:VCPKG_TARGET_TRIPLET" `
             --payload vcpkg_installed --github-output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Select the restored installation
+          $exe = if ($IsWindows) { '.exe' } else { '' }
+          & python $reader locked slates/dependencies/re2c.lock.json `
+            --destination build/host-tools/re2c `
+            --payload "tools/$env:HOST_RID" `
+            --required-file share/re2c/stdlib/unicode_properties.re `
+            --required-file share/re2c/stdlib/unicode_categories.re `
+            --executable "bin/re2c$exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $re2cReceipt = Get-Content build/host-tools/re2c/receipt.json -Raw | ConvertFrom-Json
+          "SALTS_BUILD_RE2C_ROOT=$($re2cReceipt.root.Replace('\', '/'))" >> $env:GITHUB_ENV
+
+          & python $reader locked slates/dependencies/lemon.lock.json `
+            --destination build/host-tools/lemon `
+            --payload "tools/$env:HOST_RID" `
+            --required-file share/lemon/lempar.c `
+            --executable "bin/lemon$exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $lemonReceipt = Get-Content build/host-tools/lemon/receipt.json -Raw | ConvertFrom-Json
+          "SALTS_BUILD_LEMON_ROOT=$($lemonReceipt.root.Replace('\', '/'))" >> $env:GITHUB_ENV
+
+      - name: Select the restored vcpkg installation
         env:
           SDK_ROOT: ${{ steps.dependencies.outputs.root }}
+          VCPKG_ENV: ${{ matrix.vcpkg_env }}
         run: |
-          "SALTS_CI_VCPKG_INSTALLED_DIR=$env:SDK_ROOT" >> $env:GITHUB_ENV
+          $root = $env:SDK_ROOT.Replace('\', '/')
+          "$env:VCPKG_ENV=$root" >> $env:GITHUB_ENV
 
       - name: Locate Visual Studio
-        if: runner.os == 'Windows' && matrix.id != 'windows-llvm-mingw-arm64'
+        if: runner.os == 'Windows' && matrix.slate_compiler == 'msvc'
         run: |
           $ErrorActionPreference = 'Stop'
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -332,10 +530,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'Visual Studio C++ tools were not found.' }
           $devcmd = Join-Path $installation 'Common7/Tools/VsDevCmd.bat'
           "VSDEVCMD_BAT=$($devcmd.Replace('\', '/'))" >> $env:GITHUB_ENV
-          "SALTS_VS_ARCH=$arch" >> $env:GITHUB_ENV
 
-      # Use the release's compiler archive lock and safe extractor directly.
-      # The compiler-setup action also generates toolchain files, which are unused here.
       - name: Restore the locked LLVM-MinGW compiler
         id: mingw
         if: startsWith(matrix.id, 'windows-llvm-mingw-')
@@ -359,66 +554,44 @@ jobs:
         env:
           COMPILER_ROOT: ${{ steps.mingw.outputs.root }}
         run: |
-          "LLVM_MINGW_ROOT=$env:COMPILER_ROOT" >> $env:GITHUB_ENV
+          "LLVM_MINGW_ROOT=$($env:COMPILER_ROOT.Replace('\', '/'))" >> $env:GITHUB_ENV
 
-      - name: Install Linux system development packages
-        if: startsWith(matrix.id, 'linux-')
-        shell: bash
+      - name: Select Android NDK
+        if: startsWith(matrix.id, 'android-')
         run: |
-          sudo apt-get update
-          packages=(pkg-config libpipewire-0.3-dev libx11-dev libxext-dev)
-          if [[ '${{ matrix.profile }}' == llvm-native-tsan-user ]]; then
-            # The existing TSan Media regression uses a private virtual monitor.
-            packages+=(pulseaudio pulseaudio-utils)
-          fi
-          sudo apt-get install --yes --no-install-recommends "${packages[@]}"
-
-      - name: Configure complete build graph
-        env:
-          CI_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: |
-          $arguments = @('--preset', $env:CI_PRESET, "-DPython3_EXECUTABLE=$env:CI_PYTHON")
-          if ($env:THREAD_BENCHMARK -eq 'true') { $arguments += '-DBUILD_BENCHMARKS=ON' }
-          if ($IsWindows -and $env:CI_PRESET -ne 'ci-llvm-mingw-arm64-release-user') {
-            & cmake/WithVs.cmd cmake @arguments
-          } else {
-            & cmake @arguments
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:ANDROID_NDK_HOME) { throw 'ANDROID_NDK_HOME is required' }
+          Get-Content (Join-Path $env:ANDROID_NDK_HOME 'source.properties')
+          $toolchainDir = ($env:ANDROID_NDK_HOME.Replace('\', '/').TrimEnd('/')) + '/toolchains/llvm/prebuilt/linux-x86_64'
+          if (-not (Test-Path -LiteralPath $toolchainDir -PathType Container)) {
+            throw "Missing Android NDK toolchain directory: $toolchainDir"
           }
+          "ANDROID_NDK_TOOLCHAIN_DIR=$toolchainDir" >> $env:GITHUB_ENV
+
+      - name: Check Slate project and toolchain
+        run: |
+          & slate doctor --preset '${{ matrix.preset_release }}' --platform $env:SLATE_PLATFORM --compiler $env:SLATE_COMPILER
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build complete graph
-        run: |
-          if ($IsWindows -and $env:CI_PRESET -ne 'ci-llvm-mingw-arm64-release-user') {
-            & cmake/WithVs.cmd cmake --build --preset $env:CI_PRESET
-          } else {
-            & cmake --build --preset $env:CI_PRESET
-          }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Run CTest
+      - name: Run formal Slate test suite
         if: matrix.test
         run: |
-          $report = [IO.Path]::GetFullPath("build/$env:CI_PRESET/ctest.xml")
-          if ($IsWindows -and $env:CI_PRESET -ne 'ci-llvm-mingw-arm64-release-user') {
-            & cmake/WithVs.cmd ctest --preset $env:CI_PRESET -LE benchmark --output-junit $report
-          } else {
-            & ctest --preset $env:CI_PRESET -LE benchmark --output-junit $report
-          }
+          & slate test --preset '${{ matrix.preset_test }}' --platform $env:SLATE_PLATFORM --compiler $env:SLATE_COMPILER
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Measure native thread handoff
         if: env.THREAD_BENCHMARK == 'true'
         run: |
-          ctest --preset $env:CI_PRESET -R '^saltscore[.](win|posix)_threads_benchmark$' --no-tests=error -V
-          exit $LASTEXITCODE
+          & slate test --preset '${{ matrix.preset_bench }}' --platform $env:SLATE_PLATFORM --compiler $env:SLATE_COMPILER --filter threads_benchmark
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install SDK
+      - name: Build and install SDK with Slate
         run: |
-          if ($IsWindows -and $env:CI_PRESET -ne 'ci-llvm-mingw-arm64-release-user') {
-            & cmake/WithVs.cmd cmake --build --preset "install-$env:CI_PRESET"
-          } else {
-            & cmake --build --preset "install-$env:CI_PRESET"
-          }
+          $stage = "build/slate-${{ matrix.id }}/stage"
+          & slate build --preset '${{ matrix.preset_release }}' --platform $env:SLATE_PLATFORM --compiler $env:SLATE_COMPILER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & slate install --preset '${{ matrix.preset_release }}' --platform $env:SLATE_PLATFORM --compiler $env:SLATE_COMPILER `
+            --components runtime,dev --prefix $stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify installed Android ELF load alignment
@@ -427,7 +600,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $readelf = Join-Path $env:ANDROID_NDK_HOME 'toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf'
           foreach ($library in @('libsalts.so', 'libserial.so')) {
-            $path = "build/$env:CI_PRESET/stage/lib/$library"
+            $path = "build/slate-${{ matrix.id }}/stage/lib/$library"
             $headers = & $readelf --program-headers --wide $path
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $loads = $headers | Select-String '^\s*LOAD\s+.+\s0x([0-9a-fA-F]+)\s*$'
@@ -439,33 +612,28 @@ jobs:
             Write-Host "$library uses at least 16 KiB alignment for each LOAD segment"
           }
 
-      - name: Archive SDK with file modes and symlinks
+      - name: Archive SDK with Slate
         run: |
-          $archive = [IO.Path]::GetFullPath("build/$env:CI_PRESET/salts-base-sdk.tar")
-          Push-Location "build/$env:CI_PRESET/stage"
-          try {
-            & cmake -E tar cf $archive --format=gnutar .
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
-          }
+          $archive = [IO.Path]::GetFullPath("build/slate-${{ matrix.id }}/salts-base-sdk.tar")
+          & slate fs pack -C "build/slate-${{ matrix.id }}/stage" $archive .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload SDK
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: salts-base-${{ matrix.id }}-${{ github.sha }}-${{ github.run_attempt }}
-          path: build/${{ env.CI_PRESET }}/salts-base-sdk.tar
+          path: build/slate-${{ matrix.id }}/salts-base-sdk.tar
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload test and configure diagnostics
+      - name: Upload Slate build diagnostics
         if: always()
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: native-diagnostics-${{ matrix.id }}-${{ github.sha }}-${{ github.run_attempt }}
           path: |
-            build/${{ env.CI_PRESET }}/ctest.xml
-            build/${{ env.CI_PRESET }}/Testing/Temporary/
-            build/${{ env.CI_PRESET }}/CMakeFiles/CMakeConfigureLog.yaml
+            out/${{ matrix.preset_release }}/${{ matrix.slate_platform }}/*/toolchains.json
+            out/${{ matrix.preset_release }}/${{ matrix.slate_platform }}/*/build.ninja
+            out/${{ matrix.preset_test }}/${{ matrix.slate_platform }}/*/toolchains.json
           if-no-files-found: ignore
           retention-days: 14

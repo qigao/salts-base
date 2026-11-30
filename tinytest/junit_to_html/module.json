@@ -27,14 +27,13 @@
   ],
   "test": {
     "name": "junit_to_html_test",
-    "program": "cmake",
+    "tool": "python",
     "args": [
-      "-DJUNIT_TO_HTML_EXECUTABLE=$target",
-      "-DJUNIT_INPUT=$moduledir/test/junit_to_html_input.xml",
-      "-DJUNIT_TEMPLATE=$builddir/bin/dashboard.html",
-      "-DHTML_OUTPUT=$builddir/junit_to_html_output.html",
-      "-P",
-      "$moduledir/test/junit_to_html_test.cmake"
+      "$moduledir/test/junit_to_html_test.py",
+      "--exe", "$target",
+      "--input", "$moduledir/test/junit_to_html_input.xml",
+      "--template", "$builddir/bin/dashboard.html",
+      "--output", "$builddir/junit_to_html_output.html"
     ]
   },
   "install": {

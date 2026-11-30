@@ -1,4 +1,5 @@
 {
+  "version": "0.1.8",
   "include": [
     "slates/Platforms.json",
     "slates/tools.json",
@@ -22,11 +23,34 @@
     "third_party"
   ],
   "presets": {
+    "release-msvc": {
+      "inherits": "release",
+      "vsDevCmd": "${envPath:VSDEVCMD_BAT}",
+      "options": {
+        "cFlags": [
+          "/experimental:c11atomics"
+        ]
+      }
+    },
+    "tests-msvc": {
+      "inherits": "release-msvc",
+      "tests": true
+    },
+    "benchmark-msvc": {
+      "inherits": "release-msvc",
+      "config": "benchmark",
+      "tests": true
+    },
     "debug-msvc": {
       "inherits": "debug",
       "targetPlatform": "windows-x64",
       "toolchain": "msvc-win64",
-      "vsDevCmd": "${envPath:VSDEVCMD_BAT}"
+      "vsDevCmd": "${envPath:VSDEVCMD_BAT}",
+      "options": {
+        "cFlags": [
+          "/experimental:c11atomics"
+        ]
+      }
     },
     "debug-mingw": {
       "inherits": "debug",

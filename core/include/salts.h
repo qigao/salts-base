@@ -39,6 +39,5 @@
 #include <core/tstr.h>
 #include <core/uuid.h>
 #include <core/vstr.h>
-#include <core/zstd.h>
 
 #endif /* SALTS_H */

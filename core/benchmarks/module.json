@@ -1,0 +1,124 @@
+{
+  "targets": {
+    "benchmark_scan": {
+      "kind": "executable",
+      "when": {
+        "config": "benchmark",
+        "native": true
+      },
+      "sources": {
+        "files": [
+          "benchmark_scan.c"
+        ]
+      },
+      "private": {
+        "includeDirs": [
+          "../src"
+        ],
+        "deps": [
+          "salts",
+          "tinytest",
+          "simde"
+        ]
+      },
+      "test": {
+        "name": "saltscore.scan_benchmark",
+        "labels": [
+          "benchmark",
+          "core"
+        ],
+        "timeout": 60
+      }
+    },
+    "benchmark_win_threads": {
+      "kind": "executable",
+      "when": {
+        "os": "windows",
+        "config": "benchmark",
+        "native": true
+      },
+      "sources": {
+        "files": [
+          "thread_runtime_win.c"
+        ]
+      },
+      "private": {
+        "includeDirs": [
+          "../src/threads"
+        ],
+        "deps": [
+          "salts",
+          "tinytest"
+        ],
+        "libs": [
+          "ntdll"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "driver": "llvm-mingw"
+          },
+          "private": {
+            "defines": {
+              "BENCH_PTHREAD": "1"
+            },
+            "libs": [
+              "pthread"
+            ]
+          }
+        }
+      ],
+      "test": {
+        "name": "saltscore.win_threads_benchmark",
+        "labels": [
+          "benchmark",
+          "core"
+        ],
+        "timeout": 90
+      }
+    },
+    "benchmark_posix_threads": {
+      "kind": "executable",
+      "when": {
+        "os": [
+          "linux",
+          "macos"
+        ],
+        "config": "benchmark",
+        "native": true
+      },
+      "sources": {
+        "files": [
+          "thread_runtime_posix.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "salts",
+          "tinytest"
+        ]
+      },
+      "variants": [
+        {
+          "when": {
+            "os": "linux"
+          },
+          "private": {
+            "linkFlags": [
+              "-pthread"
+            ]
+          }
+        }
+      ],
+      "test": {
+        "name": "saltscore.posix_threads_benchmark",
+        "labels": [
+          "benchmark",
+          "core"
+        ],
+        "timeout": 90
+      }
+    }
+  }
+}

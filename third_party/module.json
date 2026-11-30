@@ -8,20 +8,6 @@
       "kind": "external",
       "package": { "provider": "vcpkg", "name": "miniaudio" }
     },
-    "zstd": {
-      "kind": "prebuilt",
-      "public": { "includeDirs": ["$vcpkg/include"] },
-      "variants": [
-        {
-          "when": { "driver": ["clang", "gcc", "llvm-mingw"] },
-          "public": { "libs": ["$vcpkgConfig/lib/libzstd.a"] }
-        },
-        {
-          "when": { "driver": "msvc" },
-          "public": { "libs": ["$vcpkgConfig/lib/zstd_static.lib"] }
-        }
-      ]
-    },
     "libjpeg-turbo": {
       "kind": "external",
       "when": { "os": ["windows", "linux", "android"] },
