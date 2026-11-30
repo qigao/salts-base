@@ -620,7 +620,9 @@ jobs:
       - name: Archive SDK with Slate
         run: |
           $archive = [IO.Path]::GetFullPath("build/slate-${{ matrix.id }}/salts-base-sdk.tar")
-          & slate fs pack -C "build/slate-${{ matrix.id }}/stage" $archive .
+          $stage = "build/slate-${{ matrix.id }}/stage"
+          $entries = @(Get-ChildItem -LiteralPath $stage -Force -Name | Sort-Object)
+          & slate fs pack -C $stage $archive @entries
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload SDK
