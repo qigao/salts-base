@@ -8,14 +8,15 @@ for the `VCPKG_CACHE_REPOSITORY_ROOT` checkout. Values contain the version
 without the `v` prefix; missing variables fail rather than choosing `latest`.
 The shared `resolve-release` entry point is required (not present in v0.1.2).
 
-The per-triplet files in `cmake/dependencies/` are release descriptors. Their
-historical `.lock.json` suffix is retained; `source.kind=github-release`
-distinguishes them from generated literal URL/hash locks. Resolve the selected
-release into the build directory before restoring it:
+Set `VCPKG_TARGET_TRIPLET` to the triplet for your platform and compiler.
+Export the release version, checkout path, triplet and `GH_TOKEN` or
+`GITHUB_TOKEN` in the calling shell. The per-triplet descriptors in
+[`slates/dependencies/`](slates/dependencies) resolve to URL and SHA-256 locks.
+Generate the lock before restoring the SDK.
 
 ```sh
 python "$VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py" resolve-release \
-  "cmake/dependencies/$VCPKG_TARGET_TRIPLET.lock.json" \
+  "slates/dependencies/$VCPKG_TARGET_TRIPLET.lock.json" \
   --output-lock "build/dependencies/$VCPKG_TARGET_TRIPLET.lock.json"
 python "$VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py" locked \
   "build/dependencies/$VCPKG_TARGET_TRIPLET.lock.json" \
@@ -23,17 +24,14 @@ python "$VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py" locke
   --payload vcpkg_installed
 ```
 
-Set `VCPKG_INSTALLED_DIR` to the reported root for the selected preset. The
-resolver requires the published asset's SHA-256 digest; the existing restore
-checks downloaded bytes and preserves immutable installations. Changing a
-version never overwrites an old SDK. CMake does not load `.env` or download
-the dependency SDK implicitly. Existing host-tool package locks remain exact.
+Set the SDK root variable for your platform and compiler to the restore
+receipt's `root`. The resolver requires the published SHA-256 digest and the
+restore verifies the archive before installing it. Restore each version into
+its own directory. [Platform profiles](#cross-platform-slate-profiles)
 
-CI uses the same named repository Actions variables and selects local shared
-actions from the chosen infrastructure checkout. SaltsBase and SaltsCore
-prepare jobs resolve once, then distribute generated locks and verified blobs
-to all matrix workers. Set the CI variables before enabling these changes;
-the selected infrastructure release must contain `resolve-release`.
+CI resolves dependency assets once in the preparation job. Platform jobs use
+those locks and verified blobs from the same infrastructure checkout.
+[Native CI workflow](.github/workflows/native-ci.yml)
 
 This keeps consumer version policy in the environment, asset digests in the
 upstream release, and generated restore locks in build inputs. Updating a
@@ -43,14 +41,12 @@ back, choose the previous exact release and restore into its own directory.
 
 
 [![Native and Android CI](https://github.com/qigao/salts-base/actions/workflows/native-ci.yml/badge.svg)](https://github.com/qigao/salts-base/actions/workflows/native-ci.yml)
-[![C11](https://img.shields.io/badge/C-11-A8B9CC?logo=c&logoColor=white)](CMakeLists.txt)
-[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](CMakeLists.txt)
-[![CMake 3.27+](https://img.shields.io/badge/CMake-3.27%2B-064F8C?logo=cmake&logoColor=white)](CMakeUserPresets.json)
+[![C11](https://img.shields.io/badge/C-11-A8B9CC?logo=c&logoColor=white)](slate.json)
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](slate.json)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 A modular C11 foundation for cross-platform applications, with C++17 integration.
-Strings, concurrency, native I/O, parsers and Unicode ship in one CMake package
-under the `Salts::` target namespace.
+Strings, concurrency, native I/O, parsers and Unicode ship in the SaltsBase SDK.
 
 [Features](#features) · [Modules](#modules) · [Quick start](#quick-start) ·
 [Usage](#usage) · [Testing](#testing) · [Documentation](#documentation)
@@ -73,22 +69,22 @@ under the `Salts::` target namespace.
 
 ## Modules
 
-Link the targets your application uses; CMake carries their link dependencies.
+Slate module manifests declare each target and its link dependencies.
 
-| Module | CMake target | Public entry point |
+| Module | Slate target | Public entry point |
 | --- | --- | --- |
-| Core | `Salts::Core` | [`salts.h`](core/include/salts.h), `<core/...>`, `<atomic/...>`, `<threads/...>` |
-| Native I/O | `Salts::NativeIO` | [`native_io.h`](native-io/include/native_io.h), `readiness.h`, `fs_file.h` |
-| Coroutines | `Salts::Coroutine` | [`salts/coro.h`](coroutine/include/salts/coro.h), `salts/coro_executor.h` |
-| Parsers | `Salts::JsonParser`, `Salts::IniParser`, `Salts::XmlParser`, [and more](parser/) | `json_parser.h`, `ini_parser.h`, `xml_parser/xml_parser.h` |
-| Serialization | `Salts::CSerde` | [`cserde/cserde.h`](cserde/include/cserde/cserde.h) |
-| Unicode | `Salts::Unicode` | [`unicode.h`](unicode/include/unicode.h) |
-| ASN.1 BER/DER, X.509 and MIB/OID tooling | `Salts::ASN1` | [`asn1.h`](asn1/include/asn1.h), `asn1_value.h`, `asn1/x509_cert.h`, [`mib_compiler.h`](asn1/include/mib_compiler.h) |
-| SIMD | `Salts::SIMD` | [`simd.h`](simd/include/simd.h) |
-| Serial ports | `Salts::Serial` | [`serial.h`](serial/include/serial.h) |
-| Media | `Salts::Media` | [`capture.h`](media/include/capture.h), `playback.h` |
-| Scheduling | `Salts::Cron` | [`cron.h`](cron/include/cron.h) |
-| Tests and benchmarks | `Salts::TinyTest` | [`tinytest.h`](tinytest/include/tinytest.h), `tinytest.hpp` |
+| Core | `salts` | [`salts.h`](core/include/salts.h), `<core/...>`, `<atomic/...>`, `<threads/...>` |
+| Native I/O | `native_io` | [`native_io.h`](native-io/include/native_io.h), `readiness.h`, `fs_file.h` |
+| Coroutines | `coroutine` | [`salts/coro.h`](coroutine/include/salts/coro.h), `salts/coro_executor.h` |
+| Parsers | `json_parser`, `ini_parser`, `xml_parser`, [and more](parser/) | `json_parser.h`, `ini_parser.h`, `xml_parser/xml_parser.h` |
+| Serialization | `saltscore_cserde` | [`cserde/cserde.h`](cserde/include/cserde/cserde.h) |
+| Unicode | `saltscore_unicode` | [`unicode.h`](unicode/include/unicode.h) |
+| ASN.1 BER/DER, X.509 and MIB/OID tooling | `asn1` | [`asn1.h`](asn1/include/asn1.h), `asn1_value.h`, `asn1/x509_cert.h`, [`mib_compiler.h`](asn1/include/mib_compiler.h) |
+| SIMD | `simd` | [`simd.h`](simd/include/simd.h) |
+| Serial ports | `serial` | [`serial.h`](serial/include/serial.h) |
+| Media | `media` | [`capture.h`](media/include/capture.h), `playback.h` |
+| Scheduling | `cron` | [`cron.h`](cron/include/cron.h) |
+| Tests and benchmarks | `tinytest` | [`tinytest.h`](tinytest/include/tinytest.h), `tinytest.hpp` |
 
 Core builds as a shared library, including a DLL on Windows. NativeIO builds as
 the static `native_io` archive. `<salts.h>` is the Core umbrella; other modules
@@ -96,153 +92,68 @@ expose their own headers.
 
 ## Quick start
 
-All modules, tests and examples belong to the root `SaltsBase` CMake project.
-The root project version identifies the SDK package; module libraries use
-unversioned filenames and carry no separate ABI version. The former Serial
-filename `serial-0.1.dll` on MSVC becomes `serial.dll`; applications that load
-it by filename must use the new name. On Unix, rebuild and relink applications
-against the unversioned shared libraries when upgrading from a versioned SDK.
+Build from the repository root with [Slate](https://github.com/qigao/slates-build/releases),
+Ninja, Git, Python 3.12+, curl, pkgconf and the compiler for the target
+platform. For Linux Media system dependencies, see the package installation
+step in the [CI workflow](.github/workflows/native-ci.yml).
 
-Language standards, required-standard policy, position-independent code and
-output directories are set once by the root project. Public targets declare
-their consumer compile features; extension modes, symbol visibility and
-platform constraints remain with the targets that need them.
+Copy [`.env.example`](.env.example) to `.env` and fill in the paths for your
+platform. Slate reads `.env` from the project root and gives process
+environment values precedence. Set the matching SDK root to the receipt
+from [dependency restoration](#upstream-dependency-versions). Keep
+`vcpkg/info` alongside the triplet directory.
 
-### Prerequisites
+Set `SALTS_BUILD_RE2C_ROOT` and `SALTS_BUILD_LEMON_ROOT` to the roots from
+restoring the [locked host tools](slates/dependencies). The restore command
+for each package is in the [CI workflow](.github/workflows/native-ci.yml).
+Set `SALTS_UNICODE_DATA_DIR` to the [Unicode 17.0.0 cache](unicode/data/README.md)
+for conformance tests. Install the pinned [Markdown oracle requirements](parser/markdown/tests/oracle-requirements.txt)
+into the Python environment used by Slate (`python` on Windows and `python3`
+elsewhere).
 
-- CMake **3.27+**, Ninja, Git and Python **3.12+**.
-- A supported compiler: MSVC, Clang, GCC or LLVM-MinGW; Android builds use the NDK.
-- The matching preinstalled dependencies and infrastructure from
-  [vcpkg-cache](https://github.com/qigao/vcpkg-cache/releases) release selected by `VCPKG_CACHE_VERSION`.
-- On Linux, the Media development packages listed in the
-  [CI setup guide](.github/README.md#compilers-and-system-packages).
+### Build on Windows x64
 
-Restore the matching [locked preinstalled archive](.github/README.md#released-preinstalled-dependencies)
-before configuring. Its compiler, architecture, runtime and build configuration
-must match your preset. Product configuration consumes that installation;
-it does not execute toolchain files, resolve vcpkg ABIs or build dependency ports.
-Lemon and re2c are restored from the locked host-tool packages.
-
-### Build on Linux or macOS
-
-Use the same preinstalled-dependency profile as CI, with your restored paths:
-
-```sh
-git clone https://github.com/qigao/salts-base.git
-cd salts-base
-
-export VCPKG_CACHE_REPOSITORY_ROOT=/absolute/path/to/vcpkg-cache
-export SALTS_CI_VCPKG_INSTALLED_DIR=/absolute/path/to/vcpkg_installed
-export VCPKG_TARGET_TRIPLET=x64-linux  # arm64-linux on Linux ARM64; arm64-osx on macOS ARM64
-
-cmake --preset ci-llvm-native-release-user
-cmake --build --preset ci-llvm-native-release-user
-ctest --preset ci-llvm-native-release-user --output-on-failure
-cmake --build --preset install-ci-llvm-native-release-user
-```
-
-The native test graph uses `cmarkgfm` and `mistune` as Markdown oracles. Install
-the pinned [oracle requirements](parser/markdown/tests/oracle-requirements.txt)
-in a virtual environment and select its interpreter with
-`-DPython3_EXECUTABLE=<absolute-path>` when configuring. Local host-tool
-restoration may also require `GITHUB_TOKEN`; see the
-[restoration guide](.github/README.md#credentials-artifacts-and-local-reproduction).
-
-<details>
-<summary><strong>Build on Windows</strong></summary>
-
-Run from the repository root with the Visual Studio entry point and restored
-dependency paths set in the parent PowerShell session:
-
-```powershell
-$env:VSDEVCMD_BAT = "C:/path/to/VisualStudio/Common7/Tools/VsDevCmd.bat"
-$env:VCPKG_CACHE_REPOSITORY_ROOT = "C:/path/to/vcpkg-cache"
-$env:SALTS_CI_VCPKG_INSTALLED_DIR = "C:/path/to/vcpkg_installed"
-
-cmake\WithVs.cmd cmake --preset ci-msvc-release-user
-cmake\WithVs.cmd cmake --build --preset ci-msvc-release-user
-cmake\WithVs.cmd ctest --preset ci-msvc-release-user --output-on-failure
-cmake\WithVs.cmd cmake --build --preset install-ci-msvc-release-user
-```
-
-For LLVM-MinGW, set `LLVM_MINGW_ROOT` and use
-`ci-llvm-mingw-x64-release-user` and its matching install preset.
-Compiler selection lives in [`presets/toolkits/`](presets/toolkits/).
-Apply the same Python test-oracle setup described above.
-
-</details>
-
-### Build with Slate on Windows x64
-
-The [Slate preset](slate.json) builds Core, CSerde, SIMD, TinyTest,
-Coroutine, Native I/O, Serial, Cron, ASN.1, Unicode, Media and the parser
-modules, including Markdown. It also builds the TinyTest examples and the
-JUnit-to-HTML tool. `slate test` runs the native suite and the converter regression.
-
-Set `SALTS_BUILD_RE2C_ROOT`, `SALTS_BUILD_LEMON_ROOT`, and
-`SALTS_UNICODE_DATA_DIR` in `.env` or the process environment. Use absolute
-paths to the restored host tools and the Unicode 17.0.0 conformance cache.
-Ninja uses the same Unicode 17 data checks as CMake. [`.env.example`](.env.example)
-lists the keys for each platform.
-
-For LLVM-MinGW, set `LLVM_MINGW_ROOT` and `VCPKG_INSTALLED_DIR`, the root
-containing `qigao-x64-windows-llvm-mingw`. With
-`slate`, Ninja, CMake and `pkgconf` on `PATH`, run from the repository root.
+LLVM-MinGW is the default Windows x64 compiler. Set `LLVM_MINGW_ROOT` and
+`VCPKG_INSTALLED_DIR` for the `qigao-x64-windows-llvm-mingw` triplet.
 
 ```sh
 slate doctor
-slate build
-slate test
+slate build --preset release
+slate test --preset tests
+slate install --preset release --components runtime,dev --prefix out/stage
 ```
 
-Use `--preset debug` for full debug symbols, disabled optimization, and the
-Debug libraries from the same vcpkg tree. The default preset is `release`.
+For MSVC, set `SALTS_BUILD_MSVC_VCPKG_INSTALLED_DIR` for the `x64-windows`
+triplet and `VSDEVCMD_BAT` to the Visual Studio developer environment script.
+
+```powershell
+slate doctor --compiler msvc --preset release-msvc
+slate build --compiler msvc --preset release-msvc
+slate test --compiler msvc --preset tests-msvc
+slate install --compiler msvc --preset release-msvc --components runtime,dev --prefix out/stage-msvc
+```
+
+### Build on Linux or macOS
+
+Set `SALTS_BUILD_POSIX_VCPKG_INSTALLED_DIR` for the host triplet and select
+the compiler used for that SDK. This example uses Clang.
 
 ```sh
-slate build --preset debug
-slate test --preset debug
+slate doctor --compiler clang --preset release
+slate build --compiler clang --preset release
+slate test --compiler clang --preset tests
+slate install --compiler clang --preset release --components runtime,dev --prefix out/stage
 ```
 
-For MSVC, run from an x64 Visual Studio developer shell. Set
-`SALTS_BUILD_MSVC_VCPKG_INSTALLED_DIR` to the installed root containing the
-`x64-windows` SDK.
-
-```sh
-slate doctor --compiler msvc
-slate build --compiler msvc --preset release
-slate test --compiler msvc --preset release
-
-slate build --compiler msvc --preset debug
-slate test --compiler msvc --preset debug
-```
-
-The module manifests carry the source lists for this build. Update them when
-targets gain or change sources. `slate.json` lists module directories in
-`modules`, each with a `module.json`. Module manifests use `include` for
-nested manifests, such as the Serial examples and tests. The
-[third-party manifest](third_party/module.json) resolves SIMDe and
-miniaudio from the installed file lists and JPEG from
-`libjpeg.pc`. The selected vcpkg root must contain its `vcpkg/info` directory
-alongside its triplet directory. Core selects the exact Zstd static archive
-and Media selects the exact libyuv import library or static archive.
-
-Use `slate install` to stage module libraries, public headers and declared
-runtime files. Core exports relocatable metadata for Salts Build and
-pkg-config.
-
-```sh
-slate install --preset release --target salts --components runtime,dev --prefix out/stage/core
-slate install --preset release --target junit_to_html --components runtime --prefix out/stage/junit-to-html
-```
-
-The CMake presets remain the release packaging workflow and cover the full test
-matrix, including Python oracles and benchmarks.
+Use `--preset debug` to build with debug symbols and no optimization.
+`--preset debug-tests` runs the debug test suite. Keep the same compiler
+selection for each command. For MSVC Debug, run from a Visual Studio
+developer shell for the target architecture.
 
 ### Cross-platform Slate profiles
 
-The [platform definitions](slates/Platforms.json) use the same
-`debug` and `release` presets on all targets. Select a different target
-from the host with `--platform`.
+Select a platform with `--platform` and its compiler with `--compiler`.
+See the [platform definitions](slates/Platforms.json) for exact triplets.
 
 | Platform | Compiler | Installed SDK root variable |
 | --- | --- | --- |
@@ -253,7 +164,9 @@ from the host with `--platform`.
 | `android-x64`, `android-arm64` | NDK `clang` | `SALTS_BUILD_ANDROID_VCPKG_INSTALLED_DIR` |
 
 Each root contains the matching vcpkg triplet directory. Linux and macOS
-profiles use a native compiler on the indicated architecture. Linux Media
+profiles use a native compiler on the indicated architecture. The macOS x64
+profile requires an existing `x64-osx` SDK. The checked-in macOS release
+descriptor covers ARM64. Linux Media
 uses the system PipeWire, SPA, X11 and Xext development libraries. Set
 `SALTS_BUILD_PIPEWIRE_INCLUDE_DIR` and `SALTS_BUILD_SPA_INCLUDE_DIR` to the
 installed header directories. macOS Media uses
@@ -265,71 +178,46 @@ a Visual Studio developer shell that targets ARM64, with the ARM64 C++ tools
 installed. The Windows x64 LLVM-MinGW tools can cross-compile Windows ARM64.
 
 ```sh
-slate gen --platform android-arm64 --preset release
-ninja -C out/release/android-arm64/ndk-arm64
+slate build --platform android-arm64 --compiler clang --preset release
+slate install --platform android-arm64 --compiler clang --preset release --components runtime,dev --prefix out/stage-android-arm64
 ```
 
-Cross builds use re2c and Lemon from the configured host-tool roots.
-Cross builds include the libraries and tools by default.
-Use `--tests` to compile the target tests for a target device or runner.
-Run native tests with `slate test`.
+Cross builds use the configured host-tool roots for re2c and Lemon. Use
+`slate build --tests` to compile target tests for a device or runner.
 
-### Platform profiles
-
-| Platform / compiler | CI user preset | Validation |
-| --- | --- | --- |
-| Windows x64 / MSVC | `ci-msvc-release-user` | Build, CTest, install |
-| Windows x64 / LLVM-MinGW | `ci-llvm-mingw-x64-release-user` | Build, CTest, install |
-| Linux x64 / Clang | `ci-llvm-native-release-user` | Build, CTest, install |
-| Linux x64 / Clang TSan | `ci-llvm-native-tsan-user` | Instrumented build, CTest, install |
-| Linux x64 / GCC | `ci-gcc-release-user` | Build, CTest, install |
-| Linux ARM64 / Clang | `ci-llvm-native-release-user` | Native ARM64 build, CTest, install |
-| Linux ARM64 / GCC | `ci-gcc-arm64-release-user` | Native ARM64 build, CTest, install |
-| macOS ARM64 / Clang | `ci-llvm-native-release-user` | Build, CTest, install |
-| Android arm64-v8a | `ci-android-arm64-release-user` | Cross-build, install, 16 KiB ELF load alignment |
-| Android x86_64 | `ci-android-x64-release-user` | Cross-build, install, 16 KiB ELF load alignment |
-
-Android profiles use `ANDROID_NDK_HOME`; target tests require a device runner.
-Windows and named Android profiles select their triplets automatically.
-Each preset installs to `build/<preset>/stage` by default; override it with
-`-DCMAKE_INSTALL_PREFIX=<absolute-path>`. [`.env.example`](.env.example)
-documents the parent environment; CMake does not load `.env` automatically.
-
-The `linux-clang-x64-tsan` CI artifact uses the existing Debug/ThreadSanitizer
-profile for the complete SaltsBase graph, including Core's buffer recycling
-atomics. Consume it only from a matching TSan application; the ordinary Release
-SDK does not expose those atomic synchronization events to the detector.
-Preinstalled third-party dependencies retain their original instrumentation
-status. Its existing software audio-monitor CTest requires PulseAudio and its
-utilities; CI installs them before configuring. No physical device is required.
-CI uploads this SDK only after its formal tests and installation pass;
-adding the artifact does not publish a release or change existing release assets.
+CI builds and installs the complete graph, runs the formal suite on native
+runners and checks 16 KiB ELF load alignment for the Android shared libraries.
+The Linux x64 Clang ThreadSanitizer job tests with `tsan` and stages its
+instrumented SDK with `tsan-release`. Its software audio-monitor test requires
+PulseAudio and its utilities. The job archives the staged SDK as a workflow
+artifact. [Native CI workflow](.github/workflows/native-ci.yml)
 
 ## Usage
 
 ### Link the installed SDK
 
-Add the installed SDK and matching third-party triplet prefix to your
-consumer's `CMAKE_PREFIX_PATH`, then link the required imported targets:
+Install the `runtime` and `dev` components together. Core's `salts` target
+exports `share/slate/salts/pkg.json` and `lib/pkgconfig/salts.pc`. In a
+downstream Slate project, declare `SALTS_SDK_ROOT` in the `env` array of
+`slate.json`, set it to the installed SDK prefix, and import Core as an
+external target.
 
-```cmake
-cmake_minimum_required(VERSION 3.27)
-project(example LANGUAGES C)
-
-find_package(SaltsBase CONFIG REQUIRED)
-
-add_executable(example main.c)
-target_compile_features(example PRIVATE c_std_11)
-target_link_libraries(example PRIVATE Salts::Core Salts::IniParser)
+```json
+{
+  "name": "salts",
+  "kind": "external",
+  "package": {
+    "provider": "salts",
+    "file": "${envPath:SALTS_SDK_ROOT}/share/slate/salts/pkg.json"
+  }
+}
 ```
 
-JPEG and libyuv belong to Media. Applications using other SaltsBase targets
-do not need to find either package. Applications linking `Salts::Media` must
-explicitly resolve `JPEG` and `libyuv` before linking that static target.
-
-Third-party packages remain in their preinstalled prefix. Make their shared
-libraries and the Core shared library available on the application's runtime
-search path. Build-tree and installed consumers use the same header paths.
+Add `salts` to the consumer's `private.deps` or `public.deps`. For other
+installed libraries, use the staged headers and library files with the
+platform link dependencies listed in their module manifests. Use a matching
+compiler ABI and build configuration. Make required shared libraries
+available on the application's runtime search path.
 
 ### Strings and borrowed views
 
@@ -382,7 +270,7 @@ parsed document and expire when `ini_free()` releases it.
 - Include `<atomic/atomic.h>` for the compiled atomic ABI and C11 helpers.
   C++ clients use `<atomic>` for native C++ atomic objects.
 - Use `<file/fs.h>` for Core filesystem operations and `<fs_file.h>` with
-  `Salts::NativeIO` for asynchronous file operations. The readiness reactor owns
+  `native_io` for asynchronous file operations. The readiness reactor owns
   its background thread; completion backends use caller-driven submit/observe.
 - UUIDs are 16-byte `uuid_t` arrays from `<core/uuid.h>`, with `uuid_*`
   operations and `uuid_parse_text()`. Wall-clock values use `wall_time_t`.
@@ -392,36 +280,26 @@ and rebuild consumers together with their dependencies.
 
 ## Testing
 
-Native CI builds the complete configured graph and runs tests through CTest.
-One preparation job downloads and verifies shared inputs before the independent
-GitHub-hosted platform jobs start. See the [workflow](.github/workflows/native-ci.yml)
-and [CI guide](.github/README.md).
-
-To select existing tests from a configured native test build:
+List or select tests by name substring or exact label.
 
 ```sh
-ctest --preset ci-llvm-native-release-user -L core --output-on-failure
-ctest --preset ci-llvm-native-release-user -R '^test_ini_' --output-on-failure
+slate test --preset tests --list
+slate test --preset tests --label core
+slate test --preset tests --filter test_ini_
 ```
 
-Benchmarks use a separate build profile. For example, with the POSIX environment
-from Quick start:
+The benchmark preset registers Core scan and platform-specific thread
+benchmarks. Use `benchmark-msvc` with `--compiler msvc` for MSVC.
 
 ```sh
-cmake --preset llvm-native-release-user \
-  -DVCPKG_INSTALLED_DIR="$SALTS_CI_VCPKG_INSTALLED_DIR" \
-  -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=ON
-cmake --build --preset llvm-native-release-user
-ctest --preset llvm-native-release-user -L benchmark --output-on-failure
+slate test --preset benchmark --label benchmark
 ```
 
-Benchmark results depend on the compiler, CPU and workload. Registered cases
-cover Core scanning, parser workloads, Unicode and ASN.1; they are not a claim
-of uniform end-to-end speedups.
+Benchmark results depend on the compiler, CPU and workload.
 
 ## Documentation
 
-- [Public Core umbrella](core/include/salts.h) and [CMake helpers](cmake/CmakeUtils.cmake)
+- [Public Core umbrella](core/include/salts.h) and [Slate project manifest](slate.json)
 - [NativeIO backends, lifetime and progress contracts](native-io/README.md)
 - [Unicode API and pinned data](unicode/README.md)
 - [ASN.1 BER/DER reader and owned values](asn1/README.md)
@@ -429,7 +307,7 @@ of uniform end-to-end speedups.
 - [Markdown](parser/markdown/README.md), [XML](parser/data/xml_parser/README.md),
   [YAML](parser/data/cyaml/README.md), [TOML](parser/utils/toml/README.md) and [TOON](parser/utils/toon/README.md)
 - [Serial ports](serial/README.md), [Cron](cron/README.md) and [TinyTest](tinytest/README.md)
-- [Dependency restoration and hosted CI](.github/README.md)
+- [Dependency restoration](#upstream-dependency-versions) and [hosted CI](.github/workflows/native-ci.yml)
 
 ## License
 
@@ -517,11 +395,12 @@ and [upstream architecture accessors](https://github.com/lhmouse/mcfgthread/blob
   quiescence before destroying objects or unloading Core. Asynchronous
   termination of a thread inside a wait cannot complete its rendezvous.
 
-The existing Core CTests exercise recursive reacquisition, timed contention,
+The Core tests exercise recursive reacquisition, timed contention,
 once publication, signal and broadcast, foreign threads, and repeated DLL
-loads. With `BUILD_BENCHMARKS=ON`, run `ctest --preset <windows-preset>
--R saltscore.win_threads_benchmark -V` for acquisition latency percentiles,
-throughput, process CPU time, context switches, failed first attempts, and
+loads. On Windows with LLVM-MinGW, run
+`slate test --preset benchmark --filter win_threads_benchmark` to measure
+acquisition latency percentiles, throughput, process CPU time, context switches,
+failed first attempts, and
 the least/most successful worker ratio. The workload uses one, two and eight
 workers on at most two logical processors. It pools bounded per-worker latency
 samples. The condition benchmark restricts both threads to one and then two
@@ -581,8 +460,8 @@ worker reference through return or `thrd_exit`. Synchronize outstanding key
 users and callbacks before releasing their data, and quiesce users before
 destroying synchronization objects.
 
-With `BUILD_BENCHMARKS=ON`, run the Core thread benchmark through CTest
-with `-R threads_benchmark -V`. The POSIX comparison reports elapsed and
+Run the POSIX Core thread benchmark with
+`slate test --preset benchmark --filter posix_threads_benchmark`. The POSIX comparison reports elapsed and
 CPU time for mutex acquisition with one and two workers, condition round trips
 and timed waits. It measures plain and timed-capable C11 mutexes separately.
 The long-initializer benchmark measures the waiting thread's
@@ -612,7 +491,7 @@ ownership and the explicit Leader/Followers implementation are unchanged.
 This keeps the change inside the pool instead of changing shared Disruptor
 try-claim semantics or adding consumer retries. It serializes fixed-size metadata
 transfer, not business work; contention cost needs measurement rather than a
-lock-free or throughput claim. The formal existing thread-pool CTest includes
+lock-free or throughput claim. The thread-pool regression test includes
 four producers, each with one unsettled submission, against capacity 16. Every
 admission must succeed once and every accepted callback must settle; rejected
 admissions are recorded without retries. Existing actual-full and callback

@@ -15,7 +15,7 @@ parser diagnostic, releases the token buffer, then performs the existing
 longjmp. Normal borrowed source tokens are unchanged.
 
 This was found by TurboSCXML's deterministic VoiceXML fuzz smoke in sanitizer
-run `37181219319`: normal CTests passed, then malformed base VoiceXML
+run `37181219319`: the regular test suite passed, then malformed base VoiceXML
 mutations produced an LSan report of 342 bytes in 8 allocations rooted at
 `_cxml_callocate_r`. Parser-level regressions now assert that malformed
 lexical inputs leave `cxml_test_outstanding_allocations()` at the exact
@@ -39,7 +39,7 @@ Reproduced in Native XML SAX run 34597251013 at head f30fb55a9588b0d7212e80449ca
 
 ## Incremental SAX ownership
 
-`Salts::XmlParser` owns both the document parser and the incremental lexical SAX parser exposed by `<xml_parser/xml_sax.h>`. SAX callback spans are borrowed for the callback duration. Attribute and text spans retain entity spelling; document binding uses the native DOM for decoded values. Each instance owns its diagnostic, open-element stack, and bounded pending-token buffer. Callback failure is terminal; a failed or finished instance is not reusable.
+`xml_parser` owns both the document parser and the incremental lexical SAX parser exposed by `<xml_parser/xml_sax.h>`. SAX callback spans are borrowed for the callback duration. Attribute and text spans retain entity spelling; document binding uses the native DOM for decoded values. Each instance owns its diagnostic, open-element stack, and bounded pending-token buffer. Callback failure is terminal; a failed or finished instance is not reusable.
 
 The SAX regression checks each input chunk size, callbacks before EOF, sticky callback failure, independent diagnostics, embedded NUL rejection, malformed documents, and explicit pending-buffer limits. The default DataBind consumer must not duplicate these parser implementations.
 

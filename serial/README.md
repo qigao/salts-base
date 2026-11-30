@@ -1,6 +1,6 @@
 # Native Serial owner
 
-`Salts::Serial` provides the original 30-function Serial C ABI through
+`serial` provides the original 30-function Serial C ABI through
 `<serial.h>`. It owns port handles, metadata snapshots, event sets and the
 per-handle receive/transmit queues. The implementation uses the POSIX or Windows
 backend selected at build time, plus the native Core, Platform and Concurrency
@@ -20,33 +20,21 @@ Only `include/` is exposed to build-tree consumers. Internal tests receive
 
 ## Build and consume
 
-From the SaltsCore repository root, with the configured `.env` and compiler
-environment loaded (the commands below use the Windows llvm-mingw user preset):
+Use the [Slate environment](../README.md#quick-start) from the SaltsBase root.
 
 ```sh
-cmake --preset native-release-user
-cmake --build --preset native-release-user
-ctest --preset native-release-user -R '^saltscore[.]serial_'
-cmake --build --preset install-native-release-user
+slate build --preset release --target serial
+slate test --preset tests --filter saltscore.serial_
+slate install --preset release --components runtime,dev --prefix out/stage
 ```
 
-Serial and all six examples are assembled unconditionally. `BUILD_TESTS`
-controls the formal module tests. Other platforms use their corresponding
-versioned user presets; no separate Serial build profile is required.
+Slate selects the same native backend for the shared library and its test
+archive. The POSIX profiles also register the pseudo-terminal test. Add
+`serial` as a dependency in the source tree or follow the
+[SDK linking instructions](../README.md#link-the-installed-sdk) for the
+installed library.
 
-The `salts-build` manifests select the same native backend for the shared
-library and its test archive. The
-[cross-platform profiles](../README.md#cross-platform-salts-build-profiles)
-also declare the pseudo-terminal test for POSIX builds.
-
-An installed application needs only the public target:
-
-```cmake
-find_package(SaltsCore 0.1 CONFIG REQUIRED)
-target_link_libraries(my_application PRIVATE Salts::Serial)
-```
-
-`Salts::Serial` is a shared owner. Its native dependencies remain private.
+`serial` is a shared owner. Its native dependencies remain private.
 Windows additionally uses `setupapi` and `cfgmgr32`; Unix uses the native
 Platform thread implementation. The public header contains only its own types
 and standard C declarations, and retains its original C++ linkage and export

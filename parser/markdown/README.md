@@ -7,8 +7,8 @@ Stun downstream cutover: [Stun #368](https://github.com/qigao/stun/issues/368).
 This module originates from qigao/stun `shared/markdown`, source master
 `78995ecf8c5365c7f001b4501cb29a109971ba9c`.
 
-Only one production Markdown parser is allowed. `Salts::MarkdownParser` owns
-source bytes and RichDoc grammar; `Salts::MarkdownHtml` consumes the validated
+Only one production Markdown parser is allowed. `markdown_parser` owns
+source bytes and RichDoc grammar; `markdown_html` consumes the validated
 RichDoc and performs SAFE (production) / SPEC (trusted test-only) HTML rendering.
 The current Stun `shared/markdown` target must be removed on consumer cutover;
 until then, this **unmerged** migration branch is not a released provider.
@@ -38,10 +38,10 @@ indexed semantic text for FTS5 with explicit provenance.
 
 ## Hard gates
 
-- Run *real* native parser C11 CTests and independent full corpus gates on
+- Run the native C11 parser tests and independent full corpus gates on
   Linux/Windows/macOS; preserve strict EXPECTED HTML and corpus hash. The
   original Stun checkpoint is CI #39017661257, commit `65e9b55b`.
-- `Salts::Unicode` remains imported from the canonical Salts SDK. No local
+- The Unicode dependency remains sourced from the canonical Salts SDK. No local
   Unicode provider, dummy header, test-only parser replacement or missing
   dependency fallback.
 - Keep SDK packaging and headers in existing SaltsBase build graph; do not

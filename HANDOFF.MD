@@ -19,20 +19,11 @@ generator rejects the mismatch before emitting Ninja rules.
 The generator tasks use the restored re2c and Lemon packages specified by
 the repository locks. Use `SALTS_BUILD_RE2C_ROOT` and
 `SALTS_BUILD_LEMON_ROOT` to select a different location for those packages.
-The existing CMake configure and the Ninja release task share the Unicode
-17 data verifier, and Ninja checks the restored conformance fixtures against
-`unicode/data/sources.lock.json` before the corresponding tests run.
-
-On Windows, Slate can emit a `c:/` script path while CMake reports
-`CMAKE_SCRIPT_MODE_FILE` as `C:/`. An exact string comparison skipped script
-initialization and produced a missing re2c table diagnostic with an empty path.
-Both Unicode scripts now detect the outer `cmake -P` invocation by checking
-for script mode and the absence of a parent list file. The Release LLVM-MinGW
-`saltscore_unicode` build and `test_unicode_category_conformance` passed with
-the lowercase drive path and the existing restored inputs.
+Slate checks the pinned Unicode 17 data and validates the restored
+conformance fixtures against `unicode/data/sources.lock.json` before running
+the corresponding tests.
 
 XML links the private `salts_cxml` archive transitively in the Ninja graph.
-CMake embeds the vendor objects in the XML archive it exports with the SDK.
 
 LLVM-MinGW keeps the timestamp of an unchanged import library after relinking
 its DLL. The Ninja link rule uses `restat` so a stale timestamp on that import
@@ -47,8 +38,7 @@ record `libsalts.so` instead of a build-machine path.
 An LLVM-MinGW C++ test that exits with `0xc0000135` before reporting assertions
 needs its runtime DLLs. The migrated C++ targets declare `libc++.dll` and
 `libunwind.dll` as runtime inputs. Ninja stages them beside the executables, so
-`slate test` can run with the stock shell environment. The CMake
-baseline needs the matching LLVM-MinGW runtime directory on `PATH`.
+`slate test` can run with the stock shell environment.
 
 ### Current module manifests and installation
 
@@ -87,7 +77,7 @@ dashboard and declared license files.
   rows over four alternating pairs at each affinity. The earlier keyed-event
   rows below provide the pre-change reference. The delayed handoff and pthread
   rows still run once at each affinity.
-- In the same CTest job, `placement=shared` lets both threads run on the two
+- In the same test job, `placement=shared` lets both threads run on the two
   CPUs allowed by the process mask. `placement=split` pins the two threads to
   separate logical CPUs from that same mask. Use the four `trace=0` runs for
   throughput and percentile comparisons. The `trace=1` runs instrument one
@@ -96,7 +86,7 @@ dashboard and declared license files.
   Request and reply intervals partition the trip. The call
   phases are clipped to that trip and can overlap across threads. The
   condition wait phase includes rescheduling and predicate mutex reacquisition.
-  The start row identifies the active workload if CTest stops before its summary.
+  The start row identifies the active workload if the benchmark stops before its summary.
 - The ARM64 predicate-mutex auto-reset event experiment passed the full matrix.
   On the same two-CPU split workload, the LLVM-MinGW median P99.9 rose from
   19.1 µs to 13.0 ms while MSVC dropped from 7.05 ms to 28.0 µs. The experiment
@@ -129,11 +119,8 @@ dashboard and declared license files.
   6.7 µs. Keep these controls when evaluating future changes to parking.
 - To reproduce the diagnostic rows, use verification revision
   [3a372d7](https://github.com/qigao/salts-base/commit/3a372d7) with the
-  job's configure and build presets. Run `ctest --preset
-  ci-llvm-mingw-arm64-release-user -R win_threads_benchmark -V` or
-  `ctest --preset ci-llvm-native-release-user -R posix_threads_benchmark -V`.
-  The verification job keeps the temporary counters and alternate policies
-  out of the shipped runtime.
+  archived workflow and its toolchain settings. The verification job keeps
+  the temporary counters and alternate policies out of the shipped runtime.
 
 - For Darwin, instrument `dispatch_semaphore_signal` on mutex release and count
   its nonzero results per thread. Read the counters after join. Run the same
@@ -144,7 +131,7 @@ dashboard and declared license files.
   was 1,951 ns/acquisition, compared with 1,232 ns for raw dispatch and 43 ns
   for plain C11. Both semaphore cases recorded zero wakes with one worker.
   This isolates contention in ordinary lock/unlock on a timed-capable mutex.
-  The benchmark takes no deadline in that loop. [macOS CTest log](https://github.com/qigao/salts-base/actions/runs/44275841956/job/134704399032)
+  The benchmark takes no deadline in that loop. [macOS test log](https://github.com/qigao/salts-base/actions/runs/44275841956/job/134704399032)
   and [Apple signal return contract](https://github.com/apple-oss-distributions/libdispatch/blob/main/dispatch/semaphore.h#L90).
   In a second job, the two timed-capable runs with 0.4–3.7% wakes measured
   107–146 ns/acquisition. The two runs with 47–50% wakes measured
@@ -161,35 +148,34 @@ dashboard and declared license files.
   or zero timeout when a signal has incremented the counter and paused before
   the kernel wake. Darwin timed and platform mutexes now keep ownership in an
   atomic word and reserve at most one Mach semaphore notification. The C11
-  facade CTest pauses between reservation and the native signal to verify that
+  facade test pauses between reservation and the native signal to verify that
   try-lock and timeout can complete and the next sleeper can still progress.
   [libdispatch drain](https://github.com/apple-oss-distributions/libdispatch/blob/main/src/semaphore.c#L108).
 
 ## Hosted validation and deadline edge cases
 
 The parser registration fix in PR #23 lets the normal presets build the full
-graph from this tree. The Windows ARM64 CI lane runs native executables and
-CTest on `windows-11-arm`. The earlier local results below describe the base
-revision and successive handoff experiments.
+graph at that revision. The Windows ARM64 CI lane runs native tests on
+`windows-11-arm`. The earlier local results below describe the base revision
+and successive handoff experiments.
 
-- To run the Android thread CTests on a device, enable `BUILD_TESTS` in a
-  verification checkout of the matching CI preset. Set
-  `CMAKE_CROSSCOMPILING_EMULATOR` to an adb runner that stages the target
-  executable, runs it with its matching `libsalts.so` and propagates the
-  remote exit status. On the API 35 x86_64 image, the ARM64 native bridge
+- Build the Android thread tests with `slate build --tests` for the selected
+  Android platform. On the device, stage each target executable and its
+  matching `libsalts.so` and propagate the remote exit status. In the earlier
+  verification run, on the API 35 x86_64 image, the ARM64 native bridge
   reported a missing `libsalts.so` even with the device directory in
   `LD_LIBRARY_PATH`. Linking the verification executables with
   `-Wl,--enable-new-dtags,-rpath,<device-directory>` let the translated
   linker resolve the same staged library. Keep that device path local to
-  verification. The seven Core thread and atomic CTests each passed three
+  verification. The seven Core thread and atomic tests each passed three
   times on API 26 x86_64, API 35 x86_64 and API 35 translated ARM64.
 
 - If only Linux TSan times out in the C11 initializer-exit case, inspect its
   `pthread_once` interceptor. Clang 18 marks completion after the callback
   returns and leaves the flag running on `pthread_exit`. The instrumented
   build uses the same cleanup-aware pthread monitor as Android and Darwin.
-  Run the normal C11 facade CTest in the existing TSan preset to exercise
-  the exiting caller and all subsequent callers.
+  Run `slate test --preset tsan --compiler clang --filter c11_threads_facade`
+  to exercise the exiting caller and all subsequent callers.
   [compiler-rt interceptor](https://github.com/llvm/llvm-project/blob/llvmorg-18.1.8/compiler-rt/lib/tsan/rtl/tsan_interceptors_posix.cpp).
 
 - On the dispatch-backed path, a Darwin wait can hang if an expired C11
@@ -198,8 +184,8 @@ revision and successive handoff experiments.
   dates. Wall times also have a 62-bit nanosecond limit. A larger date can
   decode as the continuous clock. For such dates the dispatch path sleeps on
   its semaphore with a finite timeout and rechecks UTC on expiration. The C11
-  threads CTest covers expiry and a contended year-2262 deadline, and the
-  portable timed mutex CTest covers monotonic durations.
+  threads test covers expiry and a contended year-2262 deadline, and the
+  portable timed mutex test covers monotonic durations.
   [libdispatch time encoding](https://github.com/apple-oss-distributions/libdispatch/blob/main/src/shims/time.h)
   and [wall-time conversion](https://github.com/apple-oss-distributions/libdispatch/blob/main/src/time.c).
 - A timed Windows mutex waiter that receives the only successful keyed wake
@@ -218,15 +204,11 @@ revision and successive handoff experiments.
   paths updated to the moved modules. It used the original build's verified
   host tool receipts. Copying the receipts into a different binary directory
   fails the shared restore CLI's absolute-root check.
-- Load the machine environment before using the user presets. Configure with
-  `BUILD_TESTS=ON`, `BUILD_BENCHMARKS=ON`, the selected triplet's restored
-  installation tree and the test Python interpreter. Build the complete
-  `llvm-mingw-x64-release-user` graph and run `ctest --preset
-  llvm-mingw-x64-release-user -LE benchmark --output-on-failure`. For the
-  contention measurements run the same CTest preset with
-  `-R saltscore.win_threads_benchmark -V --repeat until-fail:3`.
+- Verification used the restored triplet SDK and selected Python interpreter.
+  It ran the full non-benchmark suite and three runs of
+  `saltscore.win_threads_benchmark` for contention measurements.
 - On this x64 host the final non-benchmark run passed 171/171. MSVC x64
-  passed six thread CTests five times each. Clang-cl x64 passed the same six
+  passed six thread tests five times each. Clang-cl x64 passed the same six
   with a temporary MSVC-compatible preset. The Windows ARM64 SDK was absent
   from the local ARM64 preset's installation tree. Native ARM64 execution
   remains unqualified.
@@ -262,9 +244,8 @@ revision and successive handoff experiments.
   inside the condition keyed wait was the longest phase in 173/205 tail
   samples. Reacquisition was longest in 7/205. Instrumentation changes the
   handoff timing. Use these runs for attribution and the uninstrumented
-  runs for latency. See `build/cv-tail-flags-ctest.log` and
-  `build/cv-tail-stage-ctest.log`. Only the verification worktree was
-  instrumented.
+  runs for latency. The historical handoff records both local log paths.
+  Only the verification worktree was instrumented.
 
 ## Condition handoff after the initial refactor
 
@@ -283,7 +264,7 @@ revision and successive handoff experiments.
   for delayed replies during the experiments.
 - Medians of five runs per build on this Windows x64 host (LLVM-MinGW Release).
   The baseline and revised binaries ran in alternating groups with the
-  same CTest condition workload. CPU counts are allowed logical processors.
+  same condition workload. CPU counts are allowed logical processors.
 
 | Immediate reply | 1 CPU baseline | 1 CPU revised | 2 CPUs baseline | 2 CPUs revised |
 | --- | ---: | ---: | ---: | ---: |
@@ -300,12 +281,12 @@ revision and successive handoff experiments.
   to 19,788 on two. Total process cycles/trip went from 65,166 to 55,839
   and from 65,354 to 71,084 respectively. The delay follows the host timer
   resolution. The benchmark does not establish a latency bound.
-- Reproduce with `ctest --preset llvm-mingw-x64-release-user -R
-  '^saltscore.win_threads_benchmark$' -V` after building
-  `benchmark_win_threads`. The local comparison logs are
+- Run the current workload with
+  `slate test --preset benchmark --compiler llvm-mingw --filter win_threads_benchmark`.
+  The historical local comparison logs are
   `build/cv-tune-delivery-*-base.log` and `build/cv-tune-delivery-*-new.log`.
 - After this change the full LLVM-MinGW x64 build passed all 171 non-benchmark
-  CTests. MSVC and clang-cl x64 each passed all six thread CTests five times.
+  tests. MSVC and clang-cl x64 each passed all six thread tests five times.
   The checks used the isolated parser registration described above. ARM64
   execution remains unverified.
 - For the Windows FIFO contract, record tickets while holding the user mutex
@@ -316,8 +297,8 @@ revision and successive handoff experiments.
   test but returned ticket 5 where the revised test expected 0. Retaining one
   broadcast credit for a future waiter produced one completion before the
   first signal. Both controls are in the local `build/cv-selection-reject-*.log`
-  files. Run the permanent regression with `ctest --preset
-  llvm-mingw-x64-release-user -R '^saltscore.c11_threads_facade$' --repeat until-fail:20`.
+  files. Run the permanent regression with
+  `slate test --preset tests --compiler llvm-mingw --filter c11_threads_facade`.
 
 # Thread-pool admission investigation
 
@@ -325,61 +306,34 @@ revision and successive handoff experiments.
   The raw benchmark had waited for an ok body and converted that explicit
   rejection into a timeout. Temporary Server tracing observed matching request/
   response counts, zero handler/protocol errors and one worker admission error.
-  Snapshot: ENOBUFS (-4027), queued=1, active=0, capacity=16. Trace logs remain in
-  http-services/build/migration-deferred-admission-trace-ctest.log; temporary
-  trace code/branch is removed from the product checkout.
+  Snapshot: ENOBUFS (-4027), queued=1, active=0, capacity=16. The historical handoff records the trace log path. The temporary trace
+  code and branch were removed from the product checkout.
 - Source evidence: ordinary threadpool_try_submit used Disruptor's one-shot
   publisher try-claim, whose CAS contention returns false just like capacity
   exhaustion. The pool mapped either case to ENOBUFS. Its public contract reserves
   that status for a full queue. Four concurrent producers with one unsettled task
-  each and capacity 16 reproduce this in the existing formal thread-pool suite:
-  migration-threadpool-admission-red-formal-ctest.log, expected OK, got -4027.
+  each and capacity 16 reproduce this in the formal thread-pool suite.
+  The regression expected OK and reported -4027.
 - Reuse dispatch_mutex for the fixed-size claim/copy/publish transfer. No queue
-  wait or callback runs under it; the existing blocking path releases it before
-  waiting. Preserve real-full rejection, lifecycle, shutdown and LF behavior.
-  The regression passes in the full build/CTest run. That run passed 164/165;
-  its sole failure was the default Python missing the declared cmarkgfm oracle.
-  The documented test virtualenv is selected explicitly and its pinned oracle
-  requirements restored. The remaining formal oracle check passes 1/1, 12.66s
-  (migration-threadpool-oracle-tests-ctest.log). The Release preset resets
-  BUILD_TESTS=OFF on each configure, so explicitly retain BUILD_TESTS=ON when
-  selecting Python3_EXECUTABLE; otherwise stale CTest files still name the old
-  interpreter. Preserve the intermediate failed oracle log as configuration
-  evidence, not a parser failure. All 165 formal tests have now been exercised
-  successfully across the full run and the corrected oracle-only run.
-- Local verification uses llvm-mingw-x64-release-user, the existing configured
-  profile. An initial native-release-user build failed because that build cache
-  had no CMAKE_PROJECT_NAME; retain migration-threadpool-admission-red-build.log.
-  No product SDK/compiler fallback was added. No published SDK version or asset
-  is changed by this source branch; downstream CHttp still uses released inputs.
+  wait or callback runs under it. The existing blocking path releases it
+  before waiting. Preserve real-full rejection, lifecycle, shutdown and LF
+  behavior.
+- The historical full run passed 164/165. The default Python lacked the
+  declared cmarkgfm oracle. After selecting the test virtual environment with
+  the pinned requirements, the remaining oracle check passed in 12.66s.
+  For current Slate tests, install the oracle requirements into Slate's
+  selected Python environment.
 
-# Root CMake and example verification
+## Historical example and SDK installation verification
 
-- If the LLVM-MinGW preset reports `/bin/x86_64-w64-mingw32-clang.exe`,
-  the configure process is missing `LLVM_MINGW_ROOT`. Load the local `.env`
-  in the task launcher before CMake expands the preset. The local VS Code
-  PowerShell task preserves spaces in `.env` paths and gives the parent
-  environment precedence. Running its `cmake --preset
-  llvm-mingw-x64-release-user --fresh` command configured and generated the
-  Ninja graph with Clang 23.1.4. An explicitly blank `LLVM_MINGW_ROOT`
-  produced a named error before CMake ran.
-- `BUILD_TESTS=ON` does not compile example branches. Verify example CMake edits
-  through the existing root preset with `-DBUILD_EXAMPLES=ON`; retain explicit
-  `-DBUILD_TESTS=ON` because the Release preset resets tests to OFF.
-- This exposed the stale `<core/cron.h>` include in Cron's example. Its owner is
-  `cron/include/cron.h`, exposed as `<cron.h>`; fix the source include instead of
-  adding a compatibility include path. The failed build is preserved in
-  `build/cmake-cleanup-examples-build.log`.
-- `llvm-mingw-x64-release-user` passes the complete build and all 170 CTest
-  cases (`build/cmake-cleanup-ctest.log`). The complete example-enabled build
-  passes after the include fix (`build/cmake-cleanup-examples-fixed-build.log`),
-  followed by the formal Cron test passing 1/1. The local example setting is
-  restored to OFF after verification; no extra validation project is created.
+- An example-enabled build exposed a stale `<core/cron.h>` include. Cron exposes
+  `cron/include/cron.h` as `<cron.h>`. After the include fix, the complete
+  example-enabled build passed and the Cron test passed 1/1. The complete
+  non-example build passed all 170 tests.
+- During SDK installation for `fe1e96c`, a generator could not resolve
+  `mib_compiler` on `PATH`. Invoking the declared target's executable directly
+  fixed the install. `asn1.mib_generated` then passed 1/1
+  (`build/local-sdk-fe1e96c-fixed-install.log`).
 
-- Installing the independently qualified local SDK through
-  `install-llvm-mingw-x64-release-user` exposed a bare `COMMAND mib_compiler`
-  in the ASN.1 fixture generator: that executable was not found through PATH.
-  Use `$<TARGET_FILE:mib_compiler>` with the existing target dependency so the
-  formal graph invokes its declared executable directly. The install then
-  passes (`build/local-sdk-fe1e96c-fixed-install.log`) and the formal
-  `asn1.mib_generated` CTest passes 1/1.
+The earlier commands and log names are recorded in
+`git show 9400cfbdf24e:HANDOFF.MD`.

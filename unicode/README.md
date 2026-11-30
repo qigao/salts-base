@@ -1,7 +1,7 @@
 <!-- Migrated from qigao/salts-utils @ c259f4c6fabc8c5d4c9663c44c5cb738519f5c30 (Unicode 17.0.0). -->
 # Salts Unicode
 
-`Salts::Unicode` 是一个独立的 C11 库：用 re2c 生成的 UTF-8 DFA 顺序读取 Unicode scalar，
+`saltscore_unicode` 是一个独立的 C11 库：用 re2c 生成的 UTF-8 DFA 顺序读取 Unicode scalar，
 并返回固定 Unicode 17.0.0 版本的 `XID_Start`、`XID_Continue` 与 `White_Space` 属性。
 它不包含 Jinja 或 Mustache 语义，也不替代 Salts 的 `tstr` / `vstr` 字符串能力。
 
@@ -22,7 +22,7 @@ NULL输出、surrogate或超出U+10FFFF返回`SALTS_UNICODE_ERR_INVALID_ARGUMENT
 提供 Unicode 17.0.0 的标点与符号分类，覆盖 P*、S*，例如 `<!-- Migrated from qigao/salts-utils @ c259f4c6fabc8c5d4c9663c44c5cb738519f5c30 (Unicode 17.0.0). -->
 # Salts Unicode
 
-`Salts::Unicode` 是一个独立的 C11 库：用 re2c 生成的 UTF-8 DFA 顺序读取 Unicode scalar，
+`saltscore_unicode` 是一个独立的 C11 库：用 re2c 生成的 UTF-8 DFA 顺序读取 Unicode scalar，
 并返回固定 Unicode 17.0.0 版本的 `XID_Start`、`XID_Continue` 与 `White_Space` 属性。
 它不包含 Jinja 或 Mustache 语义，也不替代 Salts 的 `tstr` / `vstr` 字符串能力。
 
@@ -43,8 +43,7 @@ NULL输出、surrogate或超出U+10FFFF返回`SALTS_UNICODE_ERR_INVALID_ARGUMENT
 复用仓库已经校验 SHA-256 的 re2c Unicode 17 `unicode_categories.re`，
 不引入第二套类别数据、locale 或 ICU。
 
-新增完整 scalar 官方 `UnicodeData.txt` conformance 校验以及正式安装 SDK
-C11/C++17 消费测试。**这是新增公开 API 的开发候选**：发布前仍需 ABI
+新增完整 scalar 官方 `UnicodeData.txt` conformance 校验。**这是新增公开 API 的开发候选**：发布前仍需 ABI
 审查、跨平台 SDK 验收与明确版本溯源；不会自动更新已有发布包，也不
 授权 Stun 使用未发布 API 或添加本地 Unicode 回退。
 
@@ -110,10 +109,8 @@ unicode_is_xid(trimmed, &is_identifier);
 `unicode_is_xid` 即使已经发现非 XID 字符，也会继续验证余下 UTF-8。空串不是 XID。
 `SALTS_UNICODE_NO_MATCH`、`SALTS_UNICODE_END` 与负错误码可明确区分。
 
-```cmake
-find_package(Salts CONFIG REQUIRED)
-target_link_libraries(app PRIVATE Salts::Unicode)
-```
+在源码树内通过 Slate 依赖 `saltscore_unicode`。使用已安装库时，见
+[SDK 链接说明](../README.md#link-the-installed-sdk)。
 
 输入是 caller-owned borrowed `vstr`；返回的子 view 使用期间，源存储不得修改或释放。函数不保留 view、无堆分配、
 无全局可变状态；不同线程可并发扫描不同或相同的 immutable input。每次调用最多复制 4 bytes
@@ -134,16 +131,15 @@ Unicode 17 的 build-time re2c 属性事实源固定为上游 re2c 4.6 的
 必须显式升级 Unicode 数据、ABI 版本和官方 conformance 测试，绝不静默漂移。
 
 
-构建需要 re2c 4.6 或更新版本，以及它安装的 `unicode_properties.re`。使用 re2c 4.6
-基于 Unicode 17.0.0 生成的数据；不接受随日期变化的 `latest`：
+从 [主机工具锁](../slates/dependencies/re2c.lock.json) 恢复 re2c，并在
+`SALTS_BUILD_RE2C_ROOT` 中填写恢复回执的根目录。Slate 从该目录查找可执行文件和
+Unicode 数据。运行一致性测试前，按 [Unicode 数据说明](data/README.md) 准备缓存并设置
+`SALTS_UNICODE_DATA_DIR`。
 
-```powershell
-cmd /d /c 'call "C:\Program Files\Microsoft Visual Studio\2022\Professional\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 >nul && cmake --preset win-release-user'
+```sh
+slate build --preset release --target saltscore_unicode
+slate test --preset tests --filter saltscore.native.test_unicode
 ```
-
-`CMakeUserPresets.json` 的 Windows profile 通过 `RE2C_ROOT` 统一指定 re2c 4.6 安装根，
-并从同一根目录查找可执行文件与 Unicode 数据。清理缓存后也能重现配置。其他机器需在 user preset
-配置实际工具根，并先进入本机 VS 环境。
 
 数据来源：
 
@@ -164,16 +160,15 @@ M1 的源码迁入不等于已发布 SDK，也不提供 NFC 或 IDNA；这些后
 
 上游事实源为 SaltsBase `c259f4c6fabc8c5d4c9663c44c5cb738519f5c30` 的 `unicode/`，
 原树为 `6e040ea59aa60e2b02f984ffa6a9399daac28cf9`，包含 56 个文件。
-迁移保留公开符号、结构体布局、借用生命周期、原有算法与数据；构建和安装归属改为
-`SaltsTargets`。SaltsBase/Jinja 切换后只消费安装的 `Salts::Unicode`，删除旧实现和导出，
-不建立长期 shim 或反向依赖。
+迁移保留公开符号、结构体布局、借用生命周期、原有算法与数据。SaltsBase/Jinja
+切换后从已安装的 Salts SDK 使用 Unicode 库，并删除旧实现和导出。
 
 | Salts SDK | SaltsBase SDK | 配对结果 |
 | --- | --- | --- |
 | 迁移前 | 迁移前 | Unicode 由 SaltsBase 导出 |
 | 迁移后 | 迁移后 | Unicode 仅由 Salts 导出 |
-| 迁移后 | 迁移前 | 两个 export set 都定义 `Salts::Unicode`，不能作为支持的组合 |
-| 迁移前 | 迁移后 | 缺少必须的 Unicode target，配置失败 |
+| 迁移后 | 迁移前 | 两个 SDK 同时提供 Unicode 库，存在所有权冲突 |
+| 迁移前 | 迁移后 | 缺少必需的 Unicode 库，配置失败 |
 
 **HIGH / 推论**：顺序发布两个浮动 latest 包会暴露上述混合组合；缩短发布间隔不能消除
 这个窗口。稳定晋级前须确定包分发能否让消费者选择完整的一对版本。若不能，应先安排
@@ -192,19 +187,11 @@ latest 解析并完成跨平台安装测试后再恢复。无法协调的外部�
 Unicode header/library 残留。不得覆写不可变包、添加 EXACT pin、静默 fallback，或以
 目标存在检查绕开双所有者冲突。
 
-### 安装消费测试
+### 构建与测试
 
-原有 `test_unicode_installed_sdk` 保留独立 C11/C++17 编译和运行用例。父构建
-生成只用于本 build tree 的配置输入，传递实际编译器、配置、运行库、平台参数和已解析
-的编译/链接选项；第三方依赖直接使用父工程选定的 vcpkg-cache 安装结果，不加载 toolchain file。消费工程使用版本化的
-`installed-sdk` configure/build/test preset，只从测试指定的 `SALTS_ROOT` 查找 SDK。
-它不重新选择 Release、不把第一方包放入 `CMAKE_PREFIX_PATH`，也不通过读取导出文本
-证明链接正确。
-
-测试将当前构建按所选配置安装到 build tree 内的专属前缀，避免改写共享安装目录。
-Debug/Release 分别使用独立前缀和缓存；CTest 仍执行真正的 C/C++ 用例。CI 的原有
-Unicode/完整测试步骤已包含此测试，安装打包步骤不重复创建另一个消费 build。
-Android/iOS 仅在构建阶段验证，不将宿主执行结果当作移动端运行证据。
+Slate 的模块测试覆盖运行时 API、一致性数据和 C++ 公共头文件。SDK 由仓库根构建统一
+安装。跨编译的测试程序需要对应目标上的执行环境。
+[Unicode 测试清单](test/module.json)
 
 ## Unicode 17 NFC 与 IDNA（#1091）
 

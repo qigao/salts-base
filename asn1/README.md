@@ -2,12 +2,12 @@
 
 The ASN.1 module belongs to SaltsBase's root build and SDK export. The relocated
 `parser/asn1` sources are merged here: binary BER/DER, X.509 parsing, the CSPRNG
-wrapper and basic MIB/OID tooling share the existing static `Salts::ASN1` target.
+wrapper and basic MIB/OID tooling share the existing static `asn1` target.
 There is no separate SaltsNet support library or export set. Core supplies the
 OS CSPRNG and UTC conversion; SIMD supplies bounded binary scanning. No crypto
 provider, CMeta, CFlow or new third-party dependency is introduced.
 
-`Salts::ASN1` is one **static** C11 library, exporting
+`asn1` is one **static** C11 library, exporting
 `<asn1.h>` and `<asn1_value.h>` with `asn1_*` APIs:
 bounded BER/DER Reader, Validator, Encoder, borrowed TLV views, OID and
 opaque owned Value Tree. On successful child admission, the parent owns
@@ -19,49 +19,39 @@ remain separate implementations in this module. The schema compiler reuses
 the binary value API to validate resolved OIDs. Certificate signature, chain
 and trust verification stay with the crypto/TLS owner.
 
-Build and test from the SaltsBase root with the configured user environment:
+Build and test from the SaltsBase root with the configured
+[Slate environment](../README.md#quick-start).
 
 ```sh
-cmake --preset native-release-user -DBUILD_TESTS=ON
-cmake --build --preset native-release-user
-ctest --preset native-release-user -R '^asn1[.]'
-cmake --build --preset install-native-release-user
+slate build --preset release --target asn1
+slate test --preset tests --filter asn1.
+slate install --preset release --components runtime,dev --prefix out/stage
 ```
 
-Other platforms use their matching user presets. Installed users consume the
-unified package and the existing module target:
-
-```cmake
-find_package(SaltsBase CONFIG REQUIRED)
-target_link_libraries(my_application PRIVATE Salts::ASN1)
-```
+In the source tree, depend on `asn1`. For the installed archive and headers,
+follow the [SDK linking instructions](../README.md#link-the-installed-sdk).
 
 The binary codec's archive name, `asn1_*` APIs and public header paths are
 preserved. Migrated callers use `<asn1/crypto_random.h>`, `<asn1/x509_cert.h>`
 and `<mib_compiler.h>` through the same target. The obsolete `asn1_api.h`,
 `salts_asn1_*` names and `SaltsNet::SNMPSupport` target are not required.
-There is no separate
-ASN1 package, version, export set or configuration template. Licensing belongs
-to the repository root. No separate installed-consumer project is maintained.
-Public C11/C++17
-headers and behavior are covered by the module's formal source-tree tests.
-No old `crypto_asn1_reader_*`, `SaltsCore::ASN1` or dynamically exported
-`Salts::ASN1` compatibility facade is retained. The original strict
-parser implementation retains its existing semantics and ownership contracts.
+ASN.1 ships with the repository SDK and license. The module's formal
+source-tree tests cover its public C11/C++17 headers and behavior. The strict
+parser retains its existing semantics and ownership contracts.
 
-OID validation privately links `Salts::SIMD` and uses the public `simd.h`
+OID validation privately links `simd` and uses the public `simd.h`
 high-bit mask to skip complete 16-byte blocks of one-octet subidentifiers.
 The first block containing a continuation octet hands the entire remainder
 back to the base-128 parser. Short tails, nonminimal encodings and truncation
 keep their existing BER/DER errors; only complete vectors are loaded from
 the borrowed input. This remains O(n) time and O(1) extra storage, without
 allocations or public API changes. Static consumers receive the SIMD archive
-dependency through `Salts::ASN1`; SIMD's SIMDe headers remain private.
+dependency through `asn1`; SIMD's SIMDe headers remain private.
 
-With `BUILD_BENCHMARKS=ON`, CTest's `asn1.scan_benchmark` covers short/long,
-single-/multi-octet OIDs and integer magnitude access. The integer zero-prefix
-loop remains scalar: the measured public SIMD reduction path cost more than
-the existing byte loop on the tested LLVM-MinGW Release build.
+Historical scan measurements covered short and long OIDs, single- and
+multi-octet OIDs, and integer magnitude access. The integer zero-prefix loop
+remains scalar because the public SIMD reduction cost more than the byte
+loop on the tested LLVM-MinGW Release build.
 
 ## Basic MIB/OID compilation
 
@@ -128,7 +118,7 @@ The unified target avoids duplicate codecs and downstream export ownership.
 Keeping a second shared SaltsNet support target would preserve the wrong
 package boundary and require a second Windows export ABI. The tradeoff is
 that the static ASN.1 target now carries a Core runtime dependency. Migrating
-callers change their link target to `Salts::ASN1`; rolling back requires the
+callers change their link target to `asn1`; rolling back requires the
 matching earlier source/package and caller target selection, not parallel
 versioned APIs.
 

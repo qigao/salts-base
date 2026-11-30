@@ -238,9 +238,9 @@ compile-once API 的收益前提是同一表达式被重复执行多次：词法
 的编译成本只发生一次，之后每次执行只做指令数组跳转与索引查找。对一次性查询，
 `json_path_get()` / `json_path_query()` 的 compile-execute-free 包装即可，无需迁移。
 
-复现命令：Release 构建后运行 `benchmark_query`、`benchmark_json_parser`、
-`benchmark_json_whitespace`、`benchmark_regex` 与 `benchmark_filter`（由
-`parser/data/json_parser/benchmarks/CMakeLists.txt` 生成）。
+历史 Release 测量使用 `benchmark_query`、`benchmark_json_parser`、
+`benchmark_json_whitespace`、`benchmark_regex` 和 `benchmark_filter`。这些基准
+未注册到当前 Slate 测试清单。
 
 SIMD 相关基准（本机 MSVC x64 Release，simde 0.8.2，64 KiB 缓冲、无命中最坏
 场景；仓库当前未提交跨机器基线，数字仅用于本机相对对比）：

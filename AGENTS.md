@@ -11,9 +11,9 @@
 
 ## 统一失败策略：fail fast，let it fail
 
-- 此规则同时适用于生产代码、测试、示例、`CMakeLists.txt`、CMake 模块、`CMakePresets.json`、`CMakeUserPresets.json`、构建脚本和 CI。
+- 此规则同时适用于生产代码、测试、示例、Slate 项目与模块清单、构建脚本和 CI。
 - 无效输入、配置缺失、依赖缺失、不支持的功能或工具链，以及不变量破坏，应在最早能够确定错误的边界失败。代码按现有错误码/Result 契约向上传播；脚本保留非零退出码；配置或构建失败即停止对应流程。fail fast 不等于把可返回的运行时错误一律改成进程终止，也不免除资源清理义务。
-- let it fail：底层 API、CMake 原生命令或构建工具已经能报告错误时，直接依赖其失败语义，不重复堆叠目标存在性、文件存在性或类型检查。只有能更早识别真实契约错误、提供必要上下文或防止未定义行为时才增加检查；不得删除必要的输入、算术、所有权或安全校验。
+- let it fail：底层 API 或构建工具已经能报告错误时，直接依赖其失败语义，不重复堆叠目标存在性、文件存在性或类型检查。只有能更早识别真实契约错误、提供必要上下文或防止未定义行为时才增加检查；不得删除必要的输入、算术、所有权或安全校验。
 - 不能处理错误的中间层直接传播；确认调用成功后再使用仅在成功时有效的输出。日志集中在消费或转换错误的边界，资源清理保持单一明确的归属与路径。
 - 不得在失败后通过返回成功、仅警告后继续、静默跳过模块/测试、自动关闭功能、替换实现、切换工具链或搜索其他依赖来源掩盖错误。修复配置与依赖的事实源，不在消费方通过兼容分支、猜测路径或自动修复逻辑绕过失败。正常的平台选择和既有契约要求的兼容行为不属于此类错误掩盖。
 - 重试、恢复或备用实现仅限用户明确授权或现有协议契约必需的行为；不得仅以防御性编程、兼容旧配置或设计文档中的建议为由自行添加。须保留原始失败信息，明确触发条件、终止条件、语义差异、风险、正式测试及移除条件或长期保留依据；备用路径与主路径共享事实源，不得绕过配置错误、不变量破坏、数据损坏或安全失败。
@@ -75,26 +75,24 @@
   VCPKG_CACHE_REPOSITORY_ROOT=C:/path/to/vcpkg-cache
   ```
 
-- 版本变更时，基础设施 checkout 必须对应所选 `v${VCPKG_CACHE_VERSION}`；先检查脏状态，不用 reset/覆盖用户修改来切版本。使用该 checkout 的共享 `scripts/restore-native-dependency.py`：将 `cmake/dependencies/<triplet>.lock.json` 发布描述通过 `resolve-release` 解析为构建目录内的 URL/SHA-256 锁，再以 `locked` 恢复预安装 SDK。具体命令沿用 [README 的上游依赖入口](README.md#upstream-dependency-versions)，不另写下载器或复制一套解析逻辑。
-- SDK 根必须取自共享恢复入口返回的 `root`/回执。使用现有 `ci-*-user` 预设时，更新 `.env` 的 `SALTS_CI_VCPKG_INSTALLED_DIR`；其他预设按其既有安装树入口配置。不得只改版本变量却继续指向旧 SDK，也不得猜路径、跨编译器/架构复用安装树或覆盖旧版本安装。编译器 SDK 与依赖 SDK 分别选择。
-- `.env` 由调用 shell 或已有编排入口加载后，再运行 CMake user presets；CMake 和共享恢复 CLI 不隐式读取它。`resolve-release` 查询发布元数据需要父环境中的 `GH_TOKEN`/`GITHUB_TOKEN`，不把凭据写入描述、锁文件或命令行。按 SDK 回执更新路径后，使用正式 configure/build/CTest 入口验证；CI 仍构建完整 graph。
+- 版本变更时，基础设施 checkout 必须对应所选 `v${VCPKG_CACHE_VERSION}`；先检查脏状态，不用 reset/覆盖用户修改来切版本。使用该 checkout 的共享 `scripts/restore-native-dependency.py`：将 `slates/dependencies/<triplet>.lock.json` 发布描述通过 `resolve-release` 解析为构建目录内的 URL/SHA-256 锁，再以 `locked` 恢复预安装 SDK。具体命令沿用 [README 的上游依赖入口](README.md#upstream-dependency-versions)，不另写下载器或复制一套解析逻辑。
+- SDK 根必须取自共享恢复入口返回的 `root`/回执。根据所选平台与编译器更新 `.env` 中的平台 SDK 根变量，具体名称见 [Slate 平台配置](slates/Platforms.json)。不得只改版本变量却继续指向旧 SDK，也不得猜路径、跨编译器/架构复用安装树或覆盖旧版本安装。编译器 SDK 与依赖 SDK 分别选择。
+- Slate 会读取项目根的 `.env`，进程环境优先。共享恢复 CLI 从父环境取值，调用前由 shell 或已有编排入口加载所需变量。`resolve-release` 查询发布元数据需要父环境中的 `GH_TOKEN`/`GITHUB_TOKEN`，不把凭据写入描述、锁文件或命令行。按 SDK 回执更新路径后，通过正式的 Slate 构建和测试入口验证。
 - 上游 SDK 必须先公开发布并提供所需平台资产与摘要，消费方 CI 才启用该版本。缺变量、缺 SDK、版本/ABI 不符或摘要失败即停止，不查询 latest、不构建上游源码兜底、不换来源或工具链。回退版本须显式选择并重新验证其兼容性；不将失败后的自动回退或重试当作升级流程。
 
 ## 构建与验证
 
-使用 `cmake-presets` 执行构建、测试、安装与打包；使用 `tinytest` 编写或修改 C/C++ 测试、benchmark 和 Mock。现有脚本测试沿用所属模块的正式测试入口。准确的 preset、target、测试名及 helper 签名以当前 checkout 为准。
+使用 `slate` 执行构建、测试、安装与打包；使用 `tinytest` 编写或修改 C/C++ 测试、benchmark 和 Mock。现有脚本测试沿用所属模块的正式测试入口。准确的 preset、target、测试名及 helper 签名以当前 checkout 为准。
 
 - 禁止生成、新增或恢复 install/installer、consumer、installed-consumer、smoke 等独立验证工程；不得通过改名、换目录、放入 CI 或临时分支绕过。验证复用本项目的构建目标和正式测试入口。正常的 install/package 命令及发布流程不属于此禁令。
 - 需要仅用于本次验证的临时改动时，可在单独分支中实现，通过本项目 presets 和测试入口验证；完成后记录命令、结果与限制，删除临时验证改动及该分支，不合入交付分支。若创建了临时 worktree，也一并清理；只清理本任务创建的内容，保留用户已有分支、工作树和未提交改动。长期需要的正式回归测试仍归属现有测试套件。
-- CMake 依赖使用必需查找，生成输入按构建依赖关系显式声明，必需的文件使用非可选 include；工具链、SDK 和环境输入以用户配置及既有依赖入口为事实源，失败处理统一遵守“统一失败策略”。
-- 项目功能开关 `CMakeOptions.cmake` ,模块无条件组装，测试由 `BUILD_TESTS` 控制，Benchmark由`BUILD_BENCHMARK`控制,平台实现按目标 OS 选择；除上述四项外，CMake 文件和 presets 不得新增或恢复模块、测试子集或诊断功能开关。
-- 使用preset编译时，`CMakeUserPresets.json` 中的相关变量可通过.env来指定
-- 目标设计复用 `cmake/CmakeUtils.cmake`，源码按所属目录使用 `file(GLOB ... CONFIGURE_DEPENDS)` 或现有 `cmake_add_source` 收集并设置 `source_group`；平台互斥源码和生成源码由调用方明确归属。
-- 测试源码、数据、fixture、Mock、支持文件和 CMake 注册归对应模块的 `tests/`（已有 `test/` 目录沿用）；模块通过 `BUILD_TESTS` 添加自己的测试目录。不得把模块测试搬到根 `tests/`，也不得由根目录或跨模块聚合文件集中注册。跨模块集成测试归被验证能力的 owner 模块，共享 fixture 保持单一归属。
-- 复用正式测试覆盖行为、ownership、ABI、状态和失败路径；先最小相关测试，再相邻回归，按风险决定是否扩大。
-- CI 的 configure 决定完整 build graph；`cmake --build` 构建该 graph，不在 workflow 中用 `--target` 或点名 target 缩减范围。
-- CI 的测试和 benchmark 统一通过 CTest 执行，不直接运行 CMake 生成的 executable；用 CTest 名称、标签和过滤器选择执行范围，Debug/Release 和 sanitizer 由现有 presets 选择，不为此新增功能开关。
-- 不用 CMake 读取源码/workflow 后以 `string(FIND)` 或 marker 证明行为正确；C/C++ 运行时行为由正式可执行测试验证，构建规则通过实际 configure/build 及正式测试入口验证。
+- 在 `slate.json` 和所属模块的 `module.json` 中声明依赖、生成任务、平台约束及资源归属。生成输入按依赖显式声明，每个输出只有一个生成任务。工具链、SDK 和环境输入以用户配置及既有依赖入口为事实源，失败处理统一遵守“统一失败策略”。
+- 构建图包含模块库与工具，平台实现按目标 OS 选择。使用现有 preset 和测试选择器控制测试、benchmark 及 sanitizer。构建清单和 presets 不新增模块、测试子集或诊断功能开关。
+- 测试源码、数据、fixture、Mock、支持文件和 Slate 注册归对应模块的 `tests/`（已有 `test/` 目录沿用）。模块清单通过 `include` 引入自己的测试清单。不得把模块测试搬到根 `tests/`，也不得由根目录或跨模块聚合文件集中注册。跨模块集成测试归被验证能力的 owner 模块，共享 fixture 保持单一归属。
+- 复用正式测试覆盖行为、ownership、ABI、状态和失败路径。先最小相关测试，再相邻回归，按风险决定是否扩大。
+- CI 的 `slate build` 构建所选 preset 的完整 graph，不用 `--target` 或 `--targets` 缩减范围。
+- CI 通过 `slate test` 执行测试和 benchmark，用 `--filter` 和 `--label` 选择用例。Debug、Release 和 sanitizer 使用现有 presets。
+- C/C++ 运行时行为由正式可执行测试验证，构建规则通过实际生成、构建及正式测试入口验证，不用源码或 workflow 的文本标记替代。
 - 纯文档任务核对规则、引用、技能名称、事实源和 diff，不为满足流程而修改代码、运行无关构建或新增验证工程。
 
 ## 交流与审查

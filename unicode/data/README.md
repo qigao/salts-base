@@ -10,8 +10,8 @@ SHA-256，升级需同时审查版本、哈希、生成表、公开契约及一�
 需移除对应文件后重新下载。下载使用 TLS 校验、文件锁和校验后的原子发布，失败不会
 留下可被当作有效数据使用的文件。有效缓存可离线使用。
 
-普通库构建直接编译已提交的 `unicode/src/*_data.h`，不下载原始数据，也不需要 Python。
-`BUILD_TESTS=ON` 时，configure 自动恢复 Unicode 一致性测试需要的七个官方文件。
+普通库构建编译已提交的 `unicode/src/*_data.h`。运行常规 Slate 测试前，先恢复
+完整的一致性测试缓存，并用 `SALTS_UNICODE_DATA_DIR` 指定其路径。
 `BidiParagraphTest.txt` 是项目维护的 28 条派生用例，保留于 `unicode/test/data/`。
 生成表和运行时行为不因本次数据存放方式调整而改变；运行时无网络或外部数据文件依赖。
 
