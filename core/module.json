@@ -91,8 +91,11 @@
           "src/file/fs_watch_win.c",
           "src/threads/c11_mutex_win.c",
           "src/threads/c11_sleep_win.c",
+          "src/threads/native_sync_win.c",
+          "src/threads/nt_wait_win.c",
           "src/threads/portable_thread_win.c",
           "src/threads/portable_tss_win.c",
+          "src/threads/thread_module_win.c",
           "src/threads/thread_win.c"
         ],
         "exclude": [
@@ -105,9 +108,6 @@
         ]
       },
       "private": {
-        "deps": [
-          "salts_nt_runtime"
-        ],
         "defines": {
           "WIN32_LEAN_AND_MEAN": null,
           "_WIN32_WINNT": "0x0601"
@@ -204,33 +204,5 @@
         }
       }
     }
-  ],
-  "targets": {
-    "salts_nt_runtime": {
-      "kind": "static",
-      "when": {
-        "os": "windows"
-      },
-      "sources": {
-        "files": [
-          "src/threads/native_sync_win.c",
-          "src/threads/nt_wait_win.c",
-          "src/threads/thread_module_win.c"
-        ]
-      },
-      "private": {
-        "includeDirs": [
-          "include"
-        ],
-        "defines": {
-          "SALTS_CORE_BUILD": "1",
-          "WIN32_LEAN_AND_MEAN": null,
-          "_WIN32_WINNT": "0x0601"
-        }
-      },
-      "visibility": [
-        "salts"
-      ]
-    }
-  }
+  ]
 }
