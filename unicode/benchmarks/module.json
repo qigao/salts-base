@@ -5,7 +5,7 @@
       "when": { "config": "benchmark" },
       "sources": { "files": ["benchmark_unicode_ascii.c"] },
       "private": { "deps": ["unicode", "tinytest"] },
-      "test": { "name": "saltscore.unicode_ascii_benchmark", "labels": ["benchmark", "unicode"], "timeout": 60 }
+      "test": { "name": "unicode_ascii_benchmark", "labels": ["benchmark", "unicode"], "timeout": 60 }
     }
   }
 }

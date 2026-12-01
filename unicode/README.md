@@ -139,7 +139,7 @@ Unicode 数据。运行一致性测试前，按 [Unicode 数据说明](data/READ
 
 ```sh
 slate build --preset release --target unicode
-slate test --preset tests --filter saltscore.native.test_unicode
+slate test --preset tests --filter native.test_unicode
 ```
 
 数据来源：

@@ -1,6 +1,6 @@
 {
   "targets": {
-    "saltscore_simd_native_boundaries": {
+    "simd_native_boundaries": {
       "kind": "executable",
       "sources": {
         "files": [
@@ -13,10 +13,10 @@
         ]
       },
       "test": {
-        "name": "saltscore.simd_native_boundaries"
+        "name": "simd_native_boundaries"
       }
     },
-    "saltscore_simd_original_c11": {
+    "simd_original_c11": {
       "kind": "executable",
       "sources": {
         "files": [
@@ -30,10 +30,10 @@
         ]
       },
       "test": {
-        "name": "saltscore.simd_original_c11"
+        "name": "simd_original_c11"
       }
     },
-    "saltscore_simd_original_cpp17": {
+    "simd_original_cpp17": {
       "kind": "executable",
       "sources": {
         "files": [
@@ -47,7 +47,7 @@
         ]
       },
       "test": {
-        "name": "saltscore.simd_original_cpp17"
+        "name": "simd_original_cpp17"
       }
     }
   }

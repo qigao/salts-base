@@ -18,7 +18,7 @@
         ]
       },
       "test": {
-        "name": "saltsbase.native_io_benchmark",
+        "name": "native_io_benchmark",
         "labels": [
           "benchmark",
           "native_io"

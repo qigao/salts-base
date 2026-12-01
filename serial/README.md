@@ -24,7 +24,7 @@ Use the [Slate environment](../README.md#quick-start) from the SaltsBase root.
 
 ```sh
 slate build --preset release --target serial
-slate test --preset tests --filter saltscore.serial_
+slate test --preset tests --filter serial_
 slate install --preset release --components runtime,dev --prefix out/stage
 ```
 
@@ -73,10 +73,10 @@ timeout instead returns `SALTS_SERIAL_OK` with a zero byte count.
 
 The formal tests in `test/` cover the public ABI, handle/configuration behavior,
 injected backend failures and asynchronous pump behavior, and private storage
-ownership. The registered names are `saltscore.serial_original_c11`,
-`saltscore.serial_public_abi`, `saltscore.serial_original_fixes`,
-`saltscore.serial_backend_contract` and `saltscore.serial_storage_ownership`.
-Unix builds also register `saltscore.serial_posix_pty`.
+ownership. The registered names are `serial_original_c11`,
+`serial_public_abi`, `serial_original_fixes`,
+`serial_backend_contract` and `serial_storage_ownership`.
+Unix builds also register `serial_posix_pty`.
 
 The native POSIX test uses a private pseudo-terminal pair. It exercises real
 backend I/O, readiness, timeout, async startup/teardown, byte preservation and

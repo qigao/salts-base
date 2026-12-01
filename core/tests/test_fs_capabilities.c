@@ -72,7 +72,7 @@ spec("FS regular-file capabilities and independent enumeration") {
 #endif
     check_equal(fs_get_tmpdir(temporary, sizeof(temporary)), 0);
     int length = snprintf(workspace, sizeof(workspace),
-                          "%s/saltscore-fs-capabilities-%lu", temporary, pid);
+                          "%s/core-fs-capabilities-%lu", temporary, pid);
     check(length > 0 && (size_t)length < sizeof(workspace));
     check_equal(fs_mkdir(workspace, 0700), 0);
     workspace_created = true;

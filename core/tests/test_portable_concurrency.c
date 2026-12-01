@@ -94,7 +94,7 @@ static int basic_atomic(void) {
         platform_atomic_signal_fence(SALTS_MEMORY_ACQUIRE)) return 14;
     return 0;
 }
-static int saltscore_legacy_entry_test_portable_concurrency_c(void) {
+static int legacy_entry_test_portable_concurrency_c(void) {
     platform_thread *workers[THREADS] = {0};
     platform_thread *reader = NULL, *detached = NULL;
     uint32_t v32 = 0, done = 0; uint64_t v64 = 0;
@@ -135,7 +135,7 @@ static int saltscore_legacy_entry_test_portable_concurrency_c(void) {
  * surface its exact nonzero result as one registered TinyTest failure. */
 spec("Portable atomic and thread ABI") {
   it("preserves the original native exit and lifetime contract") {
-    const int result = saltscore_legacy_entry_test_portable_concurrency_c();
+    const int result = legacy_entry_test_portable_concurrency_c();
     check(result == 0, "original native contract returned %d", result);
   }
 }
