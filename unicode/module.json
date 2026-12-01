@@ -65,8 +65,7 @@
   },
   "install": {
     "headers": [{ "from": "include", "to": "include" }],
-    "assets": [{ "from": "data/LICENSE.txt", "to": "share/licenses/SaltsCore/unicode" }],
-    "exportTarget": true
+    "assets": [{ "from": "data/LICENSE.txt", "to": "share/licenses/SaltsCore/unicode" }]
   },
   "public": {
     "includeDirs": [

@@ -92,7 +92,7 @@ their own headers.
 
 ## Quick start
 
-Build from the repository root with [Slate 0.1.20](https://github.com/qigao/slates-build/releases/tag/v0.1.20),
+Build from the repository root with [Slate 0.1.21](https://github.com/qigao/slates-build/releases/tag/v0.1.21),
 Ninja, Git, Python 3.12+, curl, pkgconf and the compiler for the target
 platform. For Linux Media system dependencies, see the package installation
 step in the [CI workflow](.github/workflows/native-ci.yml).
@@ -198,24 +198,20 @@ artifact. [Native CI workflow](.github/workflows/native-ci.yml)
 ### Link the installed SDK
 
 Install the `runtime` and `dev` components together. Core's `salts` target
-exports `share/slate/salts/pkg.json` and `lib/pkgconfig/salts.pc`. In a
-downstream Slate project, declare `SALTS_SDK_ROOT` in the `env` array of
-`slate.json`, set it to the installed SDK prefix, and import Core as an
-external target.
+exports `share/slate/salts/pkg.json` and `lib/pkgconfig/salts.pc`. Set
+`SALTS_SDK_ROOT` to the installed SDK prefix in the downstream project's
+`.env` or process environment and load the package in `slate.json`.
 
 ```json
 {
-  "name": "salts",
-  "kind": "external",
-  "package": {
-    "provider": "salts",
-    "file": "${envPath:SALTS_SDK_ROOT}/share/slate/salts/pkg.json"
-  }
+  "env": ["SALTS_SDK_ROOT"],
+  "libraries": ["${envPath:SALTS_SDK_ROOT}/share/slate/salts/pkg.json"]
 }
 ```
 
-Add `salts` to the consumer's `private.deps` or `public.deps`. Unicode, Media and
-Serial export `share/slate/<target>/pkg.json` for the same provider. Rebuild
+Add `salts` to the consumer's `private.deps` or `public.deps`. Libraries with
+an `install` record export `share/slate/<target>/pkg.json`. Static package
+manifests include their link dependencies. Rebuild
 applications that previously linked the Unicode or Media static archive and
 deploy the matching shared libraries with them. For libraries without a
 package manifest, use the staged headers and library files with the

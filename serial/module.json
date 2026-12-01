@@ -10,8 +10,7 @@
     ]
   },
   "install": {
-    "headers": [{ "from": "include", "to": "include" }],
-    "exportTarget": true
+    "headers": [{ "from": "include", "to": "include" }]
   },
   "public": {
     "includeDirs": [

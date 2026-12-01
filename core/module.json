@@ -59,8 +59,7 @@
         "from": "include",
         "to": "include"
       }
-    ],
-    "exportTarget": true
+    ]
   },
   "public": {
     "includeDirs": [
