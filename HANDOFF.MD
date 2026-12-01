@@ -13,6 +13,15 @@ Slate 0.1.21 generates SDK metadata from library `install` records. The
 SaltsBase 0.1.13 release used it to stage and verify all 12 CI SDK profiles.
 Windows x64 LLVM-MinGW exported 29 SDK manifests and pkg-config files.
 
+On Windows, a Slate run that prints only its runner status in the terminal
+while redirected output contains TinyTest results points to console inheritance.
+Core's process launcher shares the parent console when a child inherits a
+console standard handle. In a Windows terminal, run
+`slate test --preset tests --filter process_spawn_reap` to exercise the
+console regression and `slate run --preset benchmark --target benchmark_native_io`
+to check TinyTest's benchmark table and colors. Use a Slate binary linked
+against the updated SaltsBase SDK.
+
 The Core SDK removes the public Zstd and regex adapters. Zstd callers must
 link a Zstandard implementation directly. Keeping the bounded regex engine
 in one parser-owned static archive preserves the JSONPath, YPath and XPath

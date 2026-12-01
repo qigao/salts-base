@@ -174,7 +174,12 @@ static int regression_child(int argc, char **argv) {
     fputs("eof", stdout);
     return fflush(stdout) == 0 ? 0 : 1;
   }
-#ifndef _WIN32
+#ifdef _WIN32
+  if (argc == 2 && strcmp(argv[1], "--core-child-console") == 0) {
+    DWORD mode;
+    return GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) ? 0 : 1;
+  }
+#else
   if (argc == 3 && strcmp(argv[1], "--core-child-closed-stdio") == 0) {
     unsigned mask = (unsigned)strtoul(argv[2], NULL, 10);
     process_options_t options;
@@ -389,7 +394,18 @@ spec("Process standard streams and descendant ownership") {
     check_equal(count, sizeof("eof") - 1u);
     check_equal(output, "eof", count);
   }
-#ifndef _WIN32
+#ifdef _WIN32
+  DWORD console_mode;
+  if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &console_mode)) {
+    it("inherits console stdout in a directly spawned child") {
+      process_result_t result;
+      check_equal(spawn_child_mode("--core-child-console", 0u, &first_process), SALTS_OK);
+      check_equal(process_wait_for(first_process, 3000u, &result), SALTS_OK);
+      check_equal(result.state, SALTS_PROCESS_EXITED);
+      check_equal(result.exit_code, 0);
+    }
+  }
+#else
   it("redirects streams and reports exec errors with closed standard descriptors") {
     for (unsigned mask = 1u; mask < 8u; ++mask) {
       char mask_text[8];
