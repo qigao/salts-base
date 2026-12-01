@@ -14,7 +14,6 @@
 #endif
 
 #include "tinytest/detail/runtime.h"
-#include "tinytest/detail/pp.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +33,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -48,6 +48,7 @@
 #define TTEST_COLOR_YELLOW__ "\x1B[33m"
 #define TTEST_COLOR_BOLD__ "\x1B[1m"
 #define TTEST_COLOR_MAGENTA__ "\x1B[35m"
+#define TTEST_COLOR_CYAN__ "\x1B[36m"
 
 ttest_spec_entry__ *ttest_specs__ = NULL;
 size_t ttest_spec_count__ = 0;
@@ -574,11 +575,6 @@ char *ttest_format__(const char *format, ...) {
   return result;
 }
 
-static inline void ttest_bench_reset__(ttest_config_type__ *config) {
-  config->bench_header_printed = 0;
-  config->bench_header_level = 0;
-}
-
 ttest_bench_entry__ ttest_bench_make_entry__(
     const char *title, size_t samples, double sum_ms, double min_ms, double max_ms,
     size_t operations_per_sample, size_t bytes_per_sample, bool tracks_bytes) {
@@ -604,18 +600,6 @@ ttest_bench_entry__ ttest_bench_make_entry__(
                           elapsed_s / bytes_per_mib
                     : 0.0;
   return entry;
-}
-
-static inline void ttest_bench_format_optional_metrics__(const ttest_bench_entry__ *entry,
-                                                         char *bytes, size_t bytes_cap, char *mib_s,
-                                                         size_t mib_s_cap) {
-  if (entry->tracks_bytes) {
-    snprintf(bytes, bytes_cap, "%zu", entry->bytes_per_sample);
-    snprintf(mib_s, mib_s_cap, "%.2f", entry->mib_s);
-  } else {
-    snprintf(bytes, bytes_cap, "-");
-    snprintf(mib_s, mib_s_cap, "-");
-  }
 }
 
 static inline ttest_test_step__ *ttest_test_step_create__(size_t level, ttest_node__ *node) {
@@ -811,6 +795,7 @@ static void ttest_invoke_spec_c__(ttest_config_type__ *config, ttest_spec_fn__ f
   if (fn) fn(config);
 }
 static void ttest_tap_failure_diagnostic__(const char *message);
+static void ttest_tap_text__(const char *text);
 
 void ttest_indent__(FILE *fp, size_t level) {
   if (!fp) return;
@@ -819,74 +804,147 @@ void ttest_indent__(FILE *fp, size_t level) {
   }
 }
 
-/* One row list drives every output view so adding a metric cannot desynchronize the columns. */
-#define TTEST_BENCH_COLUMNS__                                                                     \
-  ("benchmark", ":---", TTEST_BENCH_RENDER_TITLE__),                                            \
-  ("samples", "---:", TTEST_BENCH_RENDER_SAMPLES__),                                            \
-  ("ops/sample", "---:", TTEST_BENCH_RENDER_OPS_PER_SAMPLE__),                                  \
-  ("bytes/sample", "---:", TTEST_BENCH_RENDER_BYTES_PER_SAMPLE__),                              \
-  ("avg/op(ns)", "---:", TTEST_BENCH_RENDER_AVG_OP_NS__),                                       \
-  ("avg/sample(us)", "---:", TTEST_BENCH_RENDER_AVG_SAMPLE_US__),                               \
-  ("min/sample(us)", "---:", TTEST_BENCH_RENDER_MIN_SAMPLE_US__),                               \
-  ("max/sample(us)", "---:", TTEST_BENCH_RENDER_MAX_SAMPLE_US__),                               \
-  ("ops/s", "---:", TTEST_BENCH_RENDER_OPS_S__),                                                \
-  ("MiB/s", "---:", TTEST_BENCH_RENDER_MIB_S__)
+typedef struct {
+  const char *label;
+  char *value;
+} ttest_bench_field__;
 
-#define TTEST_BENCH_COLUMN_LABEL__(row) TTEST_BENCH_COLUMN_LABEL_I__ row
-#define TTEST_BENCH_COLUMN_LABEL_I__(label, alignment, renderer) label
-#define TTEST_BENCH_COLUMN_ALIGNMENT__(row) TTEST_BENCH_COLUMN_ALIGNMENT_I__ row
-#define TTEST_BENCH_COLUMN_ALIGNMENT_I__(label, alignment, renderer) alignment
-#define TTEST_BENCH_COLUMN_RENDERER__(row) TTEST_BENCH_COLUMN_RENDERER_I__ row
-#define TTEST_BENCH_COLUMN_RENDERER_I__(label, alignment, renderer) renderer
+static size_t ttest_terminal_columns__(void) {
+#ifdef _WIN32
+  CONSOLE_SCREEN_BUFFER_INFO info;
+  HANDLE output = (HANDLE)_get_osfhandle(_fileno(stdout));
+  if (GetConsoleScreenBufferInfo(output, &info)) {
+    return (size_t)(info.srWindow.Right - info.srWindow.Left + 1);
+  }
+#elif defined(TIOCGWINSZ)
+  struct winsize size;
+  if (isatty(STDOUT_FILENO) && ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0) {
+    return size.ws_col;
+  }
+#endif
+  return 0;
+}
 
-#define TTEST_BENCH_RENDER_TITLE__(entry, bytes, mib_s, use_color)                                 \
-  printf("%s%s%s", (use_color) ? TTEST_COLOR_MAGENTA__ : "", (entry)->title,                       \
-         (use_color) ? TTEST_COLOR_RESET__ : "")
-#define TTEST_BENCH_RENDER_SAMPLES__(entry, bytes, mib_s, use_color) printf("%zu", (entry)->samples)
-#define TTEST_BENCH_RENDER_OPS_PER_SAMPLE__(entry, bytes, mib_s, use_color)                        \
-  printf("%zu", (entry)->operations_per_sample)
-#define TTEST_BENCH_RENDER_BYTES_PER_SAMPLE__(entry, bytes, mib_s, use_color) printf("%s", (bytes))
-#define TTEST_BENCH_RENDER_AVG_OP_NS__(entry, bytes, mib_s, use_color)                             \
-  printf("%.3f", (entry)->avg_op_us * 1000.0)
-#define TTEST_BENCH_RENDER_AVG_SAMPLE_US__(entry, bytes, mib_s, use_color)                         \
-  printf("%.3f", (entry)->avg_sample_us)
-#define TTEST_BENCH_RENDER_MIN_SAMPLE_US__(entry, bytes, mib_s, use_color)                         \
-  printf("%.3f", (entry)->min_sample_us)
-#define TTEST_BENCH_RENDER_MAX_SAMPLE_US__(entry, bytes, mib_s, use_color)                         \
-  printf("%.3f", (entry)->max_sample_us)
-#define TTEST_BENCH_RENDER_OPS_S__(entry, bytes, mib_s, use_color) printf("%.0f", (entry)->ops_s)
-#define TTEST_BENCH_RENDER_MIB_S__(entry, bytes, mib_s, use_color) printf("%s", (mib_s))
+/* Use bytes as a conservative display-width bound for UTF-8 and keep code points whole. */
+static size_t ttest_bench_line_break__(const char *text, size_t width) {
+  size_t split = width;
+  while (split > 0 && text[split] != ' ') --split;
+  if (split > 0) return split;
 
-#define TTEST_BENCH_PRINT_HEADER_CELL__(row, ignored)                                              \
-  printf("| %s ", TTEST_BENCH_COLUMN_LABEL__(row));
-#define TTEST_BENCH_PRINT_ALIGNMENT_CELL__(row, ignored)                                           \
-  printf("| %s ", TTEST_BENCH_COLUMN_ALIGNMENT__(row));
-#define TTEST_BENCH_PRINT_TABLE_CELL__(row, ignored)                                               \
-  do {                                                                                             \
-    printf("| ");                                                                                  \
-    TTEST_BENCH_COLUMN_RENDERER__(row)(&e, bytes, mib_s, use_color);                               \
-    printf(" ");                                                                                   \
-  } while (0);
-#define TTEST_BENCH_PRINT_PLAIN_CELL__(row, ignored)                                               \
-  do {                                                                                             \
-    if (!first_column) printf("  %s=", TTEST_BENCH_COLUMN_LABEL__(row));                           \
-    TTEST_BENCH_COLUMN_RENDERER__(row)(&e, bytes, mib_s, use_color);                               \
-    first_column = false;                                                                          \
-  } while (0);
+  split = width;
+  while (split > 0 && ((unsigned char)text[split] & 0xc0U) == 0x80U) --split;
+  if (split == 0) {
+    do { ++split; } while (((unsigned char)text[split] & 0xc0U) == 0x80U);
+  }
+  return split;
+}
 
-static void ttest_bench_print_header__(ttest_config_type__ *config, size_t level, bool table) {
-  if (!config || !table) return;
-  if (config->bench_header_printed && config->bench_header_level == level) return;
-  config->bench_header_printed = 1;
-  config->bench_header_level = level;
+static void ttest_bench_wrap__(const char *text, size_t level, size_t width) {
+  size_t remaining = strlen(text);
+  while (remaining > width) {
+    size_t split = ttest_bench_line_break__(text, width);
+    fwrite(text, 1, split, stdout);
+    putchar('\n');
+    text += split;
+    remaining -= split;
+    if (*text == ' ') {
+      ++text;
+      --remaining;
+    }
+    ttest_indent__(stdout, level);
+  }
+  fputs(text, stdout);
+}
+
+static void ttest_bench_print_compact__(const char *title, const ttest_bench_field__ *fields,
+                                       size_t count, size_t level, size_t columns, bool use_color) {
+  if (level > columns / 4) level = 0;
+  size_t width = columns - level * 2;
   ttest_indent__(stdout, level);
-  printf("  ");
-  TTEST_PP_FOR_EACH__(TTEST_BENCH_PRINT_HEADER_CELL__, ~, TTEST_BENCH_COLUMNS__)
-  printf("|\n");
+  if (use_color) fputs(TTEST_COLOR_MAGENTA__, stdout);
+  ttest_bench_wrap__(title, level, width);
+  if (use_color) fputs(TTEST_COLOR_RESET__, stdout);
+
+  size_t used = width;
+  for (size_t i = 0; i < count; ++i) {
+    char *field = ttest_format__("%s=%s", fields[i].label, fields[i].value);
+    size_t length = strlen(field);
+    if (width - used < length + 2) {
+      putchar('\n');
+      ttest_indent__(stdout, level);
+      ttest_bench_wrap__(field, level, width);
+      used = length < width ? length : width;
+    } else {
+      printf("  %s", field);
+      used += length + 2;
+    }
+    free(field);
+  }
+  putchar('\n');
+}
+
+static void ttest_bench_border__(size_t level, size_t pairs, int label_width, int value_width,
+                                 const char *left, const char *junction, const char *right) {
   ttest_indent__(stdout, level);
-  printf("  ");
-  TTEST_PP_FOR_EACH__(TTEST_BENCH_PRINT_ALIGNMENT_CELL__, ~, TTEST_BENCH_COLUMNS__)
-  printf("|\n");
+  fputs(left, stdout);
+  for (size_t i = 0; i < pairs * 2; ++i) {
+    if (i) fputs(junction, stdout);
+    int cells = (i % 2 == 0 ? label_width : value_width) + 2;
+    for (int j = 0; j < cells; ++j) fputs(u8"\u2500", stdout);
+  }
+  puts(right);
+}
+
+static void ttest_bench_print_table__(const char *title, const ttest_bench_field__ *fields,
+                                     size_t count, size_t level, size_t columns, bool use_color) {
+  const char *metric_header = "Metric";
+  const char *value_header = "Value";
+  int label_width = (int)strlen(metric_header);
+  int value_width = (int)strlen(value_header);
+  for (size_t i = 0; i < count; ++i) {
+    int label_length = (int)strlen(fields[i].label);
+    int value_length = (int)strlen(fields[i].value);
+    if (label_width < label_length) label_width = label_length;
+    if (value_width < value_length) value_width = value_length;
+  }
+
+  enum { MAX_PAIRS_PER_ROW = 3 };
+  size_t indent = level * 2;
+  /* Each pair has two padded cells and carries its two right borders. */
+  size_t pair_width = (size_t)label_width + (size_t)value_width + 6;
+  size_t pairs = columns > indent + 1 ? (columns - indent - 1) / pair_width : 0;
+  if (pairs == 0) {
+    ttest_bench_print_compact__(title, fields, count, level, columns, use_color);
+    return;
+  }
+  if (pairs > MAX_PAIRS_PER_ROW) pairs = MAX_PAIRS_PER_ROW;
+
+  ttest_indent__(stdout, level);
+  printf("%sBenchmark: ", use_color ? TTEST_COLOR_MAGENTA__ : "");
+  ttest_bench_wrap__(title, level, columns - indent - (sizeof("Benchmark: ") - 1));
+  puts(use_color ? TTEST_COLOR_RESET__ : "");
+
+  ttest_bench_border__(level, pairs, label_width, value_width, u8"\u256d", u8"\u252c", u8"\u256e");
+  ttest_indent__(stdout, level);
+  for (size_t i = 0; i < pairs; ++i) {
+    printf(u8"\u2502 %s%-*s%s \u2502 %s%*s%s ",
+           use_color ? TTEST_COLOR_CYAN__ : "", label_width, metric_header,
+           use_color ? TTEST_COLOR_RESET__ : "",
+           use_color ? TTEST_COLOR_CYAN__ : "", value_width, value_header,
+           use_color ? TTEST_COLOR_RESET__ : "");
+  }
+  puts(u8"\u2502");
+  ttest_bench_border__(level, pairs, label_width, value_width, u8"\u251c", u8"\u253c", u8"\u2524");
+  for (size_t row = 0; row < count; row += pairs) {
+    ttest_indent__(stdout, level);
+    for (size_t i = 0; i < pairs; ++i) {
+      size_t index = row + i;
+      printf(u8"\u2502 %-*s \u2502 %*s ", label_width, index < count ? fields[index].label : "",
+             value_width, index < count ? fields[index].value : "");
+    }
+    puts(u8"\u2502");
+  }
+  ttest_bench_border__(level, pairs, label_width, value_width, u8"\u2570", u8"\u2534", u8"\u256f");
 }
 
 void ttest_bench_print__(
@@ -896,23 +954,41 @@ void ttest_bench_print__(
   ttest_bench_entry__ e =
       ttest_bench_make_entry__(title, samples, sum_ms, min_ms, max_ms, operations_per_sample,
                                bytes_per_sample, tracks_bytes);
-  char bytes[32];
-  char mib_s[32];
+  ttest_bench_field__ fields[] = {
+      {"samples", ttest_format__("%zu", e.samples)},
+      {"ops/sample", ttest_format__("%zu", e.operations_per_sample)},
+      {"bytes/sample", e.tracks_bytes ? ttest_format__("%zu", e.bytes_per_sample) : NULL},
+      {"avg/op(ns)", ttest_format__("%.3f", e.avg_op_us * 1000.0)},
+      {"avg/sample(us)", ttest_format__("%.3f", e.avg_sample_us)},
+      {"min/sample(us)", ttest_format__("%.3f", e.min_sample_us)},
+      {"max/sample(us)", ttest_format__("%.3f", e.max_sample_us)},
+      {"ops/s", ttest_format__("%.0f", e.ops_s)},
+      {"MiB/s", e.tracks_bytes ? ttest_format__("%.2f", e.mib_s) : NULL},
+  };
+  size_t count = sizeof(fields) / sizeof(fields[0]);
+  for (size_t i = 0; i < count; ++i)
+    if (!fields[i].value) fields[i].value = ttest_format__("-");
 
   (void)name_width;
-  ttest_bench_format_optional_metrics__(&e, bytes, sizeof(bytes), mib_s, sizeof(mib_s));
-
-  ttest_bench_print_header__(config, level, table);
-  ttest_indent__(stdout, level);
-  if (table) {
-    printf("  ");
-    TTEST_PP_FOR_EACH__(TTEST_BENCH_PRINT_TABLE_CELL__, ~, TTEST_BENCH_COLUMNS__)
-    printf("|\n");
+  if (config && config->use_tap) {
+    fputs("# benchmark ", stdout);
+    ttest_tap_text__(title);
+    for (size_t i = 0; i < count; ++i) printf("  %s=%s", fields[i].label, fields[i].value);
+    putchar('\n');
   } else {
-    bool first_column = true;
-    TTEST_PP_FOR_EACH__(TTEST_BENCH_PRINT_PLAIN_CELL__, ~, TTEST_BENCH_COLUMNS__)
-    printf("\n");
+    enum { REDIRECTED_COLUMNS = 80 };
+    size_t columns = ttest_terminal_columns__();
+    /* Leave the rightmost terminal cell free to avoid automatic wrapping. */
+    if (columns > 1) --columns;
+    if (columns == 0) columns = REDIRECTED_COLUMNS;
+    if (table) {
+      ttest_bench_print_table__(title, fields, count, level, columns, use_color);
+    } else {
+      ttest_bench_print_compact__(title, fields, count, level, columns, use_color);
+    }
   }
+  fflush(stdout);
+  for (size_t i = 0; i < count; ++i) free(fields[i].value);
 }
 
 bool ttest_enter_node__(ttest_node_flags__ node_flags, ttest_config_type__ *config,
@@ -1188,10 +1264,6 @@ static void ttest_run__(ttest_config_type__ *config) {
       config->info_len = 0;
       config->skip_subsequent = false;
 
-      if (step->flags & ttest_node_flags_benchmark__) {
-        ttest_bench_reset__(config);
-      }
-
       for (size_t i = 0; i < ttest_array_size__(step->before_each_nodes); ++i) {
         ttest_node__ *hook =
             TTEST_CAST(ttest_node__ *, step->before_each_nodes->values[i]);
@@ -1283,35 +1355,16 @@ static void ttest_run__(ttest_config_type__ *config) {
   }
 }
 
-static bool ttest_is_supported_term__(void) {
-  bool result;
-  const char *term = getenv("TERM");
-  result = term && strcmp(term, "") != 0;
-#ifndef _WIN32
-  return result;
+static bool ttest_enable_terminal_color__(void) {
+#ifdef _WIN32
+  HANDLE output = (HANDLE)_get_osfhandle(_fileno(stdout));
+  DWORD mode;
+  return GetConsoleMode(output, &mode) &&
+         ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) ||
+          SetConsoleMode(output, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING));
 #else
-  if (result) {
-    return 1;
-  }
-
-  /* Attempt to enable virtual terminal processing on Windows.
-   * See: https://msdn.microsoft.com/en-us/library/windows/desktop/mt638032(v=vs.85).aspx */
-  HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-  if (hOut == INVALID_HANDLE_VALUE) {
-    return 0;
-  }
-
-  DWORD dwMode = 0;
-  if (!GetConsoleMode(hOut, &dwMode)) {
-    return 0;
-  }
-
-  dwMode |= 0x4; /* ENABLE_VIRTUAL_TERMINAL_PROCESSING */
-  if (!SetConsoleMode(hOut, dwMode)) {
-    return 0;
-  }
-
-  return 1;
+  const char *term = getenv("TERM");
+  return term && *term;
 #endif
 }
 
@@ -1352,11 +1405,8 @@ static const char *ttest_skip_ansi_escape__(const char *p) {
   return p;
 }
 
-static void ttest_tap_failure_diagnostic__(const char *message) {
-  /* Append a single-line, ANSI-free diagnostic to a TAP failure line. */
-  if (!message || !message[0]) return;
-  printf(" # ");
-  for (const char *p = message; *p;) {
+static void ttest_tap_text__(const char *text) {
+  for (const char *p = text; *p;) {
     if (*p == '\n' || *p == '\r') {
       fputc(' ', stdout);
       ++p;
@@ -1369,6 +1419,12 @@ static void ttest_tap_failure_diagnostic__(const char *message) {
     fputc(*p, stdout);
     ++p;
   }
+}
+
+static void ttest_tap_failure_diagnostic__(const char *message) {
+  if (!message || !message[0]) return;
+  fputs(" # ", stdout);
+  ttest_tap_text__(message);
 }
 
 static void ttest_xml_escape__(FILE *f, const char *str) {
@@ -1523,15 +1579,16 @@ int ttest_main__(int argc, char **argv, ttest_invoke_spec_adapter__ invoke_spec,
   config.invoke_spec = invoke_spec ? invoke_spec : ttest_invoke_spec_c__;
   config.use_tap = default_use_tap;
   config.print_trace = print_trace;
+  enum { COLOR_AUTO, COLOR_ALWAYS, COLOR_NEVER } color = COLOR_AUTO;
 
   /* Parse command-line arguments */
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--tap") == 0) {
       config.use_tap = 1;
     } else if (strcmp(argv[i], "--color") == 0) {
-      config.use_color = 1;
+      color = COLOR_ALWAYS;
     } else if (strcmp(argv[i], "--no-color") == 0) {
-      config.use_color = 0;
+      color = COLOR_NEVER;
     } else if (strcmp(argv[i], "--junit") == 0) {
       if (i + 1 < argc) {
         config.junit_file = argv[++i];
@@ -1571,9 +1628,16 @@ int ttest_main__(int argc, char **argv, ttest_invoke_spec_adapter__ invoke_spec,
     config.use_tap = 1;
   }
 
-  if (!config.use_tap && !config.use_color && default_use_color && stdout_is_atty &&
-      ttest_is_supported_term__()) {
-    config.use_color = 1;
+  if (!config.use_tap) {
+    const char *no_color = getenv("NO_COLOR");
+    const char *term = getenv("TERM");
+    if (color == COLOR_ALWAYS) {
+      if (stdout_is_atty) ttest_enable_terminal_color__();
+      config.use_color = 1;
+    } else if (color == COLOR_AUTO && default_use_color && stdout_is_atty &&
+               (!no_color || !*no_color) && (!term || strcmp(term, "dumb") != 0)) {
+      config.use_color = ttest_enable_terminal_color__();
+    }
   }
 
   if (ttest_spec_count__ == 0) {

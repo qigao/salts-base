@@ -298,10 +298,13 @@ Setup and allocation that are not part of the measurement should remain outside 
 Count arguments are evaluated once, converted to `size_t`, and must be greater than zero when the
 selected macro reports that unit. The macros return no value; an invalid count is a framework error.
 
-Output keeps timed samples separate from logical work: `samples`, `ops/sample`, `bytes/sample`,
-`avg/op(ns)`, `avg/sample(us)`, `min/sample(us)`, `max/sample(us)`, `ops/s`, and `MiB/s`. The
-compact pipe table does not pad columns to fixed widths. Sample average/min/max are not divided by
-the batch size because they are measurements of the complete timed block.
+Output keeps timed samples separate from logical work. Sample average/min/max measure the complete
+timed block, so they are reported independently of the operation count.
+
+TinyTest displays benchmark results in bordered tables with headings and right-aligned values.
+It reads the terminal width for each result and fits one to three metric/value pairs per row.
+Very narrow terminals and `TT_BENCH_TABLE=0` use compact key/value lines.
+Redirected output uses an 80-column layout. TAP prints metrics as comments without ANSI escapes.
 
 The legacy `benchmark(title, samples, operations_per_sample)` macro remains available as a
 source-compatible alias of `benchmark_ops`, but new code should use an explicit macro. In
@@ -334,6 +337,10 @@ int main(int argc, char **argv) {
   --filter, -f <pat> Run only tests whose name contains <pat>
   --help, -h         Show help
 ```
+
+TinyTest automatically uses color on supported terminals. A nonempty `NO_COLOR` value or
+`TERM=dumb` disables automatic color. Use `--color` or `--no-color` to override that behavior.
+TAP always emits plain text.
 
 ## C++ Container Assertions
 

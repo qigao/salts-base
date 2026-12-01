@@ -21,5 +21,10 @@ spec("tinytest benchmark output") {
     benchmark("legacy alias", 2, 4) {
       for (size_t i = 0; i < 4; ++i) benchmark_sink += i;
     }
+
+    benchmark_batch("a long benchmark name wraps while its measurements stay in their columns",
+                    2) {
+      benchmark_sink += 1;
+    }
   }
 }

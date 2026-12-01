@@ -1,4 +1,16 @@
 {
+  "targets": {
+    "tinytest_benchmark_output": {
+      "kind": "executable",
+      "sources": { "files": ["benchmark_output_cases.c"] },
+      "private": { "deps": ["tinytest"] },
+      "test": {
+        "name": "native.tinytest_benchmark_output",
+        "tool": "python",
+        "args": ["$moduledir/benchmark_output_test.py", "$target"]
+      }
+    }
+  },
   "forEach": [
     {
       "files": [
