@@ -335,21 +335,27 @@ int cpu_arch(char *buffer, size_t buffer_size) {
 }
 
 int user_name(char *buffer, size_t buffer_size) {
+  if (!buffer || buffer_size == 0) {
+    return -EINVAL;
+  }
 #ifdef _WIN32
-  DWORD size = (DWORD)buffer_size;
+  DWORD size = buffer_size > (size_t)UINT32_MAX ? UINT32_MAX : (DWORD)buffer_size;
   const DWORD env_len = GetEnvironmentVariableA("USERNAME", buffer, size);
   if (env_len > 0 && env_len < size) {
     return 0;
   }
-  return -ENOENT;
+  return env_len >= size ? -ENOSPC : -ENOENT;
 #else
   const char *user = getenv("USER");
   if (user && user[0] != '\0') {
     return copy_string(buffer, buffer_size, user);
   }
   {
-    struct passwd *pwd = getpwuid(getuid());
-    if (!pwd || !pwd->pw_name) {
+    struct passwd pwd_storage;
+    struct passwd *pwd = NULL;
+    char pw_buf[1024];
+    if (getpwuid_r(getuid(), &pwd_storage, pw_buf, sizeof(pw_buf), &pwd) != 0 ||
+        !pwd || !pwd->pw_name) {
       return -ENOENT;
     }
     return copy_string(buffer, buffer_size, pwd->pw_name);
@@ -358,10 +364,13 @@ int user_name(char *buffer, size_t buffer_size) {
 }
 
 int host_name(char *buffer, size_t buffer_size) {
+  if (!buffer || buffer_size == 0) {
+    return -EINVAL;
+  }
 #ifdef _WIN32
-  DWORD size = (DWORD)buffer_size;
+  DWORD size = buffer_size > (size_t)UINT32_MAX ? UINT32_MAX : (DWORD)buffer_size;
   if (!GetComputerNameA(buffer, &size)) {
-    return -ENOENT;
+    return GetLastError() == ERROR_BUFFER_OVERFLOW ? -ENOSPC : -ENOENT;
   }
   return 0;
 #else
@@ -536,7 +545,6 @@ static void extract_windows_unicast(IP_ADAPTER_ADDRESSES *adapter,
                                           IP_ADAPTER_UNICAST_ADDRESS *unicast,
                                           network_interface_t *iface) {
   DWORD name_len;
-  DWORD addr_len = (DWORD)sizeof(iface->address);
 
   network_interface_clear(iface);
   name_len = WideCharToMultiByte(CP_UTF8, 0, adapter->FriendlyName, -1, iface->name,
@@ -545,19 +553,25 @@ static void extract_windows_unicast(IP_ADAPTER_ADDRESSES *adapter,
     copy_string(iface->name, sizeof(iface->name), "unknown");
   }
 
-  if (WSAAddressToStringA(unicast->Address.lpSockaddr, (DWORD)unicast->Address.iSockaddrLength,
-                          NULL, iface->address, &addr_len) != 0) {
-    copy_string(iface->address, sizeof(iface->address), "unknown");
-  }
-
   if (unicast->Address.lpSockaddr->sa_family == AF_INET) {
+    const struct sockaddr_in *ipv4 = (const struct sockaddr_in *)unicast->Address.lpSockaddr;
     ULONG prefix = unicast->OnLinkPrefixLength;
-    ULONG mask = prefix == 0 ? 0 : htonl(0xFFFFFFFFu << (32 - prefix));
+    ULONG mask = prefix == 0U ? 0U : (prefix >= 32U ? 0xFFFFFFFFu : htonl(0xFFFFFFFFu << (32U - prefix)));
     struct in_addr mask_addr;
+
+    if (!InetNtopA(AF_INET, &ipv4->sin_addr, iface->address, (DWORD)sizeof(iface->address))) {
+      copy_string(iface->address, sizeof(iface->address), "unknown");
+    }
     mask_addr.S_un.S_addr = mask;
     InetNtopA(AF_INET, &mask_addr, iface->netmask, (DWORD)sizeof(iface->netmask));
   } else if (unicast->Address.lpSockaddr->sa_family == AF_INET6) {
+    const struct sockaddr_in6 *ipv6 = (const struct sockaddr_in6 *)unicast->Address.lpSockaddr;
+    if (!InetNtopA(AF_INET6, &ipv6->sin6_addr, iface->address, (DWORD)sizeof(iface->address))) {
+      copy_string(iface->address, sizeof(iface->address), "unknown");
+    }
     copy_string(iface->netmask, sizeof(iface->netmask), "::");
+  } else {
+    copy_string(iface->address, sizeof(iface->address), "unknown");
   }
 
   iface->is_internal = (adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) ||

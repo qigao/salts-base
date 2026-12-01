@@ -1,4 +1,5 @@
 #include <queue/bucket_priority_queue_mpmc.h>
+#include <atomic/atomic.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,8 @@ typedef struct {
   disruptor_t *disruptor;
   disruptor_consumer_t shared_consumer;
   uint64_t next_read_sequence;
+  size_t capacity;
+  atomic_size_t in_use;
 } bucket_priority_bucket_mpmc_t;
 
 struct bucket_priority_queue_mpmc_impl_s {
@@ -26,6 +29,17 @@ struct bucket_priority_queue_mpmc_impl_s {
 
 static bool bucket_priority_mpmc_valid(bucket_priority_mpmc_t priority) {
   return priority >= BUCKET_PRIORITY_MPMC_LOW && priority < BUCKET_PRIORITY_MPMC_COUNT;
+}
+
+static bool bucket_try_reserve_slot(bucket_priority_bucket_mpmc_t *bucket) {
+  size_t current = atomic_load_explicit(&bucket->in_use, memory_order_acquire);
+  while (current < bucket->capacity) {
+    if (atomic_compare_exchange_weak_explicit(&bucket->in_use, &current, current + 1U,
+                                              memory_order_acq_rel, memory_order_acquire)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 static bool bucket_priority_queue_mpmc_pop_locked(bucket_priority_queue_mpmc_impl_t *impl,
@@ -56,6 +70,7 @@ static bool bucket_priority_queue_mpmc_pop_locked(bucket_priority_queue_mpmc_imp
       *out_value = *entry;
       bucket->next_read_sequence = seq + 1;
       disruptor_consumer_release_entry(disruptor, &bucket->shared_consumer, &read_cursor);
+      atomic_fetch_sub_explicit(&bucket->in_use, 1U, memory_order_release);
       return true;
     }
   }
@@ -103,10 +118,22 @@ bool bucket_priority_queue_mpmc_init(bucket_priority_queue_mpmc_t *queue,
     uint64_t initial_seq =
         disruptor_consumer_register(impl->buckets[i].disruptor, &impl->buckets[i].shared_consumer);
     impl->buckets[i].next_read_sequence = initial_seq;
+    impl->buckets[i].capacity = (size_t)disruptor_capacity(impl->buckets[i].disruptor);
+    atomic_init(&impl->buckets[i].in_use, 0U);
   }
 
   sync_mutex_init(&impl->notify_mutex);
   sync_cond_init(&impl->notify_cond);
+  if (impl->notify_mutex == NULL || impl->notify_cond == NULL) {
+    sync_cond_destroy(&impl->notify_cond);
+    sync_mutex_destroy(&impl->notify_mutex);
+    for (size_t i = 0; i < BUCKET_PRIORITY_MPMC_COUNT; ++i) {
+      disruptor_destroy(impl->buckets[i].disruptor);
+    }
+    free(impl);
+    queue->impl = NULL;
+    return false;
+  }
 
   return true;
 }
@@ -148,11 +175,16 @@ bool bucket_priority_queue_mpmc_try_push(bucket_priority_queue_mpmc_t *queue,
     return false;
   }
 
-  disruptor_t *disruptor = impl->buckets[(size_t)priority].disruptor;
-  disruptor_cursor_t cursor;
+  bucket_priority_bucket_mpmc_t *bucket = &impl->buckets[(size_t)priority];
+  disruptor_t *disruptor = bucket->disruptor;
+  disruptor_cursor_t cursor = {0};
 
-  if (disruptor_publisher_try_claim(disruptor, &cursor) != 1) {
-    return false;  // Queue full
+  if (!bucket_try_reserve_slot(bucket)) {
+    return false;  // Bucket genuinely full
+  }
+
+  while (disruptor_publisher_try_claim(disruptor, &cursor) != 1) {
+    sync_thread_yield();
   }
 
   bucket_priority_mpmc_value_t *entry =
@@ -181,12 +213,20 @@ void bucket_priority_queue_mpmc_push_blocking(bucket_priority_queue_mpmc_t *queu
     return;
   }
 
-  disruptor_t *disruptor = impl->buckets[(size_t)priority].disruptor;
-  disruptor_cursor_t cursor;
+  bucket_priority_bucket_mpmc_t *bucket = &impl->buckets[(size_t)priority];
+  disruptor_t *disruptor = bucket->disruptor;
+  disruptor_cursor_t cursor = {0};
+
+  while (!bucket_try_reserve_slot(bucket)) {
+    sync_thread_yield();
+  }
+
+  while (disruptor_publisher_try_claim(disruptor, &cursor) != 1) {
+    sync_thread_yield();
+  }
 
   bucket_priority_mpmc_value_t *entry =
-      (bucket_priority_mpmc_value_t *)disruptor_publisher_next_entry_and_acquire_blocking(
-          disruptor, &cursor);
+      (bucket_priority_mpmc_value_t *)disruptor_acquire_entry(disruptor, &cursor);
   *entry = value;
 
   disruptor_publisher_commit_entry_blocking(disruptor, &cursor);

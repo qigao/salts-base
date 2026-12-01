@@ -189,6 +189,21 @@ spec("Native shell") {
     check_equal(result.outcome, SALTS_SHELL_TIMED_OUT);
   }
 
+  it("preserves stdout and exit code when the command exits without reading large stdin") {
+    payload = (unsigned char *)calloc(SHELL_TEST_DUPLEX_BYTES, 1u);
+    check_not_null(payload);
+    options.command = SHELL_TEST_OUTPUT;
+    options.input = payload;
+    options.input_size = SHELL_TEST_DUPLEX_BYTES;
+    options.io_chunk_bytes = SHELL_TEST_LARGE_CHUNK;
+    check_equal(shell_execute(&shell, &options, &result), SALTS_OK);
+    check_equal(result.outcome, SALTS_SHELL_EXITED);
+    check_equal(result.process.exit_code, 7);
+    check_equal(result.error, SALTS_OK);
+    check_contains(shell_stdout(&shell), "stdout-tail");
+    check_contains(shell_stderr(&shell), "stderr-tail");
+  }
+
   it("settles inherited output handles when the root exits before its background child") {
 #ifdef _WIN32
     options.command = "start \"\" /b ping -n 30 127.0.0.1 >nul & exit /b 0";
@@ -258,6 +273,10 @@ spec("Native shell") {
     options.input_size = 0u;
     options.io_chunk_bytes = 0u;
     check_equal(shell_start(&shell, &options), SALTS_EINVAL);
+#if SIZE_MAX > UINT32_MAX
+    options.io_chunk_bytes = (size_t)UINT32_MAX + 1u;
+    check_equal(shell_start(&shell, &options), SALTS_EINVAL);
+#endif
     check_null(shell.impl);
   }
 

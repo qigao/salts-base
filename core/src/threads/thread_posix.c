@@ -40,13 +40,13 @@ void sync_mutex_destroy(sync_mutex_t *mutex) {
 }
 
 void sync_mutex_lock(sync_mutex_t *mutex) {
-  if (mutex == NULL || *mutex == NULL) return;
-  (void)pthread_mutex_lock((pthread_mutex_t *)*mutex);
+  if (mutex == NULL || *mutex == NULL || pthread_mutex_lock((pthread_mutex_t *)*mutex) != 0)
+    abort();
 }
 
 void sync_mutex_unlock(sync_mutex_t *mutex) {
-  if (mutex == NULL || *mutex == NULL) return;
-  (void)pthread_mutex_unlock((pthread_mutex_t *)*mutex);
+  if (mutex == NULL || *mutex == NULL || pthread_mutex_unlock((pthread_mutex_t *)*mutex) != 0)
+    abort();
 }
 
 int sync_rwlock_init(sync_rwlock_t *lock) {
@@ -73,23 +73,23 @@ void sync_rwlock_destroy(sync_rwlock_t *lock) {
 }
 
 void sync_rwlock_rdlock(sync_rwlock_t *lock) {
-  if (lock == NULL || *lock == NULL) return;
-  (void)pthread_rwlock_rdlock((pthread_rwlock_t *)*lock);
+  if (lock == NULL || *lock == NULL || pthread_rwlock_rdlock((pthread_rwlock_t *)*lock) != 0)
+    abort();
 }
 
 void sync_rwlock_rdunlock(sync_rwlock_t *lock) {
-  if (lock == NULL || *lock == NULL) return;
-  (void)pthread_rwlock_unlock((pthread_rwlock_t *)*lock);
+  if (lock == NULL || *lock == NULL || pthread_rwlock_unlock((pthread_rwlock_t *)*lock) != 0)
+    abort();
 }
 
 void sync_rwlock_wrlock(sync_rwlock_t *lock) {
-  if (lock == NULL || *lock == NULL) return;
-  (void)pthread_rwlock_wrlock((pthread_rwlock_t *)*lock);
+  if (lock == NULL || *lock == NULL || pthread_rwlock_wrlock((pthread_rwlock_t *)*lock) != 0)
+    abort();
 }
 
 void sync_rwlock_wrunlock(sync_rwlock_t *lock) {
-  if (lock == NULL || *lock == NULL) return;
-  (void)pthread_rwlock_unlock((pthread_rwlock_t *)*lock);
+  if (lock == NULL || *lock == NULL || pthread_rwlock_unlock((pthread_rwlock_t *)*lock) != 0)
+    abort();
 }
 
 void sync_cond_init(sync_cond_t *cond) {
@@ -149,9 +149,9 @@ void sync_cond_broadcast(sync_cond_t *cond) {
 
 void sync_cond_wait(sync_cond_t *cond, sync_mutex_t *mutex) {
   posix_cond_t *wrapper;
-  if (cond == NULL || *cond == NULL || mutex == NULL || *mutex == NULL) return;
+  if (cond == NULL || *cond == NULL || mutex == NULL || *mutex == NULL) abort();
   wrapper = (posix_cond_t *)*cond;
-  (void)pthread_cond_wait(&wrapper->native, (pthread_mutex_t *)*mutex);
+  if (pthread_cond_wait(&wrapper->native, (pthread_mutex_t *)*mutex) != 0) abort();
 }
 
 #if !defined(__APPLE__)

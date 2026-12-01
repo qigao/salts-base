@@ -30,11 +30,11 @@ void sync_mutex_destroy(sync_mutex_t *mutex) {
 }
 
 void sync_mutex_lock(sync_mutex_t *mutex) {
-  if (mutex && *mutex && platform_mutex_lock(*mutex) != SALTS_OK) abort();
+  if (!mutex || !*mutex || platform_mutex_lock(*mutex) != SALTS_OK) abort();
 }
 
 void sync_mutex_unlock(sync_mutex_t *mutex) {
-  if (mutex && *mutex && platform_mutex_unlock(*mutex) != SALTS_OK) abort();
+  if (!mutex || !*mutex || platform_mutex_unlock(*mutex) != SALTS_OK) abort();
 }
 
 int sync_rwlock_init(sync_rwlock_t *lock) {
@@ -55,22 +55,22 @@ void sync_rwlock_destroy(sync_rwlock_t *lock) {
 }
 
 void sync_rwlock_rdlock(sync_rwlock_t *lock) {
-  if (lock == NULL || *lock == NULL) return;
+  if (lock == NULL || *lock == NULL) abort();
   AcquireSRWLockShared((PSRWLOCK)*lock);
 }
 
 void sync_rwlock_rdunlock(sync_rwlock_t *lock) {
-  if (lock == NULL || *lock == NULL) return;
+  if (lock == NULL || *lock == NULL) abort();
   ReleaseSRWLockShared((PSRWLOCK)*lock);
 }
 
 void sync_rwlock_wrlock(sync_rwlock_t *lock) {
-  if (lock == NULL || *lock == NULL) return;
+  if (lock == NULL || *lock == NULL) abort();
   AcquireSRWLockExclusive((PSRWLOCK)*lock);
 }
 
 void sync_rwlock_wrunlock(sync_rwlock_t *lock) {
-  if (lock == NULL || *lock == NULL) return;
+  if (lock == NULL || *lock == NULL) abort();
   ReleaseSRWLockExclusive((PSRWLOCK)*lock);
 }
 
@@ -98,7 +98,7 @@ void sync_cond_broadcast(sync_cond_t *cond) {
 }
 
 void sync_cond_wait(sync_cond_t *cond, sync_mutex_t *mutex) {
-  if (cond && *cond && mutex && *mutex &&
+  if (!cond || !*cond || !mutex || !*mutex ||
       platform_condition_wait(*cond, *mutex) != SALTS_OK) abort();
 }
 

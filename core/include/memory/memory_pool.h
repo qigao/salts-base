@@ -5,14 +5,23 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef union salts_memory_pool_max_align {
+  void *p;
+  double d;
+  long double ld;
+  int64_t i64;
+} salts_memory_pool_max_align_t;
+
 #if defined(__cplusplus)
-#include <cstddef>
-#define MEMORY_POOL_DEFAULT_ALIGNMENT alignof(std::max_align_t)
-#elif defined(_MSC_VER) || defined(__MINGW32__) || defined(__MINGW64__)
-#define MEMORY_POOL_DEFAULT_ALIGNMENT __alignof(void*)
+#define MEMORY_POOL_DEFAULT_ALIGNMENT alignof(salts_memory_pool_max_align_t)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(_MSC_VER)
+#define MEMORY_POOL_DEFAULT_ALIGNMENT _Alignof(salts_memory_pool_max_align_t)
+#elif defined(_MSC_VER)
+#define MEMORY_POOL_DEFAULT_ALIGNMENT __alignof(salts_memory_pool_max_align_t)
+#elif defined(__GNUC__) || defined(__clang__) || defined(__TINYC__)
+#define MEMORY_POOL_DEFAULT_ALIGNMENT __alignof__(salts_memory_pool_max_align_t)
 #else
-#include <stdalign.h>
-#define MEMORY_POOL_DEFAULT_ALIGNMENT _Alignof(max_align_t)
+#define MEMORY_POOL_DEFAULT_ALIGNMENT sizeof(salts_memory_pool_max_align_t)
 #endif
 
 /**

@@ -144,6 +144,11 @@ static void submitter_thread(void *arg) {
     }
 }
 
+static void self_destroy_probe_task(void *arg) {
+    threadpool_t *pool = (threadpool_t *)arg;
+    threadpool_destroy(pool);
+}
+
 spec("Thread Pool Tests") {
     before_each() {
         sync_mutex_init(&counter_mutex);
@@ -160,6 +165,14 @@ spec("Thread Pool Tests") {
         threadpool_t *pool = threadpool_create(2);
         check(pool != NULL);
         check_equal(threadpool_size(pool), 2);
+        threadpool_destroy(pool);
+    }
+
+    it("should ignore invalid self-destroy from ordinary worker callback") {
+        threadpool_t *pool = threadpool_create(2);
+        check(pool != NULL);
+        check_equal(threadpool_submit(pool, self_destroy_probe_task, pool), 0);
+        threadpool_wait(pool);
         threadpool_destroy(pool);
     }
 

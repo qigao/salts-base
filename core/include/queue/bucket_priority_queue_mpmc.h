@@ -5,13 +5,6 @@
 
 #include <queue/disruptor.h>
 #include <threads/threads.h>
-#ifdef __cplusplus
-  #include <atomic>
-  #define ATOMIC_UINT32_T std::atomic<uint32_t>
-#else
-  #include <atomic/atomic.h>
-  #define ATOMIC_UINT32_T _Atomic uint32_t
-#endif
 
 #include <stdbool.h>
 #include <stddef.h>

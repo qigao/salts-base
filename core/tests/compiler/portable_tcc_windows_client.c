@@ -7,6 +7,8 @@
 #endif
 #include <windows.h>
 #include <threads/threads.h>
+#include <core/vstr.h>
+#include <queue/spsc_ring.h>
 #include "thread_backend.h"
 #include <stdint.h>
 #include <stddef.h>

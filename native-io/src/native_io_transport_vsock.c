@@ -1,4 +1,5 @@
 #include <native_io_transport.h>
+#include "native_io_transport_internal.h"
 
 #include <core/error_codes.h>
 
@@ -10,13 +11,6 @@
   /* Android's vm_sockets.h requires the complete sockaddr definition. */
   #include <linux/vm_sockets.h>
 #endif
-
-static void native_io_transport_vsock_reset(native_io_transport *transport) {
-  if (transport == NULL) return;
-  *transport = (native_io_transport){.native_handle = UINTPTR_MAX,
-                                .write_native_handle = UINTPTR_MAX,
-                                .resource_kind = NATIVE_IO_TRANSPORT_RESOURCE_NONE};
-}
 
 bool native_io_transport_vsock_supported(native_io_backend_kind backend_kind) {
 #if defined(__linux__)
@@ -64,7 +58,7 @@ int native_io_transport_vsock_prepare_connect(native_io_transport *transport, na
                                          uintptr_t user_data,
                                          native_io_operation *out_operation) {
   if (transport == NULL || out_operation == NULL) return SALTS_EINVAL;
-  native_io_transport_vsock_reset(transport);
+  native_io_transport_reset(transport);
   *out_operation = (native_io_operation){0};
   if (backend == NULL || address == NULL || socket_options == NULL) return SALTS_EINVAL;
   if (!native_io_transport_vsock_supported(backend_kind)) return SALTS_ENOTSUP;
@@ -83,7 +77,7 @@ int native_io_transport_adopt_vsock(native_io_transport *transport, native_io_ba
                                uintptr_t native_socket,
                                const native_io_stream_socket_options *socket_options) {
   if (transport == NULL) return SALTS_EINVAL;
-  native_io_transport_vsock_reset(transport);
+  native_io_transport_reset(transport);
   if (backend == NULL || native_socket == UINTPTR_MAX || socket_options == NULL)
     return SALTS_EINVAL;
 #if defined(__linux__)

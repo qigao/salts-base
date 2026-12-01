@@ -258,14 +258,14 @@ namespace tlog {
 
 } // namespace tlog
 
-  // Macros
-  #define TLOG_VEC(vec) tlog::format(vec).c_str()
-  #define TLOG_LIST(list) tlog::format(list).c_str()
-  #define TLOG_DEQUE(deque) tlog::format(deque).c_str()
-  #define TLOG_SET(set) tlog::format(set).c_str()
-  #define TLOG_MAP(map) tlog::format(map).c_str()
-  #define TLOG_PAIR(pair) tlog::format(pair).c_str()
-  #define TLOG_CONTAINER(container) tlog::format(container).c_str()
+  // Macros (return std::string value; fmt/tlog consume const std::string& safely)
+  #define TLOG_VEC(vec) (::tlog::format(vec))
+  #define TLOG_LIST(list) (::tlog::format(list))
+  #define TLOG_DEQUE(deque) (::tlog::format(deque))
+  #define TLOG_SET(set) (::tlog::format(set))
+  #define TLOG_MAP(map) (::tlog::format(map))
+  #define TLOG_PAIR(pair) (::tlog::format(pair))
+  #define TLOG_CONTAINER(container) (::tlog::format(container))
 
 #endif // __cplusplus
 #endif // TLOG_HELPER_HPP

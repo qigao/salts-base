@@ -2,10 +2,32 @@
 #include "tinytest.hpp"
 
 #include <chrono>
+#include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 
 enum class fmt_test_color : unsigned short { blue = 7 };
+
+namespace fmt_adl_test {
+struct point {
+  int x;
+  int y;
+};
+
+inline void fmt_format(fmt_buffer_t &buf, const point &p) {
+  buf.print("({},{})", p.x, p.y);
+}
+
+struct segment {
+  point a;
+  point b;
+};
+
+inline void fmt_format(fmt_buffer_t &buf, const segment &s) {
+  buf.print("{}->{}", s.a, s.b);
+}
+} // namespace fmt_adl_test
 
 spec("FMT C++ Tests") {
   it("should expose the same fmt metadata in C++") {
@@ -72,5 +94,44 @@ spec("FMT C++ Tests") {
     check_equal(buf, "7:ok");
     check_equal(fmt(buf, sizeof(buf), "{}{}{}{}{}{}{}{}", 1, 2, 3, 4, 5, 6, 7, 8), 8);
     check_equal(buf, "12345678");
+  }
+
+  it("should isolate multiple and nested ADL custom formatters") {
+    char buf[128];
+    fmt_adl_test::point p1{1, 2};
+    fmt_adl_test::point p2{3, 4};
+    fmt_adl_test::segment seg{{5, 6}, {7, 8}};
+
+    fmt(buf, sizeof(buf), "{} {} {}", p1, p2, seg);
+    check_equal(buf, "(1,2) (3,4) (5,6)->(7,8)");
+
+    tstr dyn = tstr_format("{}|{}", p1, p2);
+    check_not_null(dyn);
+    check_equal(dyn, "(1,2)|(3,4)");
+    tstr_free(dyn);
+  }
+
+  it("should guard fmt_buffer_t::write against size_t overflow and truncate safely") {
+    char raw[8] = "xxxxxxx";
+    fmt_buffer_t fb(raw, sizeof(raw));
+
+    fb.write("abcdef", 6);
+    check_equal(raw, "abcdef");
+    check_equal(fb.pos, static_cast<size_t>(6));
+
+    /* Must clamp to remaining 1 byte and must not wrap pos + len on SIZE_MAX. */
+    fb.write("Z!", SIZE_MAX);
+    check_equal(raw, "abcdefZ");
+    check_equal(fb.pos, static_cast<size_t>(7));
+  }
+
+  it("should floor pre-1970 chrono time_point fractional seconds") {
+    auto pre_epoch =
+        std::chrono::system_clock::time_point(std::chrono::milliseconds(-500));
+    fmt_arg_t arg = FMT_ARG(pre_epoch);
+
+    check_equal(arg.type, FMT_TYPE_TIME);
+    check_equal(arg.val.tv.tv_sec, static_cast<int64_t>(-1));
+    check_equal(arg.val.tv.tv_usec, static_cast<int32_t>(500000));
   }
 }

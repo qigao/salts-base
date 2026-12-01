@@ -17,6 +17,7 @@ typedef struct readiness_epoll_record {
   int fd;
   uint64_t registration_token;
   uint64_t event_token;
+  readiness_events events;
   int active;
   int watched;
   int armed;
@@ -132,6 +133,7 @@ static int epoll_register_resource(void *user, intptr_t native_resource, uint64_
   backend->records[index].fd = fd;
   backend->records[index].registration_token = token;
   backend->records[index].event_token = 0;
+  backend->records[index].events = 0u;
   backend->records[index].active = 1;
   backend->records[index].watched = 0;
   backend->records[index].armed = 0;
@@ -145,6 +147,7 @@ static int epoll_arm(void *user, uint64_t token, uint64_t arm_token,
   uint32_t index = epoll_token_index(token);
   struct epoll_event event = {0};
   uint64_t previous_event_token;
+  readiness_events previous_events;
   int fd;
   int previous_armed;
   int watched;
@@ -153,8 +156,10 @@ static int epoll_arm(void *user, uint64_t token, uint64_t arm_token,
 
   sync_mutex_lock(&backend->mutex);
   previous_event_token = backend->records[index].event_token;
+  previous_events = backend->records[index].events;
   previous_armed = backend->records[index].armed;
   backend->records[index].event_token = arm_token;
+  backend->records[index].events = events;
   backend->records[index].armed = 1;
   sync_mutex_unlock(&backend->mutex);
 
@@ -166,6 +171,7 @@ static int epoll_arm(void *user, uint64_t token, uint64_t arm_token,
     if (backend->records[index].active && backend->records[index].registration_token == token &&
         backend->records[index].event_token == arm_token) {
       backend->records[index].event_token = previous_event_token;
+      backend->records[index].events = previous_events;
       backend->records[index].armed = previous_armed;
     }
     sync_mutex_unlock(&backend->mutex);
@@ -196,6 +202,7 @@ static int epoll_remove_watch(readiness_epoll_backend *backend, uint64_t token,
   backend->records[index].watched = 0;
   backend->records[index].armed = 0;
   backend->records[index].event_token = 0;
+  backend->records[index].events = 0u;
   if (close_record) {
     backend->records[index].fd = -1;
     backend->records[index].registration_token = 0;
@@ -256,20 +263,48 @@ static void epoll_thread_entry(void *user) {
       }
 
       index = epoll_token_index(event_token);
+      events = epoll_translate_events(backend->event_batch[i].events);
+      int fd = -1;
+      readiness_events interested = 0u;
+      int claimed = 0;
       sync_mutex_lock(&backend->mutex);
       if ((size_t)index < backend->capacity && backend->records[index].active) {
         registration_token = backend->records[index].registration_token;
         if (backend->records[index].armed &&
-            backend->records[index].event_token == event_token)
-          backend->records[index].armed = 0;
+            backend->records[index].event_token == event_token) {
+          if (events != 0u) {
+            backend->records[index].armed = 0;
+            claimed = 1;
+          } else {
+            fd = backend->records[index].fd;
+            interested = backend->records[index].events;
+          }
+        }
       }
       sync_mutex_unlock(&backend->mutex);
       if (registration_token == 0) continue;
 
-      events = epoll_translate_events(backend->event_batch[i].events);
-      if (events != 0)
+      if (events != 0u) {
+        (void)claimed;
         (void)readiness_backend_dispatch_generation(
             backend->reactor, registration_token, event_token, events, SALTS_OK);
+      } else if (fd >= 0 && interested != 0u) {
+        struct epoll_event rearm_event = {0};
+        rearm_event.events = readiness_epoll_interest_events(interested);
+        rearm_event.data.u64 = event_token;
+        const int rearm_status =
+            epoll_ctl_retry(backend->epoll_fd, EPOLL_CTL_MOD, fd, &rearm_event);
+        if (rearm_status != SALTS_OK) {
+          sync_mutex_lock(&backend->mutex);
+          if (backend->records[index].active &&
+              backend->records[index].registration_token == registration_token &&
+              backend->records[index].event_token == event_token)
+            backend->records[index].armed = 0;
+          sync_mutex_unlock(&backend->mutex);
+          (void)readiness_backend_dispatch_generation(
+              backend->reactor, registration_token, event_token, 0u, rearm_status);
+        }
+      }
     }
     if (control_seen && atomic_load_explicit(&backend->stopping, memory_order_acquire)) break;
   }

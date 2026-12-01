@@ -204,9 +204,13 @@ native_io_socket_result native_io_socket_nonblocking(uintptr_t handle) {
   return socket_status(SALTS_OK);
 }
 native_io_socket_result native_io_socket_close_on_exec(uintptr_t handle) {
+  if (handle == UINTPTR_MAX) return socket_status(SALTS_EINVAL);
 #if defined(_WIN32)
-  if (!SetHandleInformation((HANDLE)handle, HANDLE_FLAG_INHERIT, 0))
-    return (native_io_socket_result){SALTS_EIO, (int)GetLastError()};
+  if (!SetHandleInformation((HANDLE)handle, HANDLE_FLAG_INHERIT, 0)) {
+    const DWORD error = GetLastError();
+    const int status = error == ERROR_INVALID_HANDLE ? SALTS_EBADF : SALTS_EIO;
+    return (native_io_socket_result){status, error <= (DWORD)INT_MAX ? (int)error : 0};
+  }
 #else
   const int flags = fcntl((socket_handle)handle, F_GETFD, 0);
   if (flags < 0 || fcntl((socket_handle)handle, F_SETFD, flags | FD_CLOEXEC) != 0)
@@ -398,7 +402,7 @@ int native_io_socket_decode_vsock(const void *address, size_t length, uint32_t *
 #endif
 }
 native_io_socket_result native_io_socket_associate(uintptr_t handle, const void *address, size_t length) {
-  struct sockaddr_storage local, disconnect_address = {0};
+  struct sockaddr_storage local = {0}, disconnect_address = {0};
 #if defined(_WIN32)
   int local_size = sizeof(local);
 #else
@@ -407,8 +411,11 @@ native_io_socket_result native_io_socket_associate(uintptr_t handle, const void 
   if (address && (length < sizeof(struct sockaddr) || length > INT_MAX)) return socket_status(SALTS_EINVAL);
   if (!address) {
     if (getsockname((socket_handle)handle, (struct sockaddr *)&local, &local_size) != 0) return socket_error();
+    if (local_size <= 0 || (size_t)local_size > sizeof(disconnect_address))
+      return socket_status(SALTS_EPROTO);
     disconnect_address.ss_family = AF_UNSPEC;
-    address = &disconnect_address; length = sizeof(struct sockaddr);
+    address = &disconnect_address;
+    length = (size_t)local_size < sizeof(struct sockaddr) ? sizeof(struct sockaddr) : (size_t)local_size;
   }
 #if defined(__APPLE__)
   if (address == &disconnect_address) {

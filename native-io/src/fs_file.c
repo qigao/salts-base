@@ -3,7 +3,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #ifdef _WIN32
-#include <windows.h>
+#include "native_io_win32_internal.h"
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -66,13 +66,9 @@ int fs_file_runtime_destroy(fs_file_runtime *runtime) {
 
 static int file_open_native(const char *path, const fs_file_config *config, uintptr_t *out) {
 #ifdef _WIN32
-  int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-  if (count <= 0) return -(int)GetLastError();
-  WCHAR *wide = calloc((size_t)count, sizeof(*wide));
-  if (!wide) return SALTS_ENOMEM;
-  if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, count)) {
-    int status = -(int)GetLastError(); free(wide); return status;
-  }
+  WCHAR *wide = NULL;
+  int status = native_io_win32_utf8_to_wide(path, &wide);
+  if (status != SALTS_OK) return status;
   DWORD access = ((config->open_flags & SALTS_FS_FILE_READ) ? GENERIC_READ : 0u) |
                  ((config->open_flags & SALTS_FS_FILE_WRITE) ? GENERIC_WRITE : 0u);
   DWORD creation = config->open_flags & SALTS_FS_FILE_CREATE ?
@@ -80,8 +76,10 @@ static int file_open_native(const char *path, const fs_file_config *config, uint
       (config->open_flags & SALTS_FS_FILE_TRUNCATE ? TRUNCATE_EXISTING : OPEN_EXISTING);
   HANDLE handle = CreateFileW(wide, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       NULL, creation, FILE_FLAG_OVERLAPPED, NULL);
-  int status = handle == INVALID_HANDLE_VALUE ? -(int)GetLastError() : SALTS_OK;
-  free(wide); if (status == SALTS_OK) *out = (uintptr_t)handle; return status;
+  status = handle == INVALID_HANDLE_VALUE ? native_io_win32_last_error() : SALTS_OK;
+  free(wide);
+  if (status == SALTS_OK) *out = (uintptr_t)handle;
+  return status;
 #else
   unsigned access = config->open_flags & (SALTS_FS_FILE_READ | SALTS_FS_FILE_WRITE);
   int flags = access == SALTS_FS_FILE_READ ? O_RDONLY : access == SALTS_FS_FILE_WRITE ? O_WRONLY : O_RDWR;
@@ -103,7 +101,7 @@ static int file_open_native(const char *path, const fs_file_config *config, uint
 }
 static int file_close_native(uintptr_t handle) {
 #ifdef _WIN32
-  return CloseHandle((HANDLE)handle) ? SALTS_OK : -(int)GetLastError();
+  return CloseHandle((HANDLE)handle) ? SALTS_OK : native_io_win32_last_error();
 #else
   return close((int)handle) == 0 ? SALTS_OK : -errno;
 #endif

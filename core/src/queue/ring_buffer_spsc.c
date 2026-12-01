@@ -17,6 +17,10 @@ uint8_t *ring_spsc_read_acquire(ring_spsc_t *inst, size_t *available) {
   return spsc_ring_read_acquire(inst, available);
 }
 
+const uint8_t *ring_spsc_peek(const ring_spsc_t *inst, size_t *available) {
+  return spsc_ring_peek(inst, available);
+}
+
 void ring_spsc_read_release(ring_spsc_t *inst, size_t bytes_read) {
   spsc_ring_read_release(inst, bytes_read);
 }

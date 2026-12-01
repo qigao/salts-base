@@ -34,7 +34,11 @@
 #include <core/rcu.h>
 #include <core/scan.h>
 #include <core/tlog.h>
+
+#ifdef __cplusplus
 #include <core/tlog_helper.h>
+#endif
+
 #include <core/tstr.h>
 #include <core/uuid.h>
 #include <core/vstr.h>

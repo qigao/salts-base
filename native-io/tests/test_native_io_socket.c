@@ -111,6 +111,26 @@ static int connect_pair(void) {
   return status;
 }
 
+typedef struct reentrant_coro_probe {
+  int await_status;
+  int reentrant_status;
+  native_io_completion completion;
+} reentrant_coro_probe;
+
+static void reentrant_coro_entry(native_io_coroutine *coroutine, void *user_data) {
+  reentrant_coro_probe *probe = (reentrant_coro_probe *)user_data;
+  native_io_completion inner_event = {0};
+  size_t inner_count = 0u;
+  const native_io_operation receive = {
+      .kind = NATIVE_IO_OPERATION_STREAM_RECV,
+      .endpoint = native_io_transport_read_endpoint(&fixture.streams[0]),
+      .buffer = fixture.receive,
+      .length = sizeof(fixture.receive)};
+  probe->await_status = native_io_coroutine_await(coroutine, &receive, &probe->completion);
+  probe->reentrant_status =
+      native_io_backend_observe(&fixture.backend, &inner_event, 1u, 0u, &inner_count);
+}
+
 #if defined(_WIN32)
 static int attach_pipe(size_t slot) {
   const ipc_pipe_endpoint *pipe = &fixture.pipes[slot];
@@ -425,10 +445,85 @@ suite("NativeIO socket and transport ownership") {
     check_equal(fixture.standalone_completion.kind, SALTS_IPC_COMPLETION_OK);
     check(ipc_pipe_endpoint_valid(&fixture.pipes[0]));
   }
+
+  it("validates IPC connect destinations before consuming a server slot and guards dual-pipe adoption") {
+    char utf8_pipe[96];
+    char short_name[64];
+    native_io_backend one_slot = {0};
+    const native_io_backend_config one_slot_cfg = {NATIVE_IO_BACKEND_IOCP, 1u, 2u, 1u};
+    const native_io_backend_config two_slot_cfg = {NATIVE_IO_BACKEND_IOCP, 2u, 2u, 1u};
+    ipc_request_id request = 0u;
+    native_io_operation op = {0};
+    bool immediate = true;
+    size_t count = 0u;
+
+    check(snprintf(utf8_pipe, sizeof(utf8_pipe), "\\\\.\\pipe\\salts-utf8-\xce\xb1-%lu",
+                   (unsigned long)GetCurrentProcessId()) > 0);
+    check_equal(ipc_named_pipe_create_instance(utf8_pipe, SALTS_IPC_PIPE_DUPLEX, 128u, 128u,
+                                               &fixture.pipes[0]),
+                SALTS_OK);
+    check_equal(ipc_named_pipe_connect(utf8_pipe, SALTS_IPC_PIPE_DUPLEX, &fixture.pipes[1]),
+                SALTS_OK);
+
+    check_equal(native_io_backend_init(&one_slot, &one_slot_cfg), SALTS_OK);
+    check_equal(native_io_transport_adopt_pipe(&fixture.streams[0], &one_slot,
+                                               fixture.pipes[0].handle, fixture.pipes[1].handle),
+                SALTS_ENOBUFS);
+    check_false(native_io_transport_active(&fixture.streams[0]));
+    check_equal(native_io_backend_close(&one_slot), SALTS_OK);
+    check_equal(native_io_backend_destroy(&one_slot), SALTS_OK);
+
+    check_equal(native_io_backend_init(&fixture.backend, &two_slot_cfg), SALTS_OK);
+    check_equal(native_io_transport_adopt_pipe(&fixture.streams[0], &fixture.backend,
+                                               fixture.pipes[0].handle, fixture.pipes[1].handle),
+                SALTS_OK);
+    fixture.pipes[0].handle = UINTPTR_MAX;
+    fixture.pipes[1].handle = UINTPTR_MAX;
+
+    check(snprintf(short_name, sizeof(short_name), "salts-ipc-guard-%lu",
+                   (unsigned long)GetCurrentProcessId()) > 0);
+    {
+      char full_name[96];
+      check(snprintf(full_name, sizeof(full_name), "\\\\.\\pipe\\%s", short_name) > 0);
+      const ipc_pipe_server_config server_cfg = {
+          full_name, SALTS_IPC_PIPE_DUPLEX, 1u, 128u, 128u, standalone_terminal, NULL};
+      check_equal(ipc_pipe_server_init(&fixture.standalone, &server_cfg), SALTS_OK);
+      check_equal(ipc_pipe_server_try_accept(&fixture.standalone, &request), SALTS_OK);
+    }
+
+    immediate = true;
+    check_equal(native_io_transport_ipc_prepare_connect(
+                    NULL, &fixture.backend, NATIVE_IO_BACKEND_IOCP, short_name, NULL, 0u, &op,
+                    &immediate),
+                SALTS_EINVAL);
+    check_false(immediate);
+    immediate = true;
+    check_equal(native_io_transport_ipc_prepare_connect(
+                    &fixture.streams[1], NULL, NATIVE_IO_BACKEND_IOCP, short_name, NULL, 0u, &op,
+                    &immediate),
+                SALTS_EINVAL);
+    check_false(immediate);
+    check_equal(ipc_pipe_server_observe(&fixture.standalone, 1u, &count), SALTS_OK);
+    check_equal(count, (size_t)0u);
+  }
 #endif
 
   it("prevents listener and accepted socket inheritance") {
+    check_equal(native_io_socket_close_on_exec(UINTPTR_MAX).status, SALTS_EINVAL);
     check_equal(connect_pair(), SALTS_OK);
+#if defined(_WIN32)
+    {
+      DWORD client_flags = 0;
+      check(GetHandleInformation((HANDLE)fixture.streams[0].native_handle, &client_flags));
+      check_equal(client_flags & HANDLE_FLAG_INHERIT, (DWORD)0);
+    }
+#else
+    {
+      const int client_flags = fcntl((int)fixture.streams[0].native_handle, F_GETFD, 0);
+      check(client_flags >= 0);
+      check_not_equal(client_flags & FD_CLOEXEC, 0);
+    }
+#endif
     const uintptr_t handles[] = {fixture.sockets[0], fixture.streams[1].native_handle};
     for (size_t i = 0; i < sizeof(handles) / sizeof(handles[0]); ++i) {
       check_equal(native_io_socket_close_on_exec(handles[i]).status, SALTS_OK);
@@ -493,39 +588,117 @@ suite("NativeIO socket and transport ownership") {
 #endif
 
   it("preserves the UDP bound port across disconnect and reassociation") {
-    for (size_t i = 0; i < 2; ++i) {
-      check_equal(native_io_socket_create(socket_backend(), native_io_socket_domain(NATIVE_IO_SOCKET_IPV4),
-        true, &fixture.sockets[i]).status, SALTS_OK);
-      check_equal(native_io_transport_parse_bind_address("127.0.0.1", 0, &fixture.address,
-        sizeof(fixture.address), &fixture.address_size), SALTS_OK);
-      check_equal(native_io_socket_bind(fixture.sockets[i], &fixture.address, fixture.address_size).status, SALTS_OK);
+    static const struct {
+      native_io_socket_family family;
+      const char *loopback;
+    } cases[] = {
+        {NATIVE_IO_SOCKET_IPV4, "127.0.0.1"},
+        {NATIVE_IO_SOCKET_IPV6, "::1"},
+    };
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+      native_io_socket_result created = native_io_socket_create(
+          socket_backend(), native_io_socket_domain(cases[c].family), true, &fixture.sockets[0]);
+      if (cases[c].family == NATIVE_IO_SOCKET_IPV6 && created.status == SALTS_EAFNOSUPPORT)
+        continue;
+      check_equal(created.status, SALTS_OK);
+      check_equal(native_io_socket_create(socket_backend(),
+                                          native_io_socket_domain(cases[c].family), true,
+                                          &fixture.sockets[1])
+                      .status,
+                  SALTS_OK);
+      for (size_t i = 0; i < 2; ++i) {
+        check_equal(native_io_transport_parse_bind_address(cases[c].loopback, 0, &fixture.address,
+                                                           sizeof(fixture.address),
+                                                           &fixture.address_size),
+                    SALTS_OK);
+        const native_io_socket_result bound =
+            native_io_socket_bind(fixture.sockets[i], &fixture.address, fixture.address_size);
+        if (cases[c].family == NATIVE_IO_SOCKET_IPV6 && bound.status == SALTS_EADDRNOTAVAIL) {
+          for (size_t k = 0; k < 2; ++k) {
+            check_equal(native_io_socket_close(fixture.sockets[k]).status, SALTS_OK);
+            fixture.sockets[k] = UINTPTR_MAX;
+          }
+          goto next_udp_family;
+        }
+        check_equal(bound.status, SALTS_OK);
+      }
+      native_io_socket_address local, after;
+      size_t local_size, after_size;
+      native_io_stream_endpoint before_endpoint, after_endpoint;
+      check_equal(native_io_socket_query(fixture.sockets[0], false, &local, sizeof(local),
+                                         &local_size)
+                      .status,
+                  SALTS_OK);
+      check_equal(native_io_socket_decode_endpoint(&local, local_size, &before_endpoint, true),
+                  SALTS_OK);
+      check_equal(native_io_socket_query(fixture.sockets[1], false, &fixture.address,
+                                         sizeof(fixture.address), &fixture.address_size)
+                      .status,
+                  SALTS_OK);
+      check_equal(
+          native_io_socket_associate(fixture.sockets[0], &fixture.address, fixture.address_size)
+              .status,
+          SALTS_OK);
+      check_equal(native_io_socket_associate(fixture.sockets[0], NULL, 0).status, SALTS_OK);
+      check_equal(native_io_socket_query(fixture.sockets[0], false, &after, sizeof(after),
+                                         &after_size)
+                      .status,
+                  SALTS_OK);
+      check_equal(native_io_socket_decode_endpoint(&after, after_size, &after_endpoint, true),
+                  SALTS_OK);
+      check_equal(after_endpoint.port, before_endpoint.port);
+      check_equal(after_endpoint.family, before_endpoint.family);
+      check_equal(native_io_socket_query(fixture.sockets[0], true, &after, sizeof(after),
+                                         &after_size)
+                      .status,
+                  SALTS_ENOTCONN);
+      check_equal(after_size, (size_t)0);
+      check_equal(
+          native_io_socket_associate(fixture.sockets[0], &fixture.address, fixture.address_size)
+              .status,
+          SALTS_OK);
+      check_equal(native_io_socket_query(fixture.sockets[0], false, &after, sizeof(after),
+                                         &after_size)
+                      .status,
+                  SALTS_OK);
+      check_equal(native_io_socket_decode_endpoint(&after, after_size, &after_endpoint, true),
+                  SALTS_OK);
+      check_equal(after_endpoint.port, before_endpoint.port);
+      check_equal(after_endpoint.address, before_endpoint.address, sizeof(before_endpoint.address));
+      for (size_t k = 0; k < 2; ++k) {
+        check_equal(native_io_socket_close(fixture.sockets[k]).status, SALTS_OK);
+        fixture.sockets[k] = UINTPTR_MAX;
+      }
+    next_udp_family:;
     }
-    native_io_socket_address local, after;
-    size_t local_size, after_size;
-    native_io_stream_endpoint before_endpoint, after_endpoint;
-    check_equal(native_io_socket_query(fixture.sockets[0], false, &local, sizeof(local), &local_size).status, SALTS_OK);
-    check_equal(native_io_socket_decode_endpoint(&local, local_size, &before_endpoint, true), SALTS_OK);
-    check_equal(native_io_socket_query(fixture.sockets[1], false, &fixture.address,
-      sizeof(fixture.address), &fixture.address_size).status, SALTS_OK);
-    check_equal(native_io_socket_associate(fixture.sockets[0], &fixture.address, fixture.address_size).status, SALTS_OK);
-    check_equal(native_io_socket_associate(fixture.sockets[0], NULL, 0).status, SALTS_OK);
-    check_equal(native_io_socket_query(fixture.sockets[0], false, &after, sizeof(after), &after_size).status, SALTS_OK);
-    check_equal(native_io_socket_decode_endpoint(&after, after_size, &after_endpoint, true), SALTS_OK);
-    check_equal(after_endpoint.port, before_endpoint.port);
-    check_equal(after_endpoint.family, before_endpoint.family);
-    check_equal(native_io_socket_query(fixture.sockets[0], true, &after,
-      sizeof(after), &after_size).status, SALTS_ENOTCONN);
-    check_equal(after_size, (size_t)0);
-    check_equal(native_io_socket_associate(fixture.sockets[0], &fixture.address, fixture.address_size).status, SALTS_OK);
-    check_equal(native_io_socket_query(fixture.sockets[0], false, &after, sizeof(after), &after_size).status, SALTS_OK);
-    check_equal(native_io_socket_decode_endpoint(&after, after_size, &after_endpoint, true), SALTS_OK);
-    check_equal(after_endpoint.port, before_endpoint.port);
-    check_equal(after_endpoint.address, before_endpoint.address, sizeof(before_endpoint.address));
   }
 
   it("rejects oversized observation batches before accessing native descriptors") {
     native_io_socket_pollfd fds[NATIVE_IO_SOCKET_POLL_MAX + 1] = {0};
     int ready;
     check_equal(native_io_socket_poll(fds, NATIVE_IO_SOCKET_POLL_MAX + 1, &ready).status, SALTS_EINVAL);
+  }
+
+  it("rejects reentrant backend observe while a resumed coroutine is running") {
+    reentrant_coro_probe probe = {0};
+    native_io_coroutine_task task = {0};
+    native_io_completion events[4];
+    size_t count = 99u;
+    const uint64_t started = monotonic_ms();
+
+    check_equal(connect_pair(), SALTS_OK);
+    check_equal(native_io_backend_spawn_coroutine(&fixture.backend, reentrant_coro_entry, &probe,
+                                                  &task),
+                SALTS_OK);
+    check_equal(native_io_backend_cancel_coroutine(&fixture.backend, task), SALTS_OK);
+    while (probe.reentrant_status == 0 && monotonic_ms() - started < 3000u) {
+      const int status = native_io_backend_observe(&fixture.backend, events, 4u, 50u, &count);
+      if (status == SALTS_ETIMEDOUT) continue;
+      check_equal(status, SALTS_OK);
+      check_equal(count, (size_t)0u);
+    }
+    check_equal(probe.await_status, SALTS_OK);
+    check_equal(probe.completion.kind, NATIVE_IO_COMPLETION_CANCELLED);
+    check_equal(probe.reentrant_status, SALTS_EBUSY);
   }
 }

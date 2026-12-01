@@ -3,6 +3,7 @@
 #include <core/clock.h>
 #define TINYTEST_NO_MAIN
 #include <tinytest.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,6 +82,33 @@ static int wait_exit(process_result_t *result) {
   while ((status = process_async_poll(&process, result)) == SALTS_EBUSY &&
          monotonic_ms() < deadline) sleep_ms(1u);
   return status;
+}
+
+typedef struct stdin_race_state {
+  atomic_bool stop;
+  atomic_size_t submitted;
+  atomic_size_t shutdown_count;
+  atomic_int bad_status;
+} stdin_race_state;
+
+static int stdin_race_producer(void *arg) {
+  stdin_race_state *state = (stdin_race_state *)arg;
+  static const unsigned char byte = 'x';
+  while (!atomic_load(&state->stop)) {
+    uint64_t id = 0u;
+    const int status = process_async_write_stdin(&process, &byte, 1u, &id);
+    if (status == SALTS_OK) {
+      atomic_fetch_add(&state->submitted, 1u);
+    } else if (status == SALTS_ESHUTDOWN) {
+      atomic_fetch_add(&state->shutdown_count, 1u);
+      break;
+    } else if (status != SALTS_ENOBUFS) {
+      atomic_store(&state->bad_status, status);
+      break;
+    }
+    thrd_yield();
+  }
+  return 0;
 }
 
 spec("Native asynchronous process streams") {
@@ -203,6 +231,57 @@ spec("Native asynchronous process streams") {
     check_equal(probe.events[0].kind, NATIVE_IO_COMPLETION_OK);
     check_true(probe.events[0].bytes >= sizeof("async-shell") - 1u);
     check_equal(output, "async-shell", sizeof("async-shell") - 1u);
+  }
+  it("serializes concurrent MPSC stdin writes against owner stdin close") {
+    stdin_race_state state;
+    thrd_t producers[2];
+    uint64_t deadline;
+    int close_status = SALTS_EBUSY;
+
+    atomic_init(&state.stop, false);
+    atomic_init(&state.submitted, 0u);
+    atomic_init(&state.shutdown_count, 0u);
+    atomic_init(&state.bad_status, SALTS_OK);
+
+    check_equal(start_child(8u, process_backend()), SALTS_OK);
+    for (size_t i = 0u; i < 2u; ++i)
+      check_equal(thrd_create(&producers[i], stdin_race_producer, &state), thrd_success);
+
+    deadline = monotonic_ms() + PROCESS_TEST_TIMEOUT_MS;
+    while (close_status == SALTS_EBUSY && monotonic_ms() < deadline) {
+      size_t progressed = 0u;
+      check_equal(process_async_run_ready(&process, 16u, &progressed), SALTS_OK);
+      if (atomic_load(&state.submitted) >= 16u)
+        close_status = process_async_close_stdin(&process);
+      if (progressed == 0u && close_status == SALTS_EBUSY) thrd_yield();
+    }
+    atomic_store(&state.stop, true);
+    for (size_t i = 0u; i < 2u; ++i) {
+      int rc = 0;
+      check_equal(thrd_join(producers[i], &rc), thrd_success);
+    }
+
+    if (close_status == SALTS_EBUSY) {
+      while (close_status == SALTS_EBUSY && monotonic_ms() < deadline) {
+        size_t progressed = 0u;
+        check_equal(process_async_run_ready(&process, 16u, &progressed), SALTS_OK);
+        close_status = process_async_close_stdin(&process);
+        if (progressed == 0u && close_status == SALTS_EBUSY) sleep_ms(1u);
+      }
+    }
+    check_equal(close_status, SALTS_OK);
+    check_equal(atomic_load(&state.bad_status), SALTS_OK);
+    {
+      uint64_t rejected = UINT64_MAX;
+      check_equal(process_async_write_stdin(&process, payload, 1u, &rejected), SALTS_ESHUTDOWN);
+      check_equal(rejected, UINT64_C(0));
+    }
+    {
+      process_async_stats stats = {0};
+      check_true(process_async_get_stats(&process, &stats));
+      check_false(stats.stdin_open);
+      check_equal(stats.stdin_pending, (size_t)0u);
+    }
   }
 #if defined(__linux__)
   it("uses the same process contract with the explicit io_uring backend") {

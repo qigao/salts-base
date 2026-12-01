@@ -2,6 +2,9 @@
 
 #include <assert.h>
 
+_Static_assert(sizeof(_Atomic size_t) == sizeof(size_t),
+               "spsc_ring atomic size_t must match plain size_t ABI");
+
 static bool spsc_ring_power_of_two(size_t value) {
   return value != 0u && (value & (value - 1u)) == 0u;
 }
@@ -93,6 +96,42 @@ uint8_t *spsc_ring_read_acquire(spsc_ring *ring, size_t *available) {
     read = next_read;
     atomic_store_explicit(&ring->read_pos, read, memory_order_release);
     atomic_store_explicit(&ring->wrap_len, 0u, memory_order_release);
+  }
+  data_available = wrap_len != 0u && read < wrap_pos ? wrap_pos - read : write - read;
+  if (data_available == 0u) {
+    *available = 0u;
+    return NULL;
+  }
+  offset = read & ring->mask;
+  linear = ring->size - offset;
+  *available = data_available < linear ? data_available : linear;
+  return &ring->data[offset];
+}
+
+const uint8_t *spsc_ring_peek(const spsc_ring *ring, size_t *available) {
+  size_t read;
+  size_t write;
+  size_t wrap_len;
+  size_t wrap_pos;
+  size_t data_available;
+  size_t offset;
+  size_t linear;
+
+  assert(ring != NULL);
+  assert(ring->data != NULL);
+  assert(available != NULL);
+  read = atomic_load_explicit(&ring->read_pos, memory_order_relaxed);
+  write = atomic_load_explicit(&ring->write_pos, memory_order_acquire);
+  wrap_len = atomic_load_explicit(&ring->wrap_len, memory_order_acquire);
+  wrap_pos = atomic_load_explicit(&ring->wrap_pos, memory_order_acquire);
+  if (wrap_len != 0u && read == wrap_pos) {
+    const size_t next_read = read + wrap_len;
+    if (write < next_read) {
+      *available = 0u;
+      return NULL;
+    }
+    read = next_read;
+    wrap_len = 0u;
   }
   data_available = wrap_len != 0u && read < wrap_pos ? wrap_pos - read : write - read;
   if (data_available == 0u) {

@@ -5,6 +5,7 @@
 #include <threads/threads.h>
 
 #include <atomic/atomic.h>
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -18,6 +19,12 @@ static void increment(void *arg) {
 static atomic_int timer_repeat_count;
 static atomic_int timer_oneshot_count;
 static atomic_int timer_destroy_race_count;
+static atomic_int timer_self_destroy_done;
+
+static void self_destroy_timer_cb(native_timer_t *timer) {
+  native_timer_destroy(timer);
+  atomic_store(&timer_self_destroy_done, 1);
+}
 
 static void repeating_timer_cb(native_timer_t *timer) {
   int value = atomic_fetch_add(&timer_repeat_count, 1) + 1;
@@ -85,8 +92,12 @@ static int test_original_time_and_system_surface(void) {
     return 20;
   if (user_name(buffer, sizeof(buffer)) != 0 || buffer[0] == '\0')
     return 21;
+  if (user_name(buffer, 0u) != -EINVAL)
+    return 210;
   if (host_name(buffer, sizeof(buffer)) != 0 || buffer[0] == '\0')
     return 22;
+  if (host_name(buffer, 0u) != -EINVAL)
+    return 220;
   if (cpu_info(&cpu) != 0 || cpu.core_count < 1 ||
       cpu.model[0] == '\0')
     return 23;
@@ -156,6 +167,24 @@ static int test_original_native_timer(void) {
     native_timer_destroy(timer);
   }
   if (atomic_load(&timer_destroy_race_count) < 0) return 49;
+
+  /* Reject out-of-range > UINT32_MAX timeout/repeat and allow callback self-destroy. */
+  timer = native_timer_create(NULL);
+  if (!timer) return 50;
+  if (native_timer_start(timer, oneshot_timer_cb, (uint64_t)UINT32_MAX + 1ULL, 0u) == 0) {
+    native_timer_destroy(timer);
+    return 51;
+  }
+  atomic_store(&timer_self_destroy_done, 0);
+  if (native_timer_start(timer, self_destroy_timer_cb, 10u, 10u) != 0) {
+    native_timer_destroy(timer);
+    return 52;
+  }
+  for (int wait_tick = 0; wait_tick < 200 && !atomic_load(&timer_self_destroy_done); ++wait_tick) {
+    sleep_ms(5u);
+  }
+  if (atomic_load(&timer_self_destroy_done) != 1) return 53;
+  sleep_ms(20u);
   return 0;
 }
 

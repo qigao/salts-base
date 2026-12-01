@@ -44,7 +44,7 @@ struct threadpool_s {
 #define SALTS_THREADPOOL_DEFAULT_QUEUE_CAPACITY 4096U
 #define SALTS_THREADPOOL_NO_SHUTDOWN_POLICY (-1)
 
-static _Thread_local threadpool_t *threadpool_current = NULL;
+static SALTS_THREAD_LOCAL threadpool_t *threadpool_current = NULL;
 
 void threadpool_call_internal(threadpool_t *owner,
     task_fn fn, void *arg) {
@@ -424,9 +424,9 @@ void threadpool_shutdown(threadpool_t *pool) {
 
 void threadpool_destroy(threadpool_t *pool) {
   if (pool == NULL) return;
+  /* Same-pool destroy violates the callback contract; never self-join/free. */
+  if (threadpool_current == pool) return;
   if (pool->lf != NULL) {
-    /* Same-pool destroy violates the callback contract; never self-join/free. */
-    if (threadpool_current == pool) return;
     threadpool_lf_destroy(pool->lf);
     free(pool);
     return;

@@ -9,6 +9,10 @@ The Windows CI runners need `pkgconf` itself for JPEG metadata. The archive
 rules pass response files directly to the archiver. Linux GCC uses GNU
 `ar` and macOS uses `llvm-ar` with Apple's compiler.
 
+Slate 0.1.21 generates SDK metadata from library `install` records. The
+SaltsBase 0.1.13 release used it to stage and verify all 12 CI SDK profiles.
+Windows x64 LLVM-MinGW exported 29 SDK manifests and pkg-config files.
+
 The Core SDK removes the public Zstd and regex adapters. Zstd callers must
 link a Zstandard implementation directly. Keeping the bounded regex engine
 in one parser-owned static archive preserves the JSONPath, YPath and XPath

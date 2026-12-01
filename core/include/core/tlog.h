@@ -26,7 +26,10 @@
 extern "C" {
 #endif
 
-#define MAX_MESSAGE_SIZE 4096
+#define SALTS_LOG_MAX_MESSAGE_SIZE 4096
+#ifndef MAX_MESSAGE_SIZE
+  #define MAX_MESSAGE_SIZE SALTS_LOG_MAX_MESSAGE_SIZE
+#endif
 
 // =============================================================================
 // Log Levels
@@ -462,7 +465,7 @@ SALTS_C_API tlog_t *tlog_peek_default(void);
 SALTS_C_API uint64_t tlog_get_written(const tlog_t *logger);
 
 /**
- * @brief Get total logs dropped (due to backpressure in async mode)
+ * @brief Get total logs dropped (on async payload allocation failure or re-entrant overflow)
  */
 SALTS_C_API uint64_t tlog_get_dropped(const tlog_t *logger);
 
@@ -505,14 +508,25 @@ SALTS_C_API log_level_t log_level_from_name(const char *name);
 
 #ifdef __cplusplus
 
+namespace salts_tlog_detail {
+  template <size_t... Idx, typename... Args>
+  inline void log_cpp_impl(tlog_t *logger, log_level_t level, const char *component,
+                           const char *file, int line, const char *pattern,
+                           std::index_sequence<Idx...>, const Args &...args) {
+    salts_fmt_detail::adl_scratch_slot slots[sizeof...(Args)];
+    const fmt_arg_t arg_array[] = {salts_fmt_detail::make_arg_with_slot(args, slots[Idx])...};
+    log_typed(logger, level, vstr_from_cstr(component), vstr_from_cstr(file), line,
+              vstr_from_cstr(pattern), arg_array, sizeof...(Args));
+  }
+} // namespace salts_tlog_detail
+
 template <typename... Args>
 inline void log_cpp_wrapper(tlog_t *logger, log_level_t level,
                                   const char *component, const char *file, int line,
                                   const char *pattern, const Args &...args) {
   static_assert(sizeof...(Args) > 0, "formatted logging requires at least one argument");
-  const fmt_arg_t arg_array[] = {FMT_ARG(args)...};
-  log_typed(logger, level, vstr_from_cstr(component), vstr_from_cstr(file), line,
-                  vstr_from_cstr(pattern), arg_array, sizeof...(Args));
+  salts_tlog_detail::log_cpp_impl(logger, level, component, file, line, pattern,
+                                  std::index_sequence_for<Args...>{}, args...);
 }
 
 #define SALTS_LOG_FORMAT_IMPL(logger_expr, lvl, comp, pattern, ...)                               \

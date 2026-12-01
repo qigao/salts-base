@@ -1,5 +1,6 @@
 #include <tinytest.h>
 #include <file/fs.h>
+#include <memory/mmap.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -42,6 +43,58 @@ static int saltscore_legacy_test_fs_c(void) {
       file != NULL) return 11;
   if (fs_root_close(root)) return 12;
   if (fs_unlink(path)) return 13;
+
+  /* UTF-8 non-ASCII path + mmap range/group close contract */
+  {
+    char utf8_name[160] = {0};
+    char utf8_path[1400] = {0};
+    fs_stat_t st = {0};
+    mmap_t map;
+    mmap_group_t group;
+    const char *group_paths[1];
+
+    if (snprintf(utf8_name, sizeof(utf8_name), "saltscore-\xE6\xB5\x8B\xE8\xAF\x95-%lu.bin", pid) < 0)
+      return 14;
+    if (fs_path_join(utf8_path, sizeof(utf8_path), tmp, utf8_name)) return 15;
+    if (fs_write_file(utf8_path, &input)) return 16;
+    if (fs_stat(utf8_path, &st) != 0 || st.size != sizeof(body) - 1u) {
+      fs_unlink(utf8_path);
+      return 17;
+    }
+
+    mmap_init(&map);
+    if (mmap_open(&map, utf8_path, SALTS_MMAP_READ) != SALTS_MMAP_OK) {
+      fs_unlink(utf8_path);
+      return 18;
+    }
+    if (map.length != sizeof(body) - 1u || memcmp(map.data, body, map.length) != 0) {
+      mmap_close(&map);
+      fs_unlink(utf8_path);
+      return 19;
+    }
+    if (mmap_sync_range(&map, 1u, SIZE_MAX, false) != SALTS_MMAP_EINVAL) {
+      mmap_close(&map);
+      fs_unlink(utf8_path);
+      return 20;
+    }
+    mmap_close(&map);
+
+    mmap_group_init(&group);
+    group_paths[0] = utf8_path;
+    if (mmap_group_open(&group, group_paths, 1u, SALTS_MMAP_READ) != SALTS_MMAP_OK) {
+      fs_unlink(utf8_path);
+      return 21;
+    }
+    if (memcmp(group.data, body, sizeof(body) - 1u) != 0) {
+      mmap_group_close(&group);
+      fs_unlink(utf8_path);
+      return 22;
+    }
+    mmap_group_close(&group);
+
+    if (fs_unlink(utf8_path)) return 23;
+  }
+
   puts("Salts::Core root ownership and path rejection PASS");
   return 0;
 }

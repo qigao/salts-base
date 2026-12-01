@@ -77,6 +77,7 @@ static const error_entry_t *find_custom_error_locked(
 int error_register_domain(const error_domain_desc_t *domain) {
   sync_once(&error_registry_once, error_registry_init);
   if (!custom_domain_valid(domain)) return SALTS_EINVAL;
+  if (!error_registry_mutex) return SALTS_ENOMEM;
 
   sync_mutex_lock(&error_registry_mutex);
   for (size_t i = 0; i < error_custom_domain_count; ++i) {
@@ -100,6 +101,7 @@ int error_unregister_domain(int domain) {
   if (domain < SALTS_ERROR_CUSTOM_DOMAIN_MIN || domain > SALTS_ERROR_CUSTOM_DOMAIN_MAX) {
     return SALTS_EINVAL;
   }
+  if (!error_registry_mutex) return SALTS_ENOMEM;
 
   sync_mutex_lock(&error_registry_mutex);
   for (size_t i = 0; i < error_custom_domain_count; ++i) {
@@ -123,10 +125,19 @@ static const char *unknown_message(int err) {
 }
 
 static const char *posix_strerror(int posix_code) {
-  const char *msg;
+  static SALTS_THREAD_LOCAL char buf[128];
+  const char *msg = NULL;
 
   if (posix_code <= 0) return NULL;
-  msg = strerror(posix_code);
+#ifdef _WIN32
+  if (strerror_s(buf, sizeof(buf), posix_code) != 0) return NULL;
+  msg = buf;
+#elif defined(__GLIBC__) && defined(_GNU_SOURCE)
+  msg = strerror_r(posix_code, buf, sizeof(buf));
+#else
+  if (strerror_r(posix_code, buf, sizeof(buf)) != 0) return NULL;
+  msg = buf;
+#endif
   if (!msg || msg[0] == '\0') return NULL;
   if (strstr(msg, "Unknown error") != NULL || strstr(msg, "unknown error") != NULL) return NULL;
   return msg;
@@ -181,18 +192,20 @@ error_info_t error_info(int err) {
   }
 
   sync_once(&error_registry_once, error_registry_init);
-  sync_mutex_lock(&error_registry_mutex);
-  entry = find_custom_error_locked(err, &custom_domain);
-  if (entry) {
-    info.custom_domain = custom_domain->domain;
-    info.domain = SALTS_ERROR_DOMAIN_CUSTOM;
-    info.domain_name = custom_domain->domain_name;
-    info.name = entry->name;
-    info.message = entry->message;
+  if (error_registry_mutex) {
+    sync_mutex_lock(&error_registry_mutex);
+    entry = find_custom_error_locked(err, &custom_domain);
+    if (entry) {
+      info.custom_domain = custom_domain->domain;
+      info.domain = SALTS_ERROR_DOMAIN_CUSTOM;
+      info.domain_name = custom_domain->domain_name;
+      info.name = entry->name;
+      info.message = entry->message;
+      sync_mutex_unlock(&error_registry_mutex);
+      return info;
+    }
     sync_mutex_unlock(&error_registry_mutex);
-    return info;
   }
-  sync_mutex_unlock(&error_registry_mutex);
 
   if (err < 0) {
     int domain_id = SALTS_ERROR_CUSTOM_DOMAIN(err);

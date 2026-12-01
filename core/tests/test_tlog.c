@@ -18,6 +18,29 @@ static int custom_destroy_count = 0;
 static atomic_int blocking_callback_entered;
 static atomic_int blocking_callback_release;
 
+static size_t g_captured_len = 0;
+static void capture_len_callback(const log_entry_t *entry, void *user_data) {
+  (void)user_data;
+  g_captured_len = entry->message.len;
+  callback_count++;
+}
+
+typedef struct {
+  tlog_t *logger;
+  int burst_count;
+} reentrant_sink_ctx_t;
+
+static void reentrant_sink_callback(const log_entry_t *entry, void *user_data) {
+  reentrant_sink_ctx_t *ctx = (reentrant_sink_ctx_t *)user_data;
+  if (!ctx || !ctx->logger) return;
+  if (entry->component.len == 7 && memcmp(entry->component.data, "trigger", 7) == 0) {
+    for (int i = 0; i < ctx->burst_count; ++i) {
+      SALTS_LOG_INFO(ctx->logger, "nested", "reentrant log line from consumer callback");
+    }
+    tlog_flush(ctx->logger);
+  }
+}
+
 static void test_callback(const log_entry_t *entry, void *user_data) {
   (void)user_data;
   callback_count++;
@@ -726,6 +749,60 @@ spec("TLog Tests") {
       // Restoration
       tlog_set_level(tlog_get_default(), SALTS_LOG_LEVEL_INFO);
     }
+  }
+
+  it("should truncate oversized messages and trailing time_ms tokens without stack overflow") {
+    callback_count = 0;
+    g_captured_len = 0;
+
+    tlog_t *logger = tlog_create(NULL);
+    check_not_null(logger);
+
+    log_sink_t *inner = sink_callback_create(capture_len_callback, NULL);
+    check_not_null(inner);
+    log_sink_t *format =
+        sink_format_create(inner, SALTS_SINK_OWNED, "[{level}] {message} {time_ms}");
+    check_not_null(format);
+    check_equal(tlog_add_sink(logger, format), 0);
+
+    char huge[5200];
+    memset(huge, 'A', sizeof(huge) - 1);
+    huge[sizeof(huge) - 1] = '\0';
+    log_str(logger, SALTS_LOG_LEVEL_INFO, VSTR_LIT("bounds"), VSTR_LIT("test_tlog.c"), 1,
+            vstr_from_buf(huge, sizeof(huge) - 1));
+
+    char near_cap[4088];
+    memset(near_cap, 'B', sizeof(near_cap) - 1);
+    near_cap[sizeof(near_cap) - 1] = '\0';
+    log_str(logger, SALTS_LOG_LEVEL_INFO, VSTR_LIT("bounds"), VSTR_LIT("test_tlog.c"), 2,
+            vstr_from_buf(near_cap, sizeof(near_cap) - 1));
+
+    tlog_flush(logger);
+    check_equal(callback_count, 2);
+    check_equal(g_captured_len, (size_t)(SALTS_LOG_MAX_MESSAGE_SIZE - 1));
+
+    tlog_destroy(logger);
+  }
+
+  it("should drop instead of deadlocking on re-entrant consumer overflow") {
+    tlog_config_t config = {
+        .min_level = SALTS_LOG_LEVEL_INFO,
+        .buffer_size = 1024, /* Clamped to 1024 slots */
+        .pool_size = 64 * 1024
+    };
+    tlog_t *logger = tlog_create(&config);
+    check_not_null(logger);
+
+    reentrant_sink_ctx_t ctx = {.logger = logger, .burst_count = 1200};
+    log_sink_t *cb_sink = sink_callback_create(reentrant_sink_callback, &ctx);
+    check_not_null(cb_sink);
+    check_equal(tlog_add_sink(logger, cb_sink), 0);
+
+    SALTS_LOG_INFO(logger, "trigger", "kickoff");
+    tlog_flush(logger);
+    check(tlog_get_dropped(logger) > 0);
+
+    tlog_destroy(logger);
   }
 
  }

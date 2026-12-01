@@ -38,7 +38,10 @@
 #define FMT_DETAIL_PP_FOR_EACH_16(M,C,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15,a16) M(a1,C) M(a2,C) M(a3,C) M(a4,C) M(a5,C) M(a6,C) M(a7,C) M(a8,C) M(a9,C) M(a10,C) M(a11,C) M(a12,C) M(a13,C) M(a14,C) M(a15,C) M(a16,C)
 #define FMT_DETAIL_PP_FOR_EACH(M,C,...) FMT_DETAIL_PP_JOIN(FMT_DETAIL_PP_FOR_EACH_,FMT_DETAIL_PP_NARG(__VA_ARGS__))(M,C,__VA_ARGS__)
 
-#define ENUM_NAME(x) #x
+#define SALTS_ENUM_NAME(x) #x
+#ifndef ENUM_NAME
+  #define ENUM_NAME(x) SALTS_ENUM_NAME(x)
+#endif
 
 #ifdef __cplusplus
   #include <chrono>
@@ -137,21 +140,7 @@ typedef struct fmt_enum_desc {
   size_t count;
 } fmt_enum_desc;
 
-#define FMT_TYPE_META_ITEM(name, value, text, type, member, constructor) \
-  {(int64_t)(name), #name, (text)},
-
-static const fmt_enum_item_desc fmt_type_t__enum_items[] = {
-  {(int64_t)FMT_TYPE_NONE, "FMT_TYPE_NONE", "none"},
-  FMT_DETAIL_TYPE_SCHEMA(FMT_TYPE_META_ITEM)
-};
-static const fmt_enum_desc fmt_type_t__enum_meta = {
-  "fmt_type_t", fmt_type_t__enum_items,
-  sizeof(fmt_type_t__enum_items) / sizeof(fmt_type_t__enum_items[0])
-};
-
-static inline const fmt_enum_desc *fmt_type_t_meta(void) {
-  return &fmt_type_t__enum_meta;
-}
+SALTS_C_API const fmt_enum_desc *fmt_type_t_meta(void);
 static inline const char *fmt_type_t_to_string(fmt_type_t value) {
   const fmt_enum_desc *meta = fmt_type_t_meta();
   for (size_t i=0; i<meta->count; ++i)
@@ -176,7 +165,6 @@ static inline bool fmt_type_t_from_string(const char *text, fmt_type_t *out) {
   }
   return false;
 }
-#undef FMT_TYPE_META_ITEM
 #undef FMT_DETAIL_TYPE_SCHEMA
 
 static inline fmt_arg_t fmt_arg_time(time_t x) {
@@ -278,8 +266,8 @@ static inline
 }
 static inline fmt_arg_t fmt_arg_detect(std::chrono::system_clock::time_point tp) {
   auto dur = tp.time_since_epoch();
-  auto sec = std::chrono::duration_cast<std::chrono::seconds>(dur);
-  auto usec = std::chrono::duration_cast<std::chrono::microseconds>(dur - sec);
+  auto sec = std::chrono::floor<std::chrono::seconds>(dur);
+  auto usec = std::chrono::floor<std::chrono::microseconds>(dur - sec);
   wall_time_t tv;
   tv.tv_sec = static_cast<int64_t>(sec.count());
   tv.tv_usec = static_cast<int32_t>(usec.count());
@@ -293,14 +281,14 @@ static inline auto fmt_arg_detect(const T &x) -> decltype(fmt_arg_str(x.c_str())
 }
 
 /* Template for classes with data()+size() but no c_str() (e.g. std::string_view) */
-namespace __fmt_detail {
+namespace salts_fmt_detail {
   template <typename T, typename = void> struct has_c_str : std::false_type {};
   template <typename T>
   struct has_c_str<T, decltype(void(std::declval<T>().c_str()))> : std::true_type {};
-} // namespace __fmt_detail
+} // namespace salts_fmt_detail
 template <typename T>
 static inline auto fmt_arg_detect(const T &x) ->
-    typename std::enable_if<!__fmt_detail::has_c_str<T>::value,
+    typename std::enable_if<!salts_fmt_detail::has_c_str<T>::value,
                             decltype(x.data(), x.size(), fmt_arg_t{})>::type {
   vstr sv;
   sv.data = x.data();
@@ -439,7 +427,7 @@ static inline tstr tstr_cat_typed_impl(tstr s, const char *format, const fmt_arg
 
 static inline tstr tstr_format_typed_impl(const char *format, const fmt_arg_t *args,
                                           size_t count) {
-  return fmt_print_tstr(tstr_new(), format, args, count);
+  return fmt_print_tstr(NULL, format, args, count);
 }
 
 #ifndef __cplusplus
@@ -459,6 +447,9 @@ static inline tstr tstr_format_typed_impl(const char *format, const fmt_arg_t *a
  * Custom Formatter Support (ADL-based)
  * ============================================================================ */
 
+template <typename... Args>
+inline int fmt_cpp_wrapper(char *buf, size_t size, const char *fmt, const Args &...args);
+
 /**
  * @brief Buffer for custom formatters - wraps char* with position tracking
  */
@@ -467,22 +458,31 @@ struct fmt_buffer_t {
   size_t size;
   size_t pos;
 
-  fmt_buffer_t(char *d, size_t s) : data(d), size(s), pos(0) {}
-
-  void write(const char *str, size_t len) {
-    if (pos + len < size) {
-      memcpy(data + pos, str, len);
-      pos += len;
-      data[pos] = '\0';
-    }
+  fmt_buffer_t(char *d, size_t s) : data(d), size(s), pos(0) {
+    if (data && size > 0) data[0] = '\0';
   }
 
-  void write(const char *str) { write(str, strlen(str)); }
+  void write(const char *str, size_t len) {
+    if (!str || len == 0 || !data || size <= 1 || pos >= size - 1) return;
+    size_t avail = size - 1 - pos;
+    size_t copy_len = len < avail ? len : avail;
+    memcpy(data + pos, str, copy_len);
+    pos += copy_len;
+    data[pos] = '\0';
+  }
+
+  void write(const char *str) {
+    if (str) write(str, strlen(str));
+  }
 
   template <typename... Args> void print(const char *format, const Args &...args) {
-    if (pos < size) {
+    if (data && pos < size) {
       int n = fmt_cpp_wrapper(data + pos, size - pos, format, args...);
-      if (n > 0) pos += static_cast<size_t>(n);
+      if (n > 0) {
+        size_t un = static_cast<size_t>(n);
+        size_t max_adv = size - 1 - pos;
+        pos += (un < max_adv ? un : max_adv);
+      }
     }
   }
 };
@@ -490,14 +490,18 @@ struct fmt_buffer_t {
 /**
  * @brief SFINAE helper to detect ADL fmt_format(fmt_buffer_t&, const T&)
  */
-namespace __fmt_detail {
+namespace salts_fmt_detail {
+  struct adl_scratch_slot {
+    char data[512];
+  };
+
   template <typename T, typename = void> struct has_adl_format : std::false_type {};
 
   template <typename T>
   struct has_adl_format<T, decltype(void(fmt_format(std::declval<fmt_buffer_t &>(),
                                                     std::declval<const T &>())))> : std::true_type {
   };
-} // namespace __fmt_detail
+} // namespace salts_fmt_detail
 
 /**
  * @brief fmt_arg_detect for types with ADL fmt_format()
@@ -508,40 +512,85 @@ namespace __fmt_detail {
  *   }
  */
 template <typename T>
-static inline auto fmt_arg_detect(const T &x) -> typename std::enable_if<
-    __fmt_detail::has_adl_format<T>::value && !__fmt_detail::has_c_str<T>::value, fmt_arg_t>::type {
-  thread_local char buf[512];
-  fmt_buffer_t fb(buf, sizeof(buf));
+static inline auto fmt_arg_detect_in_slot(const T &x, salts_fmt_detail::adl_scratch_slot &slot) ->
+    typename std::enable_if<salts_fmt_detail::has_adl_format<T>::value &&
+                                !salts_fmt_detail::has_c_str<T>::value,
+                            fmt_arg_t>::type {
+  fmt_buffer_t fb(slot.data, sizeof(slot.data));
   fmt_format(fb, x);
   vstr sv;
-  sv.data = buf;
+  sv.data = slot.data;
   sv.len = fb.pos;
   return fmt_arg_strv(sv);
 }
+
+template <typename T>
+static inline auto fmt_arg_detect(const T &x) -> typename std::enable_if<
+    salts_fmt_detail::has_adl_format<T>::value && !salts_fmt_detail::has_c_str<T>::value,
+    fmt_arg_t>::type {
+  thread_local salts_fmt_detail::adl_scratch_slot ring[16];
+  thread_local size_t ring_idx = 0;
+  salts_fmt_detail::adl_scratch_slot &slot = ring[ring_idx];
+  ring_idx = (ring_idx + 1U) & 15U;
+  return fmt_arg_detect_in_slot(x, slot);
+}
+
+namespace salts_fmt_detail {
+  template <typename T>
+  static inline auto make_arg_with_slot(const T &x, adl_scratch_slot &slot) ->
+      typename std::enable_if<has_adl_format<T>::value && !has_c_str<T>::value, fmt_arg_t>::type {
+    return fmt_arg_detect_in_slot(x, slot);
+  }
+
+  template <typename T>
+  static inline auto make_arg_with_slot(const T &x, adl_scratch_slot &) ->
+      typename std::enable_if<!(has_adl_format<T>::value && !has_c_str<T>::value),
+                              fmt_arg_t>::type {
+    return FMT_ARG(x);
+  }
+
+  template <size_t... Idx, typename... Args>
+  inline int fmt_cpp_impl(char *buf, size_t size, const char *fmt_str,
+                          std::index_sequence<Idx...>, const Args &...args) {
+    adl_scratch_slot slots[sizeof...(Args) > 0 ? sizeof...(Args) : 1];
+    (void)slots;
+    const fmt_arg_t arg_array[] = {make_arg_with_slot(args, slots[Idx])..., {FMT_TYPE_NONE, {}}};
+    return fmt_print(buf, size, fmt_str, arg_array, sizeof...(Args));
+  }
+
+  template <size_t... Idx, typename... Args>
+  inline tstr tstr_cat_cpp_impl(tstr s, const char *format, std::index_sequence<Idx...>,
+                                const Args &...args) {
+    adl_scratch_slot slots[sizeof...(Args) > 0 ? sizeof...(Args) : 1];
+    (void)slots;
+    const fmt_arg_t arg_array[] = {make_arg_with_slot(args, slots[Idx])..., {FMT_TYPE_NONE, {}}};
+    return fmt_print_tstr(s, format, arg_array, sizeof...(Args));
+  }
+} // namespace salts_fmt_detail
 
 /**
  * @brief C++ Helper for type-safe formatting
  */
 template <typename... Args>
 inline int fmt_cpp_wrapper(char *buf, size_t size, const char *fmt, const Args &...args) {
-  const fmt_arg_t arg_array[] = {FMT_ARG(args)..., {FMT_TYPE_NONE, {}}};
-  return fmt_print(buf, size, fmt, arg_array, sizeof...(Args));
+  return salts_fmt_detail::fmt_cpp_impl(buf, size, fmt, std::index_sequence_for<Args...>{},
+                                        args...);
 }
 
   #define fmt(buf, size, pattern, ...) fmt_cpp_wrapper((buf), (size), (pattern), __VA_ARGS__)
 
 template <typename... Args>
 inline tstr tstr_cat_typed_cpp(tstr s, const char *format, const Args &...args) {
-  const fmt_arg_t arg_array[] = {FMT_ARG(args)..., {FMT_TYPE_NONE, {}}};
-  return fmt_print_tstr(s, format, arg_array, sizeof...(Args));
+  return salts_fmt_detail::tstr_cat_cpp_impl(s, format, std::index_sequence_for<Args...>{},
+                                             args...);
 }
 
   #define tstr_cat_typed(s, format, ...) tstr_cat_typed_cpp((s), (format), __VA_ARGS__)
 
 template <typename... Args>
 inline tstr tstr_format_typed_cpp(const char *format, const Args &...args) {
-  const fmt_arg_t arg_array[] = {FMT_ARG(args)..., {FMT_TYPE_NONE, {}}};
-  return fmt_print_tstr(tstr_new(), format, arg_array, sizeof...(Args));
+  return salts_fmt_detail::tstr_cat_cpp_impl(NULL, format, std::index_sequence_for<Args...>{},
+                                             args...);
 }
 
   #define tstr_format(format, ...) tstr_format_typed_cpp((format), __VA_ARGS__)

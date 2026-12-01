@@ -25,6 +25,7 @@ typedef struct readiness_kqueue_record {
   readiness_events watched_events;
   int active;
   int armed;
+  int cleaning;
 } readiness_kqueue_record;
 
 typedef struct readiness_kqueue_backend {
@@ -128,35 +129,13 @@ static int kqueue_register_resource(void *user, intptr_t native_resource,
   return SALTS_OK;
 }
 
-static int kqueue_arm(void *user, uint64_t token, uint64_t arm_token,
-                      readiness_events events) {
-  readiness_kqueue_backend *backend =
-      (readiness_kqueue_backend *)user;
-  uint32_t index = kqueue_token_index(token);
-  int fd;
+static int kqueue_install_filters(readiness_kqueue_backend *backend,
+                                  int fd, uint64_t arm_token,
+                                  readiness_events events) {
   struct kevent changes[2];
   int change_count = 0;
   int status;
-  uint64_t previous_event_token;
-  readiness_events previous_watched_events;
-  int previous_armed;
   const readiness_events native_events = kqueue_native_events(events);
-
-  sync_mutex_lock(&backend->mutex);
-  if ((size_t)index >= backend->capacity ||
-      !backend->records[index].active ||
-      backend->records[index].registration_token != token) {
-    sync_mutex_unlock(&backend->mutex);
-    return SALTS_EINVAL;
-  }
-  fd = backend->records[index].fd;
-  previous_event_token = backend->records[index].event_token;
-  previous_watched_events = backend->records[index].watched_events;
-  previous_armed = backend->records[index].armed;
-  backend->records[index].event_token = arm_token;
-  backend->records[index].watched_events = events;
-  backend->records[index].armed = 1;
-  sync_mutex_unlock(&backend->mutex);
 
   if ((native_events & SALTS_READINESS_EVENT_READ) != 0) {
     const int synthetic_read =
@@ -176,7 +155,41 @@ static int kqueue_arm(void *user, uint64_t token, uint64_t arm_token,
     status = kevent(backend->kqueue_fd, changes, change_count,
                     NULL, 0, NULL);
   } while (status < 0 && errno == EINTR);
-  status = status == 0 ? SALTS_OK : -errno;
+  return status == 0 ? SALTS_OK : -errno;
+}
+
+static int kqueue_arm(void *user, uint64_t token, uint64_t arm_token,
+                      readiness_events events) {
+  readiness_kqueue_backend *backend =
+      (readiness_kqueue_backend *)user;
+  uint32_t index = kqueue_token_index(token);
+  int fd;
+  int status;
+  uint64_t previous_event_token;
+  readiness_events previous_watched_events;
+  int previous_armed;
+
+  sync_mutex_lock(&backend->mutex);
+  if ((size_t)index < backend->capacity) {
+    while (backend->records[index].cleaning)
+      sync_cond_wait(&backend->changed, &backend->mutex);
+  }
+  if ((size_t)index >= backend->capacity ||
+      !backend->records[index].active ||
+      backend->records[index].registration_token != token) {
+    sync_mutex_unlock(&backend->mutex);
+    return SALTS_EINVAL;
+  }
+  fd = backend->records[index].fd;
+  previous_event_token = backend->records[index].event_token;
+  previous_watched_events = backend->records[index].watched_events;
+  previous_armed = backend->records[index].armed;
+  backend->records[index].event_token = arm_token;
+  backend->records[index].watched_events = events;
+  backend->records[index].armed = 1;
+  sync_mutex_unlock(&backend->mutex);
+
+  status = kqueue_install_filters(backend, fd, arm_token, events);
   if (status != SALTS_OK) {
     (void)kqueue_remove_filters(backend, fd, events);
     sync_mutex_lock(&backend->mutex);
@@ -201,6 +214,10 @@ static int kqueue_remove_watch(readiness_kqueue_backend *backend,
   int status;
 
   sync_mutex_lock(&backend->mutex);
+  if ((size_t)index < backend->capacity) {
+    while (backend->records[index].cleaning)
+      sync_cond_wait(&backend->changed, &backend->mutex);
+  }
   if ((size_t)index >= backend->capacity ||
       !backend->records[index].active ||
       backend->records[index].registration_token != token) {
@@ -294,19 +311,21 @@ static void kqueue_thread_entry(void *user) {
       }
       event_token = (uint64_t)(uintptr_t)event->udata;
       index = kqueue_token_index(event_token);
+      int fd = -1;
       sync_mutex_lock(&backend->mutex);
       if ((size_t)index < backend->capacity &&
           backend->records[index].active &&
           backend->records[index].armed &&
           backend->records[index].event_token == event_token) {
+        fd = backend->records[index].fd;
         registration_token = backend->records[index].registration_token;
         watched = backend->records[index].watched_events;
         backend->records[index].watched_events = 0u;
         backend->records[index].armed = 0;
+        backend->records[index].cleaning = 1;
       }
       sync_mutex_unlock(&backend->mutex);
       if (registration_token == 0u) continue;
-      (void)kqueue_remove_filters(backend, (int)event->ident, watched);
       if ((event->flags & EV_ERROR) != 0 && event->data != 0)
         event_status = -(int)event->data;
       delivered = kqueue_translate_events(event);
@@ -314,6 +333,32 @@ static void kqueue_thread_entry(void *user) {
         delivered &= ~SALTS_READINESS_EVENT_READ;
       if ((watched & SALTS_READINESS_EVENT_WRITE) == 0u)
         delivered &= ~SALTS_READINESS_EVENT_WRITE;
+      (void)kqueue_remove_filters(backend, fd, watched);
+      if (event_status == SALTS_OK && delivered == 0u) {
+        const int rearm_status =
+            kqueue_install_filters(backend, fd, event_token, watched);
+        sync_mutex_lock(&backend->mutex);
+        if (rearm_status == SALTS_OK && backend->records[index].active &&
+            backend->records[index].registration_token == registration_token &&
+            backend->records[index].event_token == event_token) {
+          backend->records[index].watched_events = watched;
+          backend->records[index].armed = 1;
+          backend->records[index].cleaning = 0;
+          sync_cond_broadcast(&backend->changed);
+          sync_mutex_unlock(&backend->mutex);
+          continue;
+        }
+        backend->records[index].cleaning = 0;
+        sync_cond_broadcast(&backend->changed);
+        sync_mutex_unlock(&backend->mutex);
+        if (rearm_status == SALTS_OK) continue;
+        event_status = rearm_status;
+      } else {
+        sync_mutex_lock(&backend->mutex);
+        backend->records[index].cleaning = 0;
+        sync_cond_broadcast(&backend->changed);
+        sync_mutex_unlock(&backend->mutex);
+      }
       (void)readiness_backend_dispatch_generation(
           backend->reactor, registration_token, event_token,
           delivered, event_status);

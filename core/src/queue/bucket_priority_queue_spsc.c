@@ -219,7 +219,7 @@ bool bucket_priority_queue_spsc_peek(const bucket_priority_queue_spsc_t *queue,
     }
 
     size_t available = 0;
-    uint8_t *read_ptr = ring_spsc_read_acquire((ring_spsc_t *)&bucket->ring, &available);
+    const uint8_t *read_ptr = ring_spsc_peek(&bucket->ring, &available);
 
     if (read_ptr != NULL && available >= BUCKET_ENTRY_SIZE) {
       memcpy(out_value, read_ptr, BUCKET_ENTRY_SIZE);

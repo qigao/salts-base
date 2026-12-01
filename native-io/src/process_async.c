@@ -1,16 +1,20 @@
 #include <process_async.h>
 #include <native_io_driver.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
-#include <windows.h>
+#include <wchar.h>
+#include "native_io_win32_internal.h"
 #else
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #endif
+
+#define PROCESS_ASYNC_STREAM_CLOSED_BIT ((size_t)1u << (sizeof(size_t) * CHAR_BIT - 1u))
 
 enum { SALTS_PROCESS_ASYNC_PIPE_NAME_CAPACITY = 192, SALTS_PROCESS_ASYNC_PIPE_BUFFER_CAPACITY = 4096 };
 typedef struct { struct { uintptr_t handle; uint32_t flags; } parent; uintptr_t child; } process_pipe_pair;
@@ -20,8 +24,9 @@ typedef struct {
   process_t *process;
   process_async_config config;
   uintptr_t handles[3];
+  native_io_endpoint submit_endpoints[3];
   native_io_endpoint endpoints[3];
-  atomic_size_t pending[3];
+  atomic_size_t stream_state[3];
   atomic_bool closing;
 } process_async_impl;
 
@@ -30,7 +35,7 @@ static int process_async_handle_close(uintptr_t *handle) {
   uintptr_t native = *handle;
   *handle = UINTPTR_MAX;
 #ifdef _WIN32
-  return CloseHandle((HANDLE)native) ? SALTS_OK : -(int)GetLastError();
+  return CloseHandle((HANDLE)native) ? SALTS_OK : native_io_win32_last_error();
 #else
   return close((int)native) == 0 ? SALTS_OK : -errno;
 #endif
@@ -40,7 +45,7 @@ static int process_async_handle_close(uintptr_t *handle) {
 static int process_pipe_pair_create(process_pipe_pair *pair, bool parent_writes,
                                     unsigned int discriminator) {
   static volatile LONG pipe_sequence = 0;
-  char name[SALTS_PROCESS_ASYNC_PIPE_NAME_CAPACITY];
+  WCHAR name[SALTS_PROCESS_ASYNC_PIPE_NAME_CAPACITY];
   SECURITY_ATTRIBUTES child_security = {sizeof(child_security), NULL, TRUE};
   OVERLAPPED overlapped;
   HANDLE event = NULL;
@@ -52,17 +57,19 @@ static int process_pipe_pair_create(process_pipe_pair *pair, bool parent_writes,
   DWORD bytes = 0u;
   int status = SALTS_OK;
 
-  snprintf(name, sizeof(name), "\\\\.\\pipe\\cflow-process-%lu-%lu-%u",
-           (unsigned long)GetCurrentProcessId(),
-           (unsigned long)InterlockedIncrement(&pipe_sequence), discriminator);
-  parent = CreateNamedPipeA(
+  if (swprintf(name, SALTS_PROCESS_ASYNC_PIPE_NAME_CAPACITY,
+               L"\\\\.\\pipe\\cflow-process-%lu-%lu-%u",
+               (unsigned long)GetCurrentProcessId(),
+               (unsigned long)InterlockedIncrement(&pipe_sequence), discriminator) <= 0)
+    return SALTS_EIO;
+  parent = CreateNamedPipeW(
       name, server_access | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
       PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1u,
       SALTS_PROCESS_ASYNC_PIPE_BUFFER_CAPACITY, SALTS_PROCESS_ASYNC_PIPE_BUFFER_CAPACITY, 0u, NULL);
-  if (parent == INVALID_HANDLE_VALUE) return -(int)GetLastError();
+  if (parent == INVALID_HANDLE_VALUE) return native_io_win32_last_error();
   event = CreateEventW(NULL, TRUE, FALSE, NULL);
   if (event == NULL) {
-    status = -(int)GetLastError();
+    status = native_io_win32_last_error();
     goto failed;
   }
   memset(&overlapped, 0, sizeof(overlapped));
@@ -70,20 +77,20 @@ static int process_pipe_pair_create(process_pipe_pair *pair, bool parent_writes,
   if (!ConnectNamedPipe(parent, &overlapped)) {
     error = GetLastError();
     if (error != ERROR_IO_PENDING) {
-      status = -(int)error;
+      status = native_io_win32_error(error);
       goto failed;
     }
   }
-  child = CreateFileA(name, child_access, 0u, &child_security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+  child = CreateFileW(name, child_access, 0u, &child_security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                       NULL);
   if (child == INVALID_HANDLE_VALUE) {
-    status = -(int)GetLastError();
+    status = native_io_win32_last_error();
     (void)CancelIoEx(parent, &overlapped);
     (void)GetOverlappedResult(parent, &overlapped, &bytes, TRUE);
     goto failed;
   }
   if (!GetOverlappedResult(parent, &overlapped, &bytes, TRUE)) {
-    status = -(int)GetLastError();
+    status = native_io_win32_last_error();
     goto failed;
   }
   (void)CloseHandle(event);
@@ -137,8 +144,24 @@ failed:
 
 #endif
 
+static size_t process_async_pending_count(const process_async_impl *impl, size_t stream) {
+  return atomic_load(&impl->stream_state[stream]) & ~PROCESS_ASYNC_STREAM_CLOSED_BIT;
+}
+
+static bool process_async_stream_open(const process_async_impl *impl, size_t stream) {
+  return (atomic_load(&impl->stream_state[stream]) & PROCESS_ASYNC_STREAM_CLOSED_BIT) == 0u &&
+         impl->handles[stream] != UINTPTR_MAX;
+}
+
 static int process_async_release(process_async_impl *impl, size_t stream) {
-  if (atomic_load(&impl->pending[stream])) return SALTS_EBUSY;
+  size_t observed = atomic_load(&impl->stream_state[stream]);
+  for (;;) {
+    if ((observed & ~PROCESS_ASYNC_STREAM_CLOSED_BIT) != 0u) return SALTS_EBUSY;
+    if ((observed & PROCESS_ASYNC_STREAM_CLOSED_BIT) != 0u) break;
+    if (atomic_compare_exchange_weak(&impl->stream_state[stream], &observed,
+                                     PROCESS_ASYNC_STREAM_CLOSED_BIT))
+      break;
+  }
   int status = process_async_handle_close(&impl->handles[stream]);
   if (status != SALTS_OK) return status;
   if (native_io_endpoint_valid(impl->endpoints[stream])) {
@@ -160,7 +183,7 @@ int process_async_start(process_async *process,
   impl->config = *config;
   atomic_init(&impl->closing, false);
   for (size_t i = 0u; i < 3u; ++i) {
-    impl->handles[i] = UINTPTR_MAX; atomic_init(&impl->pending[i], 0u);
+    impl->handles[i] = UINTPTR_MAX; atomic_init(&impl->stream_state[i], 0u);
   }
   native_io_backend_config backend = {config->backend_kind, 3u, config->request_capacity,
       config->completion_batch_capacity};
@@ -176,6 +199,7 @@ int process_async_start(process_async *process,
     status = native_io_backend_attach_pipe(native_io_driver_backend(&impl->driver),
         impl->handles[i], pairs[i].parent.flags, &impl->endpoints[i]);
     if (status != SALTS_OK) goto error;
+    impl->submit_endpoints[i] = impl->endpoints[i];
   }
   process_stdio_bindings_t bindings = {pairs[0].child, pairs[1].child, pairs[2].child};
   status = process_spawn_with_stdio(options, &bindings, &impl->process);
@@ -199,10 +223,10 @@ static void process_async_completed(void *user, uint64_t id, const native_io_ope
                                      const native_io_completion *completion) {
   process_async_impl *impl = user;
   for (size_t stream = 0u; stream < 3u; ++stream) {
-    native_io_endpoint endpoint = impl->endpoints[stream];
+    native_io_endpoint endpoint = impl->submit_endpoints[stream];
     if (endpoint.slot != operation->endpoint.slot || endpoint.generation != operation->endpoint.generation) continue;
     impl->config.completion(impl->config.completion_user, id, (process_stream)stream, completion);
-    atomic_fetch_sub(&impl->pending[stream], 1u);
+    atomic_fetch_sub(&impl->stream_state[stream], 1u);
     return;
   }
   abort(); /* A live request must retain its exact endpoint until delivery. */
@@ -210,15 +234,22 @@ static void process_async_completed(void *user, uint64_t id, const native_io_ope
 static int process_async_submit(process_async *process, process_stream stream,
                                  void *data, size_t size, uint64_t *id) {
   process_async_impl *impl = process ? process->impl : NULL;
+  size_t observed;
   if (id) *id = 0u;
   if (!impl || !id) return SALTS_EINVAL;
-  if (atomic_load(&impl->closing) || impl->handles[stream] == UINTPTR_MAX) return SALTS_ESHUTDOWN;
+  observed = atomic_load(&impl->stream_state[stream]);
+  for (;;) {
+    if (atomic_load(&impl->closing) || (observed & PROCESS_ASYNC_STREAM_CLOSED_BIT) != 0u)
+      return SALTS_ESHUTDOWN;
+    if (observed + 1u >= PROCESS_ASYNC_STREAM_CLOSED_BIT) return SALTS_ERANGE;
+    if (atomic_compare_exchange_weak(&impl->stream_state[stream], &observed, observed + 1u))
+      break;
+  }
   native_io_operation operation = {.kind = stream == SALTS_PROCESS_STDIN ?
       NATIVE_IO_OPERATION_PIPE_WRITE : NATIVE_IO_OPERATION_PIPE_READ,
-      .endpoint = impl->endpoints[stream], .buffer = data, .length = size};
-  atomic_fetch_add(&impl->pending[stream], 1u);
+      .endpoint = impl->submit_endpoints[stream], .buffer = data, .length = size};
   int status = native_io_driver_submit(&impl->driver, &operation, process_async_completed, impl, id);
-  if (status != SALTS_OK) atomic_fetch_sub(&impl->pending[stream], 1u);
+  if (status != SALTS_OK) atomic_fetch_sub(&impl->stream_state[stream], 1u);
   return status;
 }
 int process_async_write_stdin(process_async *process, const void *data, size_t size, uint64_t *id) {
@@ -251,19 +282,23 @@ int process_async_run_ready(process_async *process, size_t steps, size_t *progre
   if (!impl) return SALTS_EINVAL;
   int status = native_io_driver_run_ready(&impl->driver, steps, progressed);
   if (status != SALTS_OK) return status;
-  if (atomic_load(&impl->closing) && native_io_driver_is_quiescent(&impl->driver))
+  if (atomic_load(&impl->closing) && native_io_driver_is_quiescent(&impl->driver)) {
     for (size_t i = 0u; i < 3u; ++i) {
       status = process_async_release(impl, i);
-      if (status != SALTS_OK) return status;
+      if (status != SALTS_OK && status != SALTS_EBUSY) return status;
     }
+  }
   return SALTS_OK;
 }
 bool process_async_get_stats(const process_async *process, process_async_stats *stats) {
   process_async_impl *impl = process ? process->impl : NULL;
   if (!impl || !stats) return false;
-  *stats = (process_async_stats){.request_capacity = impl->config.request_capacity,
-      .stdin_pending = atomic_load(&impl->pending[0]), .stdout_pending = atomic_load(&impl->pending[1]),
-      .stderr_pending = atomic_load(&impl->pending[2]), .stdin_open = impl->handles[0] != UINTPTR_MAX,
+  *stats = (process_async_stats){
+      .request_capacity = impl->config.request_capacity,
+      .stdin_pending = process_async_pending_count(impl, 0u),
+      .stdout_pending = process_async_pending_count(impl, 1u),
+      .stderr_pending = process_async_pending_count(impl, 2u),
+      .stdin_open = process_async_stream_open(impl, 0u),
       .close_requested = atomic_load(&impl->closing)};
   stats->pending_requests = stats->stdin_pending + stats->stdout_pending + stats->stderr_pending;
   return true;
@@ -280,7 +315,10 @@ bool process_async_is_quiescent(const process_async *process) {
   process_async_impl *impl = process ? process->impl : NULL;
   if (!impl || !atomic_load(&impl->closing) || !native_io_driver_is_quiescent(&impl->driver)) return false;
   for (size_t i = 0u; i < 3u; ++i)
-    if (impl->handles[i] != UINTPTR_MAX || native_io_endpoint_valid(impl->endpoints[i])) return false;
+    if (process_async_pending_count(impl, i) != 0u ||
+        impl->handles[i] != UINTPTR_MAX ||
+        native_io_endpoint_valid(impl->endpoints[i]))
+      return false;
   process_result_t result;
   return process_poll(impl->process, &result) == SALTS_OK;
 }

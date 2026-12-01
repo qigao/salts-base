@@ -1,0 +1,30 @@
+{
+  "targets": {
+    "benchmark_native_io": {
+      "kind": "executable",
+      "when": {
+        "config": "benchmark",
+        "native": true
+      },
+      "sources": {
+        "files": [
+          "benchmark_native_io.c"
+        ]
+      },
+      "private": {
+        "deps": [
+          "native_io",
+          "tinytest"
+        ]
+      },
+      "test": {
+        "name": "saltsbase.native_io_benchmark",
+        "labels": [
+          "benchmark",
+          "native_io"
+        ],
+        "timeout": 120
+      }
+    }
+  }
+}

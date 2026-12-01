@@ -1,5 +1,6 @@
 #include <native_io_transport.h>
 #include <native_ipc.h>
+#include "native_io_transport_internal.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -118,16 +119,21 @@ int native_io_transport_ipc_prepare_connect(native_io_transport *transport, nati
   int status;
   (void)address;
   (void)address_length;
-  (void)out_operation;
+  if (out_operation != NULL) *out_operation = (native_io_operation){0};
+  if (transport == NULL) return SALTS_EINVAL;
+  native_io_transport_reset(transport);
+  if (backend == NULL) return SALTS_EINVAL;
   if (backend_kind != NATIVE_IO_BACKEND_IOCP) return SALTS_ENOTSUP;
   status = native_io_transport_ipc_native_name(name, &native_name);
   if (status != SALTS_OK) return status;
   ipc_pipe_endpoint_init(&endpoint);
   status = ipc_named_pipe_connect(native_name, SALTS_IPC_PIPE_DUPLEX, &endpoint);
   free(native_name);
-  *out_immediate = true;
   if (status != SALTS_OK) return status;
-  return native_io_transport_adopt_ipc(transport, backend, endpoint.handle);
+  status = native_io_transport_adopt_ipc(transport, backend, endpoint.handle);
+  if (status != SALTS_OK) return status;
+  *out_immediate = true;
+  return SALTS_OK;
 #else
   const native_io_stream_socket_options options = NATIVE_IO_STREAM_SOCKET_OPTIONS_INIT;
   (void)name;

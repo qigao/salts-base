@@ -23,6 +23,7 @@ struct native_io_coroutine {
   bool active;
   bool waiting;
   bool completion_ready;
+  bool force_abandon;
 };
 
 struct native_io_coroutine_owner {
@@ -37,12 +38,8 @@ struct native_io_coroutine_owner {
   size_t raw_completion_capacity;
   size_t free_task_count;
   size_t active_task_count;
+  int pending_error;
 };
-
-static uint32_t native_io_next_generation(uint32_t generation) {
-  ++generation;
-  return generation == 0u ? 1u : generation;
-}
 
 static void native_io_coroutine_entry(coro_t *frame, void *argument) {
   native_io_coroutine *coroutine = (native_io_coroutine *)argument;
@@ -50,25 +47,31 @@ static void native_io_coroutine_entry(coro_t *frame, void *argument) {
   coroutine->entry(coroutine, coroutine->user_data);
 }
 
+static void native_io_coroutine_detach_request(native_io_coroutine_owner *owner,
+                                               native_io_coroutine *coroutine) {
+  if (!native_io_request_valid(coroutine->request) ||
+      coroutine->request.slot > owner->task_capacity)
+    return;
+  native_io_coroutine_request_owner *request_owner =
+      &owner->request_owners[coroutine->request.slot - 1u];
+  if (request_owner->coroutine == coroutine &&
+      request_owner->generation == coroutine->request.generation)
+    *request_owner = (native_io_coroutine_request_owner){0};
+}
+
 static int native_io_coroutine_retire(native_io_coroutine *coroutine, bool abandon_frame) {
   native_io_coroutine_owner *owner = coroutine->owner;
   const uint32_t index = coroutine->task.slot - 1u;
   const uint32_t generation = coroutine->task.generation;
+  const bool must_abandon = abandon_frame || coroutine->force_abandon;
   coro_t *frame = coroutine->frame;
 
-  if (coroutine->waiting && native_io_request_valid(coroutine->request) &&
-      coroutine->request.slot <= owner->task_capacity) {
-    native_io_coroutine_request_owner *request_owner =
-        &owner->request_owners[coroutine->request.slot - 1u];
-    if (request_owner->coroutine == coroutine &&
-        request_owner->generation == coroutine->request.generation)
-      *request_owner = (native_io_coroutine_request_owner){0};
-  }
+  if (coroutine->waiting) native_io_coroutine_detach_request(owner, coroutine);
   memset(coroutine, 0, sizeof(*coroutine));
   coroutine->task.generation = generation;
   owner->free_tasks[owner->free_task_count++] = index;
   --owner->active_task_count;
-  if (abandon_frame)
+  if (must_abandon)
     return coro_pool_abandon(owner->pool, frame) == 0 ? SALTS_OK : SALTS_EIO;
   coro_pool_release(owner->pool, frame);
   return SALTS_OK;
@@ -76,8 +79,12 @@ static int native_io_coroutine_retire(native_io_coroutine *coroutine, bool aband
 
 static int native_io_coroutine_resume(native_io_coroutine *coroutine) {
   if (coro_resume(coroutine->frame) != 0) return SALTS_EIO;
-  if (coro_state(coroutine->frame) == coro_DEAD)
-    return native_io_coroutine_retire(coroutine, false);
+  if (coro_state(coroutine->frame) == coro_DEAD) {
+    const bool had_in_flight_failure = coroutine->force_abandon;
+    const int retire_status = native_io_coroutine_retire(coroutine, false);
+    if (retire_status != SALTS_OK) return retire_status;
+    return had_in_flight_failure ? SALTS_EPROTO : SALTS_OK;
+  }
   if (coroutine->waiting) return SALTS_OK;
   return native_io_coroutine_retire(coroutine, true) == SALTS_OK ? SALTS_EPROTO : SALTS_EIO;
 }
@@ -244,7 +251,8 @@ bool native_io_operation_valid(const native_io_operation *operation) {
            operation->address_length != 0u &&
            operation->address_length <= operation->address_capacity &&
            operation->address_length <= (size_t)INT_MAX;
-  if (operation->buffer == NULL || (operation->length == 0u && operation->kind != NATIVE_IO_OPERATION_UDP_SEND_TO) ||
+  if (operation->buffer == NULL ||
+      (operation->length == 0u && operation->kind != NATIVE_IO_OPERATION_UDP_SEND_TO) ||
       operation->length > (size_t)UINT32_MAX)
     return false;
   if (operation->kind == NATIVE_IO_OPERATION_STREAM_RECV ||
@@ -272,13 +280,8 @@ int native_io_backend_init(native_io_backend *backend, const native_io_backend_c
   io_impl *impl;
   if (backend == NULL) return SALTS_EINVAL;
   backend->impl = NULL;
-  if (config == NULL || native_io_backend_kind_model(config->kind) == NATIVE_IO_MODEL_NONE ||
-      config->endpoint_capacity == 0u || config->request_capacity == 0u ||
-      config->completion_batch_capacity == 0u ||
-      config->completion_batch_capacity > config->request_capacity)
-    return SALTS_EINVAL;
-  if (config->endpoint_capacity > UINT32_MAX || config->request_capacity > UINT32_MAX)
-    return SALTS_ERANGE;
+  status = native_io_backend_config_validate(config);
+  if (status != SALTS_OK) return status;
   if (!native_io_platform_backend_supported(config->kind)) return SALTS_ENOTSUP;
   status = native_io_platform_backend_init(backend, config);
   if (status != SALTS_OK) return status;
@@ -372,8 +375,7 @@ int native_io_internal_submit_stream_accept(
     return SALTS_EINVAL;
   if (impl->ops->submit_stream_accept == NULL)
     return SALTS_ENOTSUP;
-  return impl->ops->submit_stream_accept(
-      impl, listener, out_request);
+  return impl->ops->submit_stream_accept(impl, listener, out_request);
 }
 
 int native_io_internal_take_stream_accept(
@@ -387,8 +389,7 @@ int native_io_internal_take_stream_accept(
     return SALTS_EINVAL;
   if (impl->ops->take_stream_accept == NULL)
     return SALTS_ENOTSUP;
-  return impl->ops->take_stream_accept(
-      impl, request, out_transport);
+  return impl->ops->take_stream_accept(impl, request, out_transport);
 }
 
 int native_io_internal_submit_pipe_accept(native_io_backend *backend,
@@ -487,29 +488,27 @@ int native_io_backend_spawn_coroutine(native_io_backend *backend,
   return status;
 }
 
-static int native_io_coroutine_await_impl(native_io_coroutine *coroutine,
-                                         const native_io_operation *operation,
-                                         native_io_completion *out_completion, bool prepared) {
-  native_io_coroutine_owner *owner;
-  native_io_coroutine_request_owner *request_owner;
-  native_io_request request = {0};
-  int status;
+static bool native_io_coroutine_can_await(const native_io_coroutine *coroutine,
+                                          const native_io_completion *out_completion) {
+  return coroutine != NULL && coroutine->active && coroutine->owner != NULL &&
+         coroutine->frame != NULL && coro_running() == coroutine->frame &&
+         out_completion != NULL && !coroutine->waiting;
+}
 
-  if (out_completion != NULL) *out_completion = (native_io_completion){0};
-  if (coroutine == NULL || !coroutine->active || coroutine->owner == NULL ||
-      coroutine->frame == NULL || coro_running() != coroutine->frame ||
-      !native_io_operation_valid(operation) || out_completion == NULL || coroutine->waiting)
-    return SALTS_EINVAL;
-  owner = coroutine->owner;
-  status = prepared ? owner->impl->ops->prepare(owner->impl, operation, &request)
-                    : owner->impl->ops->submit(owner->impl, operation, &request);
-  if (status != SALTS_OK) return status;
-  if (request.slot > owner->task_capacity) {
+static int native_io_coroutine_await_admitted(native_io_coroutine *coroutine,
+                                              native_io_request request,
+                                              native_io_completion *out_completion) {
+  native_io_coroutine_owner *owner = coroutine->owner;
+  native_io_coroutine_request_owner *request_owner;
+
+  if (request.slot == 0u || request.slot > owner->task_capacity) {
+    coroutine->force_abandon = true;
     (void)owner->impl->ops->cancel(owner->impl, request);
     return SALTS_EPROTO;
   }
   request_owner = &owner->request_owners[request.slot - 1u];
   if (request_owner->coroutine != NULL) {
+    coroutine->force_abandon = true;
     (void)owner->impl->ops->cancel(owner->impl, request);
     return SALTS_EPROTO;
   }
@@ -518,11 +517,41 @@ static int native_io_coroutine_await_impl(native_io_coroutine *coroutine,
   coroutine->request = request;
   coroutine->waiting = true;
   coroutine->completion_ready = false;
-  if (coro_yield() != 0 || !coroutine->completion_ready) return SALTS_EPROTO;
+  if (coro_yield() != 0 || !coroutine->completion_ready) {
+    /* The admitted request may still reference stack-borrowed storage; cancel
+     * and force frame abandonment so the stack is never recycled into the pool. */
+    native_io_coroutine_detach_request(owner, coroutine);
+    coroutine->waiting = false;
+    coroutine->completion_ready = false;
+    coroutine->force_abandon = true;
+    if (native_io_request_valid(request)) (void)owner->impl->ops->cancel(owner->impl, request);
+    coroutine->request = (native_io_request){0};
+    return SALTS_EPROTO;
+  }
   *out_completion = coroutine->completion;
   coroutine->completion = (native_io_completion){0};
   coroutine->completion_ready = false;
   return SALTS_OK;
+}
+
+static int native_io_coroutine_await_impl(native_io_coroutine *coroutine,
+                                          const native_io_operation *operation,
+                                          native_io_completion *out_completion, bool prepared) {
+  native_io_coroutine_owner *owner;
+  native_io_request request = {0};
+  int status;
+
+  if (out_completion != NULL) *out_completion = (native_io_completion){0};
+  if (!native_io_coroutine_can_await(coroutine, out_completion) ||
+      !native_io_operation_valid(operation))
+    return SALTS_EINVAL;
+  owner = coroutine->owner;
+  if (prepared ? owner->impl->ops->prepare == NULL : owner->impl->ops->submit == NULL)
+    return SALTS_EINVAL;
+  status = prepared ? owner->impl->ops->prepare(owner->impl, operation, &request)
+                    : owner->impl->ops->submit(owner->impl, operation, &request);
+  if (status != SALTS_OK) return status;
+  return native_io_coroutine_await_admitted(coroutine, request, out_completion);
 }
 
 int native_io_coroutine_await(native_io_coroutine *coroutine, const native_io_operation *operation,
@@ -540,39 +569,18 @@ int native_io_coroutine_await_vector(native_io_coroutine *coroutine,
                                      const native_io_vector_operation *operation,
                                      native_io_completion *out_completion) {
   native_io_coroutine_owner *owner;
-  native_io_coroutine_request_owner *request_owner;
   native_io_request request = {0};
   int status;
 
   if (out_completion != NULL) *out_completion = (native_io_completion){0};
-  if (coroutine == NULL || !coroutine->active || coroutine->owner == NULL ||
-      coroutine->frame == NULL || coro_running() != coroutine->frame ||
-      !native_io_vector_operation_valid(operation) || out_completion == NULL ||
-      coroutine->waiting)
+  if (!native_io_coroutine_can_await(coroutine, out_completion) ||
+      !native_io_vector_operation_valid(operation))
     return SALTS_EINVAL;
   owner = coroutine->owner;
   if (owner->impl->ops->submit_vector == NULL) return SALTS_ENOTSUP;
   status = owner->impl->ops->submit_vector(owner->impl, operation, &request);
   if (status != SALTS_OK) return status;
-  if (request.slot > owner->task_capacity) {
-    (void)owner->impl->ops->cancel(owner->impl, request);
-    return SALTS_EPROTO;
-  }
-  request_owner = &owner->request_owners[request.slot - 1u];
-  if (request_owner->coroutine != NULL) {
-    (void)owner->impl->ops->cancel(owner->impl, request);
-    return SALTS_EPROTO;
-  }
-  request_owner->coroutine = coroutine;
-  request_owner->generation = request.generation;
-  coroutine->request = request;
-  coroutine->waiting = true;
-  coroutine->completion_ready = false;
-  if (coro_yield() != 0 || !coroutine->completion_ready) return SALTS_EPROTO;
-  *out_completion = coroutine->completion;
-  coroutine->completion = (native_io_completion){0};
-  coroutine->completion_ready = false;
-  return SALTS_OK;
+  return native_io_coroutine_await_admitted(coroutine, request, out_completion);
 }
 
 int native_io_backend_cancel_coroutine(native_io_backend *backend, native_io_coroutine_task task) {
@@ -608,28 +616,47 @@ int native_io_backend_observe(native_io_backend *backend, native_io_completion *
   if (impl == NULL || impl->ops == NULL || impl->ops->observe == NULL || events == NULL ||
       event_capacity == 0u || out_count == NULL)
     return SALTS_EINVAL;
+  if (impl->observe_active) return SALTS_EBUSY;
   owner = impl->coroutine_owner;
-  if (owner == NULL || owner->active_task_count == 0u)
-    return impl->ops->observe(impl, events, event_capacity, timeout_ms, out_count);
+  if (owner != NULL && owner->pending_error != SALTS_OK) {
+    status = owner->pending_error;
+    owner->pending_error = SALTS_OK;
+    return status;
+  }
+  impl->observe_active = true;
+  if (owner == NULL || owner->active_task_count == 0u) {
+    status = impl->ops->observe(impl, events, event_capacity, timeout_ms, out_count);
+    impl->observe_active = false;
+    return status;
+  }
   limit = event_capacity < owner->raw_completion_capacity ? event_capacity
                                                           : owner->raw_completion_capacity;
   status = impl->ops->observe(impl, owner->raw_completions, limit, timeout_ms, &raw_count);
-  if (status != SALTS_OK) return status;
+  if (status != SALTS_OK && raw_count == 0u) {
+    impl->observe_active = false;
+    return status;
+  }
   for (size_t index = 0u; index < raw_count; ++index) {
     native_io_coroutine *ready = NULL;
     bool consumed = false;
-    status = native_io_coroutine_route_completion(owner, &owner->raw_completions[index], &ready,
-                                                  &consumed);
-    if (status != SALTS_OK) return status;
+    const int route_status = native_io_coroutine_route_completion(
+        owner, &owner->raw_completions[index], &ready, &consumed);
+    if (route_status != SALTS_OK && status == SALTS_OK) status = route_status;
     if (ready != NULL) owner->ready_coroutines[ready_count++] = ready;
     if (!consumed) events[direct_count++] = owner->raw_completions[index];
   }
-  status = SALTS_OK;
   for (size_t index = 0u; index < ready_count; ++index) {
     const int resume_status = native_io_coroutine_resume(owner->ready_coroutines[index]);
     if (status == SALTS_OK && resume_status != SALTS_OK) status = resume_status;
   }
+  impl->observe_active = false;
   *out_count = direct_count;
+  if (direct_count != 0u && status != SALTS_OK) {
+    /* Preserve retired direct completions in events[]; surface the coroutine
+     * error on the next observe call instead of dropping delivered terminals. */
+    owner->pending_error = status;
+    return SALTS_OK;
+  }
   return status;
 }
 
@@ -650,6 +677,7 @@ int native_io_backend_destroy(native_io_backend *backend) {
   native_io_coroutine_owner *owner;
   int status;
   if (impl == NULL || impl->ops == NULL || impl->ops->destroy == NULL) return SALTS_EINVAL;
+  if (impl->observe_active) return SALTS_EBUSY;
   owner = impl->coroutine_owner;
   if (owner != NULL && owner->active_task_count != 0u) return SALTS_EBUSY;
   status = impl->ops->destroy(impl);

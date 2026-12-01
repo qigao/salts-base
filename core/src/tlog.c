@@ -172,6 +172,7 @@ typedef struct {
 static SALTS_THREAD_LOCAL tlog_time_cache_t tls_time_cache = {0};
 static SALTS_THREAD_LOCAL uint32_t tls_thread_id = 0;
 static SALTS_THREAD_LOCAL char tls_msg_buf[MAX_MESSAGE_SIZE + STRING_PADDING];
+static SALTS_THREAD_LOCAL tlog_t *tls_async_consumer_logger = NULL;
 
 static inline uint32_t get_cached_tid(void) {
   if (tls_thread_id == 0) {
@@ -182,33 +183,38 @@ static inline uint32_t get_cached_tid(void) {
 
 static void init_tlog_globals(void) {
   sync_mutex_init(&g_default_logger_mutex);
-  g_default_logger_mutex_init = 1;
+  g_default_logger_mutex_init = (g_default_logger_mutex != NULL);
 }
 
 static void pattern_free(compiled_pattern_t *cp);
 
-static void get_cached_time(uint64_t ts_ms, char *buf, int *written) {
+static const char *get_cached_time_view(uint64_t ts_ms, size_t *out_len) {
   uint64_t sec = ts_ms / 1000;
 
   if (sec == tls_time_cache.last_sec && tls_time_cache.len > 0) {
-    memcpy(buf, tls_time_cache.str, tls_time_cache.len);
-    *written = tls_time_cache.len;
-    return;
+    *out_len = (size_t)tls_time_cache.len;
+    return tls_time_cache.str;
   }
 
   time_t t = (time_t)sec;
   struct tm tm_buf;
 #ifdef _WIN32
-  localtime_s(&tm_buf, &t);
+  if (localtime_s(&tm_buf, &t) != 0) {
+    *out_len = 0;
+    return "";
+  }
 #else
-  localtime_r(&t, &tm_buf);
+  if (!localtime_r(&t, &tm_buf)) {
+    *out_len = 0;
+    return "";
+  }
 #endif
   int len =
       (int)strftime(tls_time_cache.str, sizeof(tls_time_cache.str), "%Y-%m-%d %H:%M:%S", &tm_buf);
   tls_time_cache.last_sec = sec;
   tls_time_cache.len = len;
-  memcpy(buf, tls_time_cache.str, len);
-  *written = len;
+  *out_len = len > 0 ? (size_t)len : 0;
+  return tls_time_cache.str;
 }
 
 static int pattern_compile(const char *pattern, compiled_pattern_t *cp) {
@@ -287,12 +293,27 @@ static uint64_t logger_disruptor_capacity(size_t buffer_size_bytes) {
   return round_up_pow2_u64(entries);
 }
 
+static int add_size_checked(size_t a, size_t b, size_t *out) {
+  if (b > SIZE_MAX - a) {
+    return 0;
+  }
+  *out = a + b;
+  return 1;
+}
+
 static mem_buffer_t *async_entry_create(mem_pool_t *pool, const log_entry_t *entry) {
   size_t comp_len = entry->component.len;
   size_t file_len = entry->file.len;
   size_t msg_len = entry->message.len;
-  size_t total_size = sizeof(async_log_entry_t) + comp_len + STRING_PADDING + file_len +
-                      STRING_PADDING + msg_len + STRING_PADDING;
+  size_t total_size = sizeof(async_log_entry_t);
+  if (!add_size_checked(total_size, comp_len, &total_size) ||
+      !add_size_checked(total_size, STRING_PADDING, &total_size) ||
+      !add_size_checked(total_size, file_len, &total_size) ||
+      !add_size_checked(total_size, STRING_PADDING, &total_size) ||
+      !add_size_checked(total_size, msg_len, &total_size) ||
+      !add_size_checked(total_size, STRING_PADDING, &total_size)) {
+    return NULL;
+  }
   mem_buffer_t *buffer = mem_get_buffer(pool, total_size);
   if (!buffer) return NULL;
   mem_set_used(buffer, total_size);
@@ -359,90 +380,95 @@ static const char *get_level_color(log_level_t level) {
 // Pattern Formatter
 // =============================================================================
 
+static void append_pattern_bytes(char *buf, size_t cap, size_t *pos, const char *src, size_t len) {
+  if (!src || len == 0 || *pos >= cap) {
+    return;
+  }
+  size_t avail = cap - *pos;
+  size_t to_copy = len < avail ? len : avail;
+  memcpy(buf + *pos, src, to_copy);
+  *pos += to_copy;
+}
+
 static int format_with_pattern(char *buf, size_t buf_size, const compiled_pattern_t *cp,
                                const log_entry_t *entry) {
   if (!cp || !buf || buf_size == 0)
     return 0;
+  if (buf_size == 1) {
+    buf[0] = '\0';
+    return 0;
+  }
 
-  char *dst = buf;
-  char *end = buf + buf_size - 1;
-  int written;
+  const size_t cap = buf_size - 1;
+  size_t pos = 0;
 
-  for (int i = 0; i < cp->count && dst < end; ++i) {
+  for (int i = 0; i < cp->count && pos < cap; ++i) {
     const compiled_token_t *ct = &cp->tokens[i];
-    written = 0;
 
     switch (ct->type) {
     case LOG_TOKEN_TIME: {
-      get_cached_time(entry->timestamp_ms, dst, &written);
+      size_t time_len = 0;
+      const char *time_str = get_cached_time_view(entry->timestamp_ms, &time_len);
+      append_pattern_bytes(buf, cap, &pos, time_str, time_len);
       break;
     }
     case LOG_TOKEN_TIME_MS: {
-      get_cached_time(entry->timestamp_ms, dst, &written);
-      if (written > 0 && dst + written + 4 < end) {
-        fmt(dst + written, 5, ".{:03}", (unsigned)(entry->timestamp_ms % 1000));
-        written += 4;
+      size_t time_len = 0;
+      const char *time_str = get_cached_time_view(entry->timestamp_ms, &time_len);
+      append_pattern_bytes(buf, cap, &pos, time_str, time_len);
+      if (time_len > 0 && pos < cap) {
+        char ms_buf[5];
+        int ms_len = fmt(ms_buf, sizeof(ms_buf), ".{:03}", (unsigned)(entry->timestamp_ms % 1000));
+        if (ms_len > 0) {
+          append_pattern_bytes(buf, cap, &pos, ms_buf, (size_t)ms_len);
+        }
       }
       break;
     }
     case LOG_TOKEN_LEVEL: {
       vstr name = vstr_from_cstr(log_level_name(entry->level));
-      written = (int)name.len;
-      if (written > 0 && dst + written < end) {
-        memcpy(dst, name.data, written);
-      }
+      append_pattern_bytes(buf, cap, &pos, name.data, name.len);
       break;
     }
     case LOG_TOKEN_COMPONENT:
-      written = (int)entry->component.len;
-      if (written > 0 && dst + written < end) memcpy(dst, entry->component.data, (size_t)written);
+      append_pattern_bytes(buf, cap, &pos, entry->component.data, entry->component.len);
       break;
     case LOG_TOKEN_FILE:
-      written = (int)entry->file.len;
-      if (written > 0 && dst + written < end) memcpy(dst, entry->file.data, (size_t)written);
+      append_pattern_bytes(buf, cap, &pos, entry->file.data, entry->file.len);
       break;
     case LOG_TOKEN_LINE: {
       if (entry->line <= 0) {
         break;
       }
       char temp[16];
-      fmt(temp, sizeof(temp), "{}", entry->line);
-      written = (int)strlen(temp);
-      if (written > 0 && dst + written < end) {
-        memcpy(dst, temp, written);
+      int n = fmt(temp, sizeof(temp), "{}", entry->line);
+      if (n > 0) {
+        append_pattern_bytes(buf, cap, &pos, temp, (size_t)n);
       }
       break;
     }
     case LOG_TOKEN_THREAD: {
       char temp[16];
-      fmt(temp, sizeof(temp), "{}", entry->thread_id);
-      written = (int)strlen(temp);
-      if (written > 0 && dst + written < end) {
-        memcpy(dst, temp, written);
+      int n = fmt(temp, sizeof(temp), "{}", entry->thread_id);
+      if (n > 0) {
+        append_pattern_bytes(buf, cap, &pos, temp, (size_t)n);
       }
       break;
     }
     case LOG_TOKEN_MESSAGE:
-      written = (int)entry->message.len;
-      if (written > 0 && dst + written < end) memcpy(dst, entry->message.data, (size_t)written);
+      append_pattern_bytes(buf, cap, &pos, entry->message.data, entry->message.len);
       break;
     case LOG_TOKEN_TEXT:
     case LOG_TOKEN_UNKNOWN:
-      if (ct->text.data && ct->text.len > 0 && dst + ct->text.len < end) {
-        memcpy(dst, ct->text.data, ct->text.len);
-        written = (int)ct->text.len;
-      }
+      append_pattern_bytes(buf, cap, &pos, ct->text.data, ct->text.len);
       break;
     default:
       break;
     }
-
-    if (written > 0)
-      dst += written;
   }
 
-  *dst = '\0';
-  return (int)(dst - buf);
+  buf[pos] = '\0';
+  return (int)pos;
 }
 
 static void console_sink_write(log_sink_t *sink, const log_entry_t *entry) {
@@ -488,6 +514,10 @@ log_sink_t *sink_console_create(const console_sink_opts_t *opts) {
     return NULL;
 
   sync_mutex_init(&sink->write_mutex);
+  if (!sink->write_mutex) {
+    free(sink);
+    return NULL;
+  }
 
   sink_base_init(&sink->base, console_sink_write, console_sink_flush, console_sink_destroy,
                  SINK_KIND_CONSOLE);
@@ -530,13 +560,19 @@ typedef struct {
   atomic_int rotate_flag;     // 1 => rotate before next write
   size_t max_size;
   int max_files;
-  sync_mutex_t rotate_mutex;
+  sync_rwlock_t rwlock;
 } file_sink_t;
 
-static void file_sink_rotate(file_sink_t *fs) {
-  sync_mutex_lock(&fs->rotate_mutex);
+static void file_sink_rotate_wrlocked(file_sink_t *fs) {
+  if (fs->max_size == 0) {
+    return;
+  }
+  if (!atomic_load(&fs->rotate_flag) &&
+      atomic_load(&fs->bytes_written) < (int64_t)fs->max_size) {
+    return;
+  }
 
-  // Close current file
+  // Close current file while holding exclusive lock (no concurrent pwrite on fd)
   if (fs->fd != SALTS_INVALID_FILE) {
     fs_close(fs->fd);
     fs->fd = SALTS_INVALID_FILE;
@@ -571,8 +607,12 @@ static void file_sink_rotate(file_sink_t *fs) {
     atomic_store(&fs->bytes_written, 0);
     atomic_store(&fs->rotate_flag, 0);
   }
+}
 
-  sync_mutex_unlock(&fs->rotate_mutex);
+static void file_sink_rotate(file_sink_t *fs) {
+  sync_rwlock_wrlock(&fs->rwlock);
+  file_sink_rotate_wrlocked(fs);
+  sync_rwlock_wrunlock(&fs->rwlock);
 }
 
 static void file_sink_write(log_sink_t *sink, const log_entry_t *entry) {
@@ -589,42 +629,45 @@ static void file_sink_write(log_sink_t *sink, const log_entry_t *entry) {
   if (fs->max_size > 0 && atomic_load(&fs->rotate_flag)) {
     file_sink_rotate(fs);
   }
-  if (fs->fd == SALTS_INVALID_FILE) {
-    return;
-  }
 
-  int64_t write_offset = atomic_fetch_add(&fs->offset, len);
-  int written = fs_pwrite(fs->fd, line, (size_t)len, write_offset);
-  if (written <= 0) {
-    return;
-  }
-
-  if (fs->max_size > 0) {
-    int64_t total_written = atomic_fetch_add(&fs->bytes_written, written) + written;
-    if (total_written >= (int64_t)fs->max_size) {
-      atomic_store(&fs->rotate_flag, 1);
-      file_sink_rotate(fs);
+  int need_rotate = 0;
+  sync_rwlock_rdlock(&fs->rwlock);
+  if (fs->fd != SALTS_INVALID_FILE) {
+    int64_t write_offset = atomic_fetch_add(&fs->offset, len);
+    int written = fs_pwrite(fs->fd, line, (size_t)len, write_offset);
+    if (written > 0 && fs->max_size > 0) {
+      int64_t total_written = atomic_fetch_add(&fs->bytes_written, written) + written;
+      if (total_written >= (int64_t)fs->max_size) {
+        atomic_store(&fs->rotate_flag, 1);
+        need_rotate = 1;
+      }
     }
+  }
+  sync_rwlock_rdunlock(&fs->rwlock);
+
+  if (need_rotate) {
+    file_sink_rotate(fs);
   }
 }
 
 static void file_sink_flush(log_sink_t *sink) {
   file_sink_t *fs = (file_sink_t *)sink;
-  sync_mutex_lock(&fs->rotate_mutex);
+  sync_rwlock_rdlock(&fs->rwlock);
   if (fs->fd != SALTS_INVALID_FILE) {
     fs_fsync(fs->fd);
   }
-  sync_mutex_unlock(&fs->rotate_mutex);
+  sync_rwlock_rdunlock(&fs->rwlock);
 }
 
 static void file_sink_destroy(log_sink_t *sink) {
   file_sink_t *fs = (file_sink_t *)sink;
-  sync_mutex_lock(&fs->rotate_mutex);
+  sync_rwlock_wrlock(&fs->rwlock);
   if (fs->fd != SALTS_INVALID_FILE) {
     fs_close(fs->fd);
+    fs->fd = SALTS_INVALID_FILE;
   }
-  sync_mutex_unlock(&fs->rotate_mutex);
-  sync_mutex_destroy(&fs->rotate_mutex);
+  sync_rwlock_wrunlock(&fs->rwlock);
+  sync_rwlock_destroy(&fs->rwlock);
   tstr_free(fs->path);
   pattern_free(&fs->pattern);
   free(fs);
@@ -638,7 +681,10 @@ log_sink_t *sink_file_create(const file_sink_opts_t *opts) {
   if (!sink)
     return NULL;
 
-  sync_mutex_init(&sink->rotate_mutex);
+  if (sync_rwlock_init(&sink->rwlock) != 0) {
+    free(sink);
+    return NULL;
+  }
 
   sink_base_init(&sink->base, file_sink_write, file_sink_flush, file_sink_destroy, SINK_KIND_FILE);
 
@@ -646,7 +692,7 @@ log_sink_t *sink_file_create(const file_sink_opts_t *opts) {
   if (!sink->path ||
       pattern_compile(opts->pattern ? opts->pattern : SALTS_LOG_DEFAULT_PATTERN,
                       &sink->pattern) != 0) {
-    sync_mutex_destroy(&sink->rotate_mutex);
+    sync_rwlock_destroy(&sink->rwlock);
     tstr_free(sink->path);
     free(sink);
     return NULL;
@@ -659,7 +705,7 @@ log_sink_t *sink_file_create(const file_sink_opts_t *opts) {
 
   sink->fd = fs_open(opts->path, flags, SALTS_FS_DEFAULT_MODE);
   if (sink->fd == SALTS_INVALID_FILE) {
-    sync_mutex_destroy(&sink->rotate_mutex);
+    sync_rwlock_destroy(&sink->rwlock);
     tstr_free(sink->path);
     pattern_free(&sink->pattern);
     free(sink);
@@ -1208,6 +1254,7 @@ static void logger_process_batch(void *ctx, uint64_t first_seq, uint64_t last_se
 
 static void async_logger_thread(void *arg) {
   tlog_t *logger = (tlog_t *)arg;
+  tls_async_consumer_logger = logger;
   uint64_t next_sequence = disruptor_consumer_register(logger->disruptor, &logger->consumer);
   atomic_store(&logger->consumer_ready, 1);
 
@@ -1233,6 +1280,7 @@ static void async_logger_thread(void *arg) {
   }
 
   disruptor_consumer_unregister(logger->disruptor, &logger->consumer);
+  tls_async_consumer_logger = NULL;
 }
 
 static int logger_start_async(tlog_t *logger) {
@@ -1258,6 +1306,28 @@ static void logger_stop_async(tlog_t *logger) {
 
 static int logger_publish_entry(tlog_t *logger, mem_buffer_t *buffer) {
   disruptor_cursor_t cursor = {0};
+
+  // Re-entrant logging from a sink running on this logger's consumer thread
+  // must not block waiting for the consumer to drain the ring.
+  if (tls_async_consumer_logger == logger) {
+    if (!disruptor_publisher_try_claim(logger->disruptor, &cursor)) {
+      mem_release(buffer);
+      atomic_fetch_add(&logger->logs_dropped, 1);
+      return -1;
+    }
+    _Atomic(mem_buffer_t *) *slot =
+        (_Atomic(mem_buffer_t *) *)disruptor_acquire_entry(logger->disruptor, &cursor);
+    if (!slot || cursor.sequence == 0U) {
+      mem_release(buffer);
+      atomic_fetch_add(&logger->logs_dropped, 1);
+      return -1;
+    }
+    atomic_store_explicit(slot, buffer, memory_order_release);
+    (void)disruptor_publisher_publish(logger->disruptor, &cursor);
+    atomic_fetch_add(&logger->logs_published, 1);
+    return 0;
+  }
+
   disruptor_publisher_next_entry_blocking(logger->disruptor, &cursor);
 
   _Atomic(mem_buffer_t *) *slot =
@@ -1293,6 +1363,13 @@ tlog_t *tlog_create(const tlog_config_t *config) {
   sync_mutex_init(&logger->sink_mutex);
   sync_mutex_init(&logger->wake_mutex);
   sync_cond_init(&logger->wake_cond);
+  if (!logger->sink_mutex || !logger->wake_mutex || !logger->wake_cond) {
+    sync_cond_destroy(&logger->wake_cond);
+    sync_mutex_destroy(&logger->wake_mutex);
+    sync_mutex_destroy(&logger->sink_mutex);
+    free(logger);
+    return NULL;
+  }
 
   atomic_store(&logger->logs_written, 0);
   atomic_store(&logger->logs_dropped, 0);
@@ -1342,7 +1419,7 @@ tlog_t *tlog_create(const tlog_config_t *config) {
 }
 
 void tlog_destroy(tlog_t *logger) {
-  if (!logger)
+  if (!logger || tls_async_consumer_logger == logger)
     return;
 
   tlog_flush(logger);
@@ -1406,7 +1483,7 @@ void tlog_remove_sink(tlog_t *logger, log_sink_t *sink) {
 }
 
 void tlog_flush(tlog_t *logger) {
-  if (!logger)
+  if (!logger || tls_async_consumer_logger == logger)
     return;
  
   // Wait until all logs visible at flush entry have been written.

@@ -1,14 +1,10 @@
 #include <native_io.h>
 #include <native_ipc.h>
+#include "native_io_win32_internal.h"
 
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-
-#if defined(interface)
-  #undef interface
-#endif
-#include <windows.h>
 
 typedef enum ipc_slot_phase {
   SALTS_IPC_SLOT_FREE = 0,
@@ -30,7 +26,7 @@ typedef struct ipc_slot {
 
 typedef struct ipc_server_impl {
   ipc_slot *slots;
-  char *name;
+  WCHAR *wide_name;
   size_t capacity;
   size_t active;
   size_t cursor;
@@ -49,20 +45,15 @@ typedef struct ipc_server_impl {
   bool driver_active;
 } ipc_server_impl;
 
-static int ipc_windows_error(DWORD error) {
-  if (error == ERROR_SUCCESS || error > (DWORD)INT_MAX) return SALTS_EIO;
-  return -(int)error;
-}
-
 static DWORD ipc_server_access(ipc_pipe_direction direction) {
   if (direction == SALTS_IPC_PIPE_READ) return PIPE_ACCESS_INBOUND;
   if (direction == SALTS_IPC_PIPE_WRITE) return PIPE_ACCESS_OUTBOUND;
   return PIPE_ACCESS_DUPLEX;
 }
 
-static HANDLE ipc_windows_create_instance(const char *name, ipc_pipe_direction direction,
+static HANDLE ipc_windows_create_instance(const WCHAR *wide_name, ipc_pipe_direction direction,
                                           size_t input_buffer_size, size_t output_buffer_size) {
-  return CreateNamedPipeA(name, ipc_server_access(direction) | FILE_FLAG_OVERLAPPED,
+  return CreateNamedPipeW(wide_name, ipc_server_access(direction) | FILE_FLAG_OVERLAPPED,
                           PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                           PIPE_UNLIMITED_INSTANCES, (DWORD)output_buffer_size,
                           (DWORD)input_buffer_size, 0u, NULL);
@@ -71,9 +62,15 @@ static HANDLE ipc_windows_create_instance(const char *name, ipc_pipe_direction d
 int ipc_platform_named_pipe_create_instance(const char *name, ipc_pipe_direction direction,
                                             size_t input_buffer_size, size_t output_buffer_size,
                                             ipc_pipe_endpoint *out_endpoint) {
-  HANDLE handle = ipc_windows_create_instance(name, direction, input_buffer_size,
-                                               output_buffer_size);
-  if (handle == INVALID_HANDLE_VALUE) return ipc_windows_error(GetLastError());
+  WCHAR *wide_name = NULL;
+  HANDLE handle;
+  int status = native_io_win32_utf8_to_wide(name, &wide_name);
+  if (status != SALTS_OK) return status;
+  handle = ipc_windows_create_instance(wide_name, direction, input_buffer_size,
+                                       output_buffer_size);
+  status = handle == INVALID_HANDLE_VALUE ? native_io_win32_last_error() : SALTS_OK;
+  free(wide_name);
+  if (status != SALTS_OK) return status;
   *out_endpoint = (ipc_pipe_endpoint){(uintptr_t)handle, NATIVE_IO_PIPE_ENDPOINT_ASYNC_CAPABLE};
   return SALTS_OK;
 }
@@ -110,7 +107,7 @@ static void ipc_slot_poll(ipc_slot *slot) {
     slot->status = SALTS_ECANCELED;
   } else {
     slot->phase = SALTS_IPC_SLOT_READY_FAILED;
-    slot->status = ipc_windows_error(error);
+    slot->status = native_io_win32_error(error);
   }
 }
 
@@ -120,26 +117,28 @@ bool ipc_platform_capability_supported(ipc_pipe_capability capability) {
 }
 
 int ipc_platform_endpoint_close(uintptr_t handle) {
-  return CloseHandle((HANDLE)handle) ? SALTS_OK : ipc_windows_error(GetLastError());
+  return CloseHandle((HANDLE)handle) ? SALTS_OK : native_io_win32_last_error();
 }
 
 int ipc_platform_server_init(ipc_pipe_server *server,
                                    const ipc_pipe_server_config *config) {
   ipc_server_impl *impl;
-  const size_t name_length = strlen(config->name);
   size_t index;
+  int status;
   if (config->request_capacity > SIZE_MAX / sizeof(ipc_slot)) return SALTS_ERANGE;
   impl = (ipc_server_impl *)calloc(1u, sizeof(*impl));
   if (impl == NULL) return SALTS_ENOMEM;
   impl->slots = (ipc_slot *)calloc(config->request_capacity, sizeof(*impl->slots));
-  impl->name = (char *)malloc(name_length + 1u);
-  if (impl->slots == NULL || impl->name == NULL) {
-    free(impl->name);
-    free(impl->slots);
+  if (impl->slots == NULL) {
     free(impl);
     return SALTS_ENOMEM;
   }
-  memcpy(impl->name, config->name, name_length + 1u);
+  status = native_io_win32_utf8_to_wide(config->name, &impl->wide_name);
+  if (status != SALTS_OK) {
+    free(impl->slots);
+    free(impl);
+    return status;
+  }
   impl->capacity = config->request_capacity;
   impl->input_buffer_size = config->input_buffer_size;
   impl->output_buffer_size = config->output_buffer_size;
@@ -177,15 +176,15 @@ int ipc_platform_server_try_accept(ipc_pipe_server *server,
     return SALTS_ENOBUFS;
   }
   slot->event = CreateEventW(NULL, TRUE, FALSE, NULL);
-  if (slot->event == NULL) return ipc_windows_error(GetLastError());
+  if (slot->event == NULL) return native_io_win32_last_error();
   memset(&slot->overlapped, 0, sizeof(slot->overlapped));
   slot->overlapped.hEvent = slot->event;
-  handle = ipc_windows_create_instance(impl->name, impl->direction, impl->input_buffer_size,
+  handle = ipc_windows_create_instance(impl->wide_name, impl->direction, impl->input_buffer_size,
                                        impl->output_buffer_size);
   if (handle == INVALID_HANDLE_VALUE) {
     error = GetLastError();
     ipc_slot_release(slot, false);
-    return ipc_windows_error(error);
+    return native_io_win32_error(error);
   }
   slot->handle = (uintptr_t)handle;
   slot->request_id = impl->next_request_id++;
@@ -197,7 +196,7 @@ int ipc_platform_server_try_accept(ipc_pipe_server *server,
     else if (error == ERROR_PIPE_CONNECTED) slot->phase = SALTS_IPC_SLOT_READY_OK;
     else {
       ipc_slot_release(slot, true);
-      return ipc_windows_error(error);
+      return native_io_win32_error(error);
     }
   }
   ++impl->active;
@@ -218,7 +217,7 @@ int ipc_platform_server_cancel(ipc_pipe_server *server,
     if (slot->phase != SALTS_IPC_SLOT_PENDING) return SALTS_EALREADY;
     if (CancelIoEx((HANDLE)slot->handle, &slot->overlapped)) return SALTS_OK;
     error = GetLastError();
-    return error == ERROR_NOT_FOUND ? SALTS_OK : ipc_windows_error(error);
+    return error == ERROR_NOT_FOUND ? SALTS_OK : native_io_win32_error(error);
   }
   return SALTS_ENOENT;
 }
@@ -322,7 +321,7 @@ bool ipc_platform_server_get_stats(const ipc_pipe_server *server,
 int ipc_platform_server_destroy(ipc_pipe_server *server) {
   ipc_server_impl *impl = (ipc_server_impl *)server->impl;
   if (!impl->close_requested || impl->active != 0u || impl->driver_active) return SALTS_EBUSY;
-  free(impl->name);
+  free(impl->wide_name);
   free(impl->slots);
   free(impl);
   server->impl = NULL;
@@ -331,13 +330,18 @@ int ipc_platform_server_destroy(ipc_pipe_server *server) {
 
 int ipc_platform_named_pipe_connect(const char *name, ipc_pipe_direction direction,
                                           ipc_pipe_endpoint *out_endpoint) {
-  HANDLE handle = CreateFileA(name, ipc_client_access(direction), 0u, NULL, OPEN_EXISTING,
-                              FILE_FLAG_OVERLAPPED, NULL);
+  WCHAR *wide_name = NULL;
+  HANDLE handle;
+  int status = native_io_win32_utf8_to_wide(name, &wide_name);
+  if (status != SALTS_OK) return status;
+  handle = CreateFileW(wide_name, ipc_client_access(direction), 0u, NULL, OPEN_EXISTING,
+                       FILE_FLAG_OVERLAPPED, NULL);
+  free(wide_name);
   if (handle == INVALID_HANDLE_VALUE) {
     DWORD error = GetLastError();
     if (error == ERROR_PIPE_BUSY) return SALTS_EBUSY;
     if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return SALTS_ENOENT;
-    return ipc_windows_error(error);
+    return native_io_win32_error(error);
   }
   /* CreateFile also opens regular files; only a pipe may become an IPC endpoint. */
   if (GetFileType(handle) != FILE_TYPE_PIPE) {

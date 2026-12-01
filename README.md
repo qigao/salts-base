@@ -1,45 +1,5 @@
 # SaltsBase
 
-## Upstream dependency versions
-
-Select the upstream SDK release through `VCPKG_CACHE_VERSION` in the parent
-environment (for example, by loading the local `.env`). Use the same version
-for the `VCPKG_CACHE_REPOSITORY_ROOT` checkout. Values contain the version
-without the `v` prefix; missing variables fail rather than choosing `latest`.
-The shared `resolve-release` entry point is required (not present in v0.1.2).
-
-Set `VCPKG_TARGET_TRIPLET` to the triplet for your platform and compiler.
-Export the release version, checkout path, triplet and `GH_TOKEN` or
-`GITHUB_TOKEN` in the calling shell. The per-triplet descriptors in
-[`slates/dependencies/`](slates/dependencies) resolve to URL and SHA-256 locks.
-Generate the lock before restoring the SDK.
-
-```sh
-python "$VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py" resolve-release \
-  "slates/dependencies/$VCPKG_TARGET_TRIPLET.lock.json" \
-  --output-lock "build/dependencies/$VCPKG_TARGET_TRIPLET.lock.json"
-python "$VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py" locked \
-  "build/dependencies/$VCPKG_TARGET_TRIPLET.lock.json" \
-  --destination "build/dependencies/$VCPKG_TARGET_TRIPLET-$VCPKG_CACHE_VERSION" \
-  --payload vcpkg_installed
-```
-
-Set the SDK root variable for your platform and compiler to the restore
-receipt's `root`. The resolver requires the published SHA-256 digest and the
-restore verifies the archive before installing it. Restore each version into
-its own directory. [Platform profiles](#cross-platform-slate-profiles)
-
-CI resolves dependency assets once in the preparation job. Platform jobs use
-those locks and verified blobs from the same infrastructure checkout.
-[Native CI workflow](.github/workflows/native-ci.yml)
-
-This keeps consumer version policy in the environment, asset digests in the
-upstream release, and generated restore locks in build inputs. Updating a
-release no longer requires editing a digest table for every platform. SDK
-manifests, compiler/ABI selection and product tests remain mandatory. To roll
-back, choose the previous exact release and restore into its own directory.
-
-
 [![Native and Android CI](https://github.com/qigao/salts-base/actions/workflows/native-ci.yml/badge.svg)](https://github.com/qigao/salts-base/actions/workflows/native-ci.yml)
 [![C11](https://img.shields.io/badge/C-11-A8B9CC?logo=c&logoColor=white)](slate.json)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](slate.json)
@@ -94,7 +54,8 @@ their own headers.
 
 Build from the repository root with [Slate 0.1.21](https://github.com/qigao/slates-build/releases/tag/v0.1.21),
 Ninja, Git, Python 3.12+, curl, pkgconf and the compiler for the target
-platform. For Linux Media system dependencies, see the package installation
+platform. Slate exports SDK metadata from each library's `install` record.
+For Linux Media system dependencies, see the package installation
 step in the [CI workflow](.github/workflows/native-ci.yml).
 
 Copy [`.env.example`](.env.example) to `.env` and fill in the paths for your
@@ -110,6 +71,23 @@ Set `SALTS_UNICODE_DATA_DIR` to the [Unicode 17.0.0 cache](unicode/data/README.m
 for conformance tests. Install the pinned [Markdown oracle requirements](parser/markdown/tests/oracle-requirements.txt)
 into the Python environment used by Slate (`python` on Windows and `python3`
 elsewhere).
+
+### Upstream dependency versions
+
+Set `VCPKG_CACHE_VERSION` without a `v` prefix and use the matching
+`v${VCPKG_CACHE_VERSION}` checkout of vcpkg-cache. Set `VCPKG_TARGET_TRIPLET`
+for the selected compiler and platform. The resolver reads `GH_TOKEN` or
+`GITHUB_TOKEN` from the calling environment.
+
+```sh
+python "$VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py" resolve-release \
+  "slates/dependencies/$VCPKG_TARGET_TRIPLET.lock.json" \
+  --output-lock "build/dependencies/$VCPKG_TARGET_TRIPLET.lock.json"
+python "$VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py" locked \
+  "build/dependencies/$VCPKG_TARGET_TRIPLET.lock.json" \
+  --destination "build/dependencies/$VCPKG_TARGET_TRIPLET-$VCPKG_CACHE_VERSION" \
+  --payload vcpkg_installed
+```
 
 ### Build on Windows x64
 
@@ -210,8 +188,9 @@ exports `share/slate/salts/pkg.json` and `lib/pkgconfig/salts.pc`. Set
 ```
 
 Add `salts` to the consumer's `private.deps` or `public.deps`. Libraries with
-an `install` record export `share/slate/<target>/pkg.json`. Static package
-manifests include their link dependencies. Rebuild
+an `install` record export `share/slate/<target>/pkg.json`, including Unicode,
+Media, Serial, Coroutine, NativeIO, ASN.1, SIMD, URI and TinyTest. Static
+package manifests include their link dependencies. Rebuild
 applications that previously linked the Unicode or Media static archive and
 deploy the matching shared libraries with them. For libraries without a
 package manifest, use the staged headers and library files with the
