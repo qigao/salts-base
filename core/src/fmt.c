@@ -32,6 +32,34 @@ enum {
   FMT_MODIFIER_MAX = 59
 };
 
+static const fmt_enum_item_desc g_fmt_type_enum_items[] = {
+    {(int64_t)FMT_TYPE_NONE, "FMT_TYPE_NONE", "none"},
+    {(int64_t)FMT_TYPE_CHAR, "FMT_TYPE_CHAR", "char"},
+    {(int64_t)FMT_TYPE_INT, "FMT_TYPE_INT", "int"},
+    {(int64_t)FMT_TYPE_UINT, "FMT_TYPE_UINT", "uint"},
+    {(int64_t)FMT_TYPE_LONG, "FMT_TYPE_LONG", "long"},
+    {(int64_t)FMT_TYPE_ULONG, "FMT_TYPE_ULONG", "ulong"},
+    {(int64_t)FMT_TYPE_LLONG, "FMT_TYPE_LLONG", "llong"},
+    {(int64_t)FMT_TYPE_ULLONG, "FMT_TYPE_ULLONG", "ullong"},
+    {(int64_t)FMT_TYPE_DOUBLE, "FMT_TYPE_DOUBLE", "double"},
+    {(int64_t)FMT_TYPE_STR, "FMT_TYPE_STR", "str"},
+    {(int64_t)FMT_TYPE_PTR, "FMT_TYPE_PTR", "ptr"},
+    {(int64_t)FMT_TYPE_SIZE, "FMT_TYPE_SIZE", "size"},
+    {(int64_t)FMT_TYPE_BOOL, "FMT_TYPE_BOOL", "bool"},
+    {(int64_t)FMT_TYPE_STRV, "FMT_TYPE_STRV", "strv"},
+    {(int64_t)FMT_TYPE_TIME, "FMT_TYPE_TIME", "time"},
+};
+
+static const fmt_enum_desc g_fmt_type_enum_meta = {
+    "fmt_type_t",
+    g_fmt_type_enum_items,
+    sizeof(g_fmt_type_enum_items) / sizeof(g_fmt_type_enum_items[0]),
+};
+
+SALTS_C_API const fmt_enum_desc *fmt_type_t_meta(void) {
+  return &g_fmt_type_enum_meta;
+}
+
 typedef struct {
   char text[FMT_FORMAT_CAP];
   size_t len;
@@ -601,31 +629,35 @@ SALTS_C_API tstr fmt_print_tstr_v(tstr s, vstr pattern, const fmt_arg_t *args,
   char *buf = stack;
   size_t cap = FMT_TSTR_STACK_CAP;
 
-  if (!s)
-    s = tstr_new();
   if ((!pattern.data && pattern.len > 0) || (!args && arg_count > 0))
-    return s;
+    return s ? s : tstr_new();
 
   for (;;) {
     int written = fmt_print_v(buf, cap, pattern, args, arg_count);
-    if (written < 0)
-      break;
+    if (written < 0) {
+      if (buf != stack)
+        free(buf);
+      return s ? s : tstr_new();
+    }
 
     if ((size_t)written < cap - 1) {
-      if (written > 0)
+      if (!s) {
+        s = (written > 0) ? tstr_dup_len(buf, (size_t)written) : tstr_new();
+      } else if (written > 0) {
         s = tstr_cat_len(s, buf, (size_t)written);
+      }
       break;
     }
 
     if (buf != stack)
       free(buf);
     if (cap > (SIZE_MAX / 2))
-      return s;
+      return NULL;
 
     cap *= 2;
     buf = (char *)malloc(cap);
     if (!buf)
-      return s;
+      return NULL;
   }
 
   if (buf != stack)

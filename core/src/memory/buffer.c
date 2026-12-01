@@ -12,7 +12,20 @@
 
 /* ── internal types ───────────────────────────────────────── */
 
-#define MEM_ALIGNMENT 8
+typedef union salts_mem_max_align {
+    void *p;
+    double d;
+    long double ld;
+    int64_t i64;
+} salts_mem_max_align_t;
+
+#if defined(_MSC_VER)
+  #define MEM_ALIGNMENT (__alignof(salts_mem_max_align_t))
+#else
+  #define MEM_ALIGNMENT (_Alignof(salts_mem_max_align_t))
+#endif
+#define SLAB_HEADER_SIZE MEM_ALIGNMENT
+#define MEM_BUFFER_HEADER_SIZE ((sizeof(mem_buffer_t) + MEM_ALIGNMENT - 1U) & ~(MEM_ALIGNMENT - 1U))
 #define POOL_SIZE_CLASSES 9
 #define BUFFER_CACHE_LINE_SIZE 64U
 #define BUFFER_CACHE_SHARDS 8U
@@ -22,6 +35,12 @@
 #define INTERNAL_BUFFER_CACHE_SLOTS 4U
 #define INTERNAL_BUFFER_CACHE_FULL_MASK ((1U << INTERNAL_BUFFER_CACHE_SLOTS) - 1U)
 
+_Static_assert(sizeof(_Atomic size_t) == sizeof(size_t),
+               "mem_pool_t atomic size_t must match plain size_t ABI");
+_Static_assert(sizeof(_Atomic uint32_t) == sizeof(uint32_t),
+               "mem_buffer_t atomic uint32_t must match plain uint32_t ABI");
+_Static_assert(SLAB_HEADER_SIZE >= sizeof(void *),
+               "slab header must fit backpointer before aligned payload");
 _Static_assert(INTERNAL_BUFFER_CACHE_SHARDS == BUFFER_CACHE_SHARDS,
                "internal and external caches share the thread shard selector");
 _Static_assert(INTERNAL_BUFFER_CACHE_SHARDS * INTERNAL_BUFFER_CACHE_SLOTS ==
@@ -29,10 +48,6 @@ _Static_assert(INTERNAL_BUFFER_CACHE_SHARDS * INTERNAL_BUFFER_CACHE_SLOTS ==
                "internal buffer cache capacity must match the public limit");
 
 typedef struct mem_slab_s mem_slab_t;
-
-typedef struct {
-    mem_slab_t* slab;
-} slab_tag_t;
 
 typedef struct free_node_s {
     struct free_node_s* next;
@@ -52,8 +67,10 @@ typedef struct oversize_header_s {
     uint32_t magic;
     size_t total_size;
     struct oversize_header_s* next;
-    void* slab_null_mark; // This will be at ptr - sizeof(void*), must be NULL
 } oversize_header_t;
+
+#define OVERSIZE_HEADER_SIZE \
+    (((sizeof(oversize_header_t) + sizeof(void *)) + MEM_ALIGNMENT - 1U) & ~(MEM_ALIGNMENT - 1U))
 
 /* ── globals ──────────────────────────────────────────────── */
 
@@ -119,6 +136,7 @@ typedef struct mem_pool_cache_s {
 
 static buffer_cache_shard_t g_external_wrapper_shards[BUFFER_CACHE_SHARDS];
 static atomic_size_t g_external_wrapper_next_shard;
+static _Atomic uint_fast64_t g_pool_epoch = 1U;
 static SALTS_THREAD_LOCAL unsigned int g_external_wrapper_shard;
 static SALTS_THREAD_LOCAL unsigned int g_external_wrapper_shard_initialized;
 static SALTS_THREAD_LOCAL unsigned int g_external_wrapper_take_cursor;
@@ -126,6 +144,7 @@ static SALTS_THREAD_LOCAL unsigned int g_external_wrapper_put_cursor;
 static SALTS_THREAD_LOCAL unsigned int g_internal_buffer_take_slot;
 static SALTS_THREAD_LOCAL unsigned int g_internal_buffer_put_slot;
 static SALTS_THREAD_LOCAL mem_pool_t *g_slab_magazine_hint_pool;
+static SALTS_THREAD_LOCAL uint64_t g_slab_magazine_hint_epoch;
 static SALTS_THREAD_LOCAL unsigned int g_slab_magazine_checked_classes;
 static SALTS_THREAD_LOCAL unsigned int g_slab_magazine_ready_classes;
 
@@ -133,20 +152,32 @@ static SALTS_THREAD_LOCAL unsigned int g_slab_magazine_ready_classes;
 #define POOL_LOCK_COUNT 32
 static sync_mutex_t g_pool_locks[POOL_LOCK_COUNT];
 static sync_once_t g_pool_locks_once = SALTS_ONCE_INIT;
+static int g_pool_locks_failed = 0;
+static int g_global_pool_ready = 0;
 
 static void pool_locks_init_cb(void) {
     for (int i = 0; i < POOL_LOCK_COUNT; i++) {
         sync_mutex_init(&g_pool_locks[i]);
+        if (!g_pool_locks[i]) {
+            g_pool_locks_failed = 1;
+            for (int j = 0; j < i; j++) {
+                sync_mutex_destroy(&g_pool_locks[j]);
+            }
+            return;
+        }
     }
 }
 
 static inline sync_mutex_t* get_pool_lock(mem_pool_t* pool) {
     sync_once(&g_pool_locks_once, pool_locks_init_cb);
+    if (g_pool_locks_failed) return NULL;
     return &g_pool_locks[((uintptr_t)pool >> 7) % POOL_LOCK_COUNT];
 }
 
 static void global_pool_init_cb(void) {
-    mem_init(&g_global_pool, 0);
+    if (mem_init(&g_global_pool, 0) == 0) {
+        g_global_pool_ready = 1;
+    }
 }
 
 static unsigned int external_wrapper_current_shard(void) {
@@ -389,6 +420,16 @@ static int slab_magazine_ensure_nolock(mem_pool_t *pool) {
 }
 
 /* TLS tracks only local publication hints; the atomic slot remains the ownership source. */
+static void slab_magazine_sync_tls_hint(mem_pool_t *pool) {
+    uint64_t epoch = (uint64_t)atomic_load_explicit(&g_pool_epoch, memory_order_acquire);
+    if (g_slab_magazine_hint_pool != pool || g_slab_magazine_hint_epoch != epoch) {
+        g_slab_magazine_hint_pool = pool;
+        g_slab_magazine_hint_epoch = epoch;
+        g_slab_magazine_checked_classes = 0U;
+        g_slab_magazine_ready_classes = 0U;
+    }
+}
+
 static void *slab_magazine_take(mem_pool_t *pool, int class_idx, int *needs_init) {
     slab_magazine_t *magazine;
     unsigned int shard;
@@ -396,15 +437,11 @@ static void *slab_magazine_take(mem_pool_t *pool, int class_idx, int *needs_init
 
     *needs_init = 0;
     if (class_idx < 0 || class_idx >= POOL_SIZE_CLASSES) return NULL;
+    slab_magazine_sync_tls_hint(pool);
     bit = 1U << (unsigned int)class_idx;
     if ((g_slab_magazine_checked_classes & bit) != 0U &&
         (g_slab_magazine_ready_classes & bit) == 0U)
         return NULL;
-    if (g_slab_magazine_hint_pool != pool) {
-        g_slab_magazine_hint_pool = pool;
-        g_slab_magazine_checked_classes = 0U;
-        g_slab_magazine_ready_classes = 0U;
-    }
 
     g_slab_magazine_checked_classes |= bit;
     g_slab_magazine_ready_classes &= ~bit;
@@ -425,13 +462,9 @@ static int slab_magazine_put(mem_pool_t *pool, int class_idx, void *ptr) {
     void *expected = NULL;
 
     if (class_idx < 0 || class_idx >= POOL_SIZE_CLASSES || !ptr) return 0;
+    slab_magazine_sync_tls_hint(pool);
     bit = 1U << (unsigned int)class_idx;
     if ((g_slab_magazine_ready_classes & bit) != 0U) return 0;
-    if (g_slab_magazine_hint_pool != pool) {
-        g_slab_magazine_hint_pool = pool;
-        g_slab_magazine_checked_classes = 0U;
-        g_slab_magazine_ready_classes = 0U;
-    }
 
     magazine = slab_magazine_from_pool(pool);
     if (!magazine) return 0;
@@ -518,10 +551,10 @@ static mem_slab_t* alloc_slab(size_t block_size) {
 
     char* block = (char*)slab->memory;
     for (size_t i = 0; i < block_count; i++) {
-        slab_tag_t* tag = (slab_tag_t*)block;
-        tag->slab = slab;
+        char* user_ptr = block + SLAB_HEADER_SIZE;
+        *((mem_slab_t**)(user_ptr - sizeof(void*))) = slab;
 
-        free_node_t* node = (free_node_t*)(block + sizeof(slab_tag_t));
+        free_node_t* node = (free_node_t*)user_ptr;
         node->next = slab->free_list;
         slab->free_list = node;
         block += block_size;
@@ -596,14 +629,37 @@ static void* slab_alloc_nolock(mem_pool_t* pool, int class_idx) {
 
 /* ── pool lifecycle ───────────────────────────────────────── */
 
+static void pool_return_buffer_to_allocator_nolock(mem_pool_t* pool, mem_buffer_t* buffer);
+
+static void internal_buffer_cache_drain_nolock(mem_pool_t *pool) {
+    internal_buffer_cache_t *cache = internal_buffer_cache_from_pool(pool);
+    unsigned int shard;
+
+    if (!cache) return;
+    for (shard = 0; shard < INTERNAL_BUFFER_CACHE_SHARDS; ++shard) {
+        internal_buffer_cache_shard_t *cache_shard = &cache->shards[shard];
+        unsigned int slot;
+
+        atomic_store_explicit(&cache_shard->ready, 0U, memory_order_release);
+        for (slot = 0; slot < INTERNAL_BUFFER_CACHE_SLOTS; ++slot) {
+            mem_buffer_t *buffer =
+                atomic_exchange_explicit(&cache_shard->slots[slot], NULL, memory_order_acq_rel);
+            if (buffer) {
+                pool_return_buffer_to_allocator_nolock(pool, buffer);
+            }
+        }
+    }
+}
+
 mem_pool_t* mem_global(void) {
     sync_once(&g_global_once, global_pool_init_cb);
-    return &g_global_pool;
+    return g_global_pool_ready ? &g_global_pool : NULL;
 }
 
 int mem_init(mem_pool_t* pool, size_t initial_size) {
     if (!pool) return -1;
     (void)initial_size; /* Retained for source compatibility; allocation remains lazy. */
+    if (!get_pool_lock(pool)) return -1;
 
     for (int i = 0; i < POOL_SIZE_CLASSES; i++) {
         pool->slabs[i] = NULL;
@@ -614,6 +670,7 @@ int mem_init(mem_pool_t* pool, size_t initial_size) {
     atomic_store_explicit(&pool->total_allocated, 0, memory_order_relaxed);
     atomic_store_explicit(&pool->total_used, 0, memory_order_relaxed);
     atomic_store_explicit(&pool->recycle_count, 0, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_pool_epoch, 1U, memory_order_release);
 
     return 0;
 }
@@ -622,12 +679,16 @@ void mem_destroy(mem_pool_t* pool) {
     mem_pool_cache_t *pool_cache;
     internal_buffer_cache_t *buffer_cache = NULL;
     slab_magazine_t *slab_magazine = NULL;
+    sync_mutex_t *lock;
 
     if (!pool) return;
+    lock = get_pool_lock(pool);
+    if (!lock) return;
 
-    sync_mutex_lock(get_pool_lock(pool));
+    sync_mutex_lock(lock);
     internal_buffer_cache_clear(pool);
     slab_magazine_clear(pool, 0);
+    atomic_fetch_add_explicit(&g_pool_epoch, 1U, memory_order_release);
     pool_cache = mem_pool_cache_from_pool(pool);
     if (pool_cache) {
         buffer_cache = atomic_load_explicit(&pool_cache->buffer_cache, memory_order_relaxed);
@@ -636,7 +697,7 @@ void mem_destroy(mem_pool_t* pool) {
     atomic_store_explicit(&pool->recycle_count, 0U, memory_order_release);
     pool->recycle_head = NULL;
     oversize_free_all_nolock(pool);
-    sync_mutex_unlock(get_pool_lock(pool));
+    sync_mutex_unlock(lock);
     free(buffer_cache);
     free(slab_magazine);
     free(pool_cache);
@@ -659,11 +720,15 @@ void mem_destroy(mem_pool_t* pool) {
 }
 
 void mem_reset(mem_pool_t* pool) {
+    sync_mutex_t *lock;
     if (!pool) return;
+    lock = get_pool_lock(pool);
+    if (!lock) return;
 
-    sync_mutex_lock(get_pool_lock(pool));
+    sync_mutex_lock(lock);
     internal_buffer_cache_clear(pool);
     slab_magazine_clear(pool, 0);
+    atomic_fetch_add_explicit(&g_pool_epoch, 1U, memory_order_release);
     oversize_free_all_nolock(pool);
 
     for (int i = 0; i < POOL_SIZE_CLASSES; i++) {
@@ -674,10 +739,10 @@ void mem_reset(mem_pool_t* pool) {
 
             char* block = (char*)slab->memory;
             for (size_t j = 0; j < slab->block_count; j++) {
-                slab_tag_t* tag = (slab_tag_t*)block;
-                tag->slab = slab;
+                char* user_ptr = block + SLAB_HEADER_SIZE;
+                *((mem_slab_t**)(user_ptr - sizeof(void*))) = slab;
 
-                free_node_t* node = (free_node_t*)(block + sizeof(slab_tag_t));
+                free_node_t* node = (free_node_t*)user_ptr;
                 node->next = slab->free_list;
                 slab->free_list = node;
                 block += slab->block_size;
@@ -687,14 +752,19 @@ void mem_reset(mem_pool_t* pool) {
     }
 
     atomic_store_explicit(&pool->total_used, 0, memory_order_relaxed);
-    sync_mutex_unlock(get_pool_lock(pool));
+    sync_mutex_unlock(lock);
 }
 
 void mem_trim(mem_pool_t* pool) {
+    sync_mutex_t *lock;
     if (!pool) return;
+    lock = get_pool_lock(pool);
+    if (!lock) return;
 
-    sync_mutex_lock(get_pool_lock(pool));
+    sync_mutex_lock(lock);
+    internal_buffer_cache_drain_nolock(pool);
     slab_magazine_clear(pool, 1);
+    atomic_fetch_add_explicit(&g_pool_epoch, 1U, memory_order_release);
     for (int i = 0; i < POOL_SIZE_CLASSES; i++) {
         mem_slab_t** prev = (mem_slab_t**)&pool->slabs[i];
         mem_slab_t* slab = (mem_slab_t*)pool->slabs[i];
@@ -712,37 +782,41 @@ void mem_trim(mem_pool_t* pool) {
             slab = next;
         }
     }
-    sync_mutex_unlock(get_pool_lock(pool));
+    sync_mutex_unlock(lock);
 }
 
 /* ── public allocator ─────────────────────────────────────── */
 
 void* mem_alloc(mem_pool_t* pool, size_t size) {
     int magazine_needs_init = 0;
+    sync_mutex_t *lock;
 
     if (!pool || size == 0) return NULL;
+    lock = get_pool_lock(pool);
+    if (!lock) return NULL;
 
-    if (size > SIZE_MAX - sizeof(slab_tag_t)) return NULL;
-    size_t tagged_size = size + sizeof(slab_tag_t);
+    if (size > SIZE_MAX - SLAB_HEADER_SIZE) return NULL;
+    size_t tagged_size = size + SLAB_HEADER_SIZE;
     if (tagged_size > SIZE_MAX - (MEM_ALIGNMENT - 1U)) return NULL;
     size_t total = align_size(tagged_size, MEM_ALIGNMENT);
     int class_idx = size_class_index(total);
 
     if (class_idx < 0) {
-        if (size > SIZE_MAX - sizeof(oversize_header_t)) return NULL;
-        size_t alloc_size = sizeof(oversize_header_t) + size;
+        if (size > SIZE_MAX - OVERSIZE_HEADER_SIZE) return NULL;
+        size_t alloc_size = OVERSIZE_HEADER_SIZE + size;
         oversize_header_t* hdr = (oversize_header_t*)malloc(alloc_size);
         if (!hdr) return NULL;
+        char* user_ptr = (char*)hdr + OVERSIZE_HEADER_SIZE;
         hdr->magic = OVERSIZE_MAGIC;
         hdr->total_size = alloc_size;
-        hdr->slab_null_mark = NULL;
-        
-        sync_mutex_lock(get_pool_lock(pool));
+        *((void**)(user_ptr - sizeof(void*))) = NULL;
+
+        sync_mutex_lock(lock);
         oversize_link_nolock(pool, hdr);
-        sync_mutex_unlock(get_pool_lock(pool));
-        
+        sync_mutex_unlock(lock);
+
         atomic_fetch_add(&pool->total_used, alloc_size);
-        return (char*)hdr + sizeof(oversize_header_t);
+        return user_ptr;
     }
 
     void* ptr = slab_magazine_take(pool, class_idx, &magazine_needs_init);
@@ -752,10 +826,10 @@ void* mem_alloc(mem_pool_t* pool, size_t size) {
         return ptr;
     }
 
-    sync_mutex_lock(get_pool_lock(pool));
+    sync_mutex_lock(lock);
     if (magazine_needs_init) (void)slab_magazine_ensure_nolock(pool);
     ptr = slab_alloc_nolock(pool, class_idx);
-    sync_mutex_unlock(get_pool_lock(pool));
+    sync_mutex_unlock(lock);
 
     return ptr;
 }
@@ -767,17 +841,20 @@ void* mem_alloc_array(mem_pool_t* pool, size_t element_size, size_t count) {
 }
 
 void mem_free(mem_pool_t* pool, void* ptr) {
+    sync_mutex_t *lock;
     if (!pool || !ptr) return;
+    lock = get_pool_lock(pool);
+    if (!lock) return;
 
     /* Slab tags are always non-NULL pointers to the slab. 
-       Oversize headers have a NULL pointer at the same offset (ptr - 8). */
+       Oversize headers have a NULL pointer at the same offset (ptr - sizeof(void*)). */
     void** tag_ptr = (void**)((char*)ptr - sizeof(void*));
     if (*tag_ptr == NULL) {
-        oversize_header_t* hdr = (oversize_header_t*)((char*)ptr - sizeof(oversize_header_t));
+        oversize_header_t* hdr = (oversize_header_t*)((char*)ptr - OVERSIZE_HEADER_SIZE);
         if (hdr->magic == OVERSIZE_MAGIC) {
-            sync_mutex_lock(get_pool_lock(pool));
+            sync_mutex_lock(lock);
             oversize_unlink_nolock(pool, hdr);
-            sync_mutex_unlock(get_pool_lock(pool));
+            sync_mutex_unlock(lock);
             atomic_fetch_sub(&pool->total_used, hdr->total_size);
             hdr->magic = 0;
             free(hdr);
@@ -789,12 +866,12 @@ void mem_free(mem_pool_t* pool, void* ptr) {
         atomic_fetch_sub_explicit(&pool->total_used, slab->block_size, memory_order_relaxed);
         if (slab_magazine_put(pool, class_idx, ptr)) return;
 
-        sync_mutex_lock(get_pool_lock(pool));
+        sync_mutex_lock(lock);
         free_node_t* node = (free_node_t*)ptr;
         node->next = slab->free_list;
         slab->free_list = node;
         slab->free_count++;
-        sync_mutex_unlock(get_pool_lock(pool));
+        sync_mutex_unlock(lock);
     }
 }
 
@@ -827,7 +904,7 @@ char* mem_sprintf(mem_pool_t* pool, const char* fmt, ...) {
 static void pool_return_buffer_to_allocator_nolock(mem_pool_t* pool, mem_buffer_t* buffer) {
     if (!pool || !buffer) return;
     if (buffer->is_oversized) {
-        size_t total_size = sizeof(mem_buffer_t) + buffer->capacity;
+        size_t total_size = MEM_BUFFER_HEADER_SIZE + buffer->capacity;
         atomic_fetch_sub(&pool->total_used, total_size);
         free(buffer);
     } else {
@@ -842,19 +919,22 @@ static void pool_return_buffer_to_allocator_nolock(mem_pool_t* pool, mem_buffer_
 }
 
 mem_buffer_t* mem_get_buffer(mem_pool_t* pool, size_t min_size) {
+    sync_mutex_t *lock;
     if (!pool) return NULL;
+    lock = get_pool_lock(pool);
+    if (!lock) return NULL;
     if (min_size > SIZE_MAX - (MEM_ALIGNMENT - 1U)) return NULL;
 
     size_t aligned_size = align_size(min_size, MEM_ALIGNMENT);
-    if (aligned_size > SIZE_MAX - sizeof(mem_buffer_t)) return NULL;
-    size_t total_size = sizeof(mem_buffer_t) + aligned_size;
-    if (total_size > SIZE_MAX - sizeof(slab_tag_t)) return NULL;
-    size_t total_with_tag = total_size + sizeof(slab_tag_t);
+    if (aligned_size > SIZE_MAX - MEM_BUFFER_HEADER_SIZE) return NULL;
+    size_t total_size = MEM_BUFFER_HEADER_SIZE + aligned_size;
+    if (total_size > SIZE_MAX - SLAB_HEADER_SIZE) return NULL;
+    size_t total_with_tag = total_size + SLAB_HEADER_SIZE;
 
     mem_buffer_t* buffer = internal_buffer_cache_take(pool, aligned_size);
     if (buffer) return buffer;
 
-    sync_mutex_lock(get_pool_lock(pool));
+    sync_mutex_lock(lock);
     (void)internal_buffer_cache_ensure_nolock(pool);
     {
         int class_idx = size_class_index(total_with_tag);
@@ -876,7 +956,7 @@ mem_buffer_t* mem_get_buffer(mem_pool_t* pool, size_t min_size) {
         }
 
         if (raw) {
-            buffer->data = (char*)buffer + sizeof(mem_buffer_t);
+            buffer->data = (char*)buffer + MEM_BUFFER_HEADER_SIZE;
             buffer->capacity = aligned_size;
             buffer->used = 0;
             atomic_store(&buffer->ref_count, 1);
@@ -887,7 +967,7 @@ mem_buffer_t* mem_get_buffer(mem_pool_t* pool, size_t min_size) {
             buffer->free_user_data = NULL;
         }
     }
-    sync_mutex_unlock(get_pool_lock(pool));
+    sync_mutex_unlock(lock);
     return buffer;
 }
 
@@ -921,19 +1001,22 @@ static void release_external_buffer(mem_buffer_t* buffer) {
 
 static void release_internal_buffer(mem_buffer_t* buffer) {
     mem_pool_t* pool = buffer->pool;
+    sync_mutex_t* lock;
     if (!pool) return;
 
     if (buffer->is_oversized) {
-        size_t total_size = sizeof(mem_buffer_t) + buffer->capacity;
+        size_t total_size = MEM_BUFFER_HEADER_SIZE + buffer->capacity;
         atomic_fetch_sub(&pool->total_used, total_size);
         free(buffer);
         return;
     }
 
     if (!internal_buffer_cache_put(pool, buffer)) {
-        sync_mutex_lock(get_pool_lock(pool));
+        lock = get_pool_lock(pool);
+        if (!lock) return;
+        sync_mutex_lock(lock);
         pool_return_buffer_to_allocator_nolock(pool, buffer);
-        sync_mutex_unlock(get_pool_lock(pool));
+        sync_mutex_unlock(lock);
     }
 }
 

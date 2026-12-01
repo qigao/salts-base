@@ -72,6 +72,7 @@ SALTS_API void ring_spsc_write_release(ring_spsc_t *inst, size_t bytes_written);
  * NOTE: Returns contiguous data only. May need multiple calls to read all data.
  */
 SALTS_API uint8_t *ring_spsc_read_acquire(ring_spsc_t *inst, size_t *available);
+SALTS_API const uint8_t *ring_spsc_peek(const ring_spsc_t *inst, size_t *available);
 
 /**
  * @brief Release read operation

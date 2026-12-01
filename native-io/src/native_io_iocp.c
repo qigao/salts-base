@@ -3,17 +3,12 @@
 #include "native_io_kernel_test.h"
 #endif
 #include "native_io_accept_escrow.h"
+#include "native_io_win32_internal.h"
 
 #include <core/error_codes.h>
 
-#if defined(interface)
-  #undef interface
-#endif
-#include <windows.h>
-#include <winsock2.h>
 #include <mswsock.h>
 #include <ws2tcpip.h>
-#include <winternl.h>
 
 #include <limits.h>
 #include <stddef.h>
@@ -63,13 +58,6 @@ typedef struct iocp_request_record {
   bool pipe_accept;
 } iocp_request_record;
 
-typedef struct iocp_accept_result {
-  native_io_request request;
-  native_io_endpoint listener;
-  SOCKET child;
-  bool live;
-} iocp_accept_result;
-
 _Static_assert(offsetof(iocp_request_record, overlapped) == 0u,
                "OVERLAPPED must remain the stable request prefix");
 
@@ -78,7 +66,6 @@ typedef struct iocp_impl {
   HANDLE port;
   iocp_endpoint_record *endpoints;
   iocp_request_record *requests;
-  iocp_accept_result *accept_results;
   native_io_accept_escrow accept_escrow;
   uint32_t *free_endpoints;
   uint32_t *free_requests;
@@ -101,138 +88,43 @@ typedef struct iocp_impl {
   atomic_bool wake_pending;
 } iocp_impl;
 
-typedef struct iocp_file_mode_information {
-  ULONG mode;
-} iocp_file_mode_information;
-
-typedef NTSTATUS(NTAPI *iocp_query_file_fn)(HANDLE file, PIO_STATUS_BLOCK status,
-                                                  PVOID information, ULONG length,
-                                                  FILE_INFORMATION_CLASS information_class);
-
-enum { SALTS_IOCP_FILE_MODE_INFORMATION_CLASS = 16 };
-
 #define SALTS_IOCP_WAKE_KEY ((ULONG_PTR)UINTPTR_MAX)
-
-static void iocp_counter_increment(uint64_t *counter) {
-  if (*counter != UINT64_MAX) ++*counter;
-}
-
-static uint32_t iocp_next_generation(uint32_t generation) {
-  ++generation;
-  return generation == 0u ? 1u : generation;
-}
-
-static int iocp_native_error(DWORD error) {
-  if (error == ERROR_SUCCESS || error > (DWORD)INT_MAX) return SALTS_EIO;
-  return -(int)error;
-}
 
 static iocp_endpoint_record *iocp_endpoint(
     iocp_impl *impl, native_io_endpoint endpoint);
 
-static iocp_accept_result *iocp_accept_result_from_token(
-    iocp_impl *impl, uintptr_t token) {
-  const uintptr_t base = (uintptr_t)impl->accept_results;
-  const uintptr_t value = token;
-  const size_t bytes = impl->request_capacity * sizeof(*impl->accept_results);
-  uintptr_t offset;
-  if (impl->accept_results == NULL || value < base || value - base >= bytes)
-    return NULL;
-  offset = value - base;
-  if (offset % sizeof(*impl->accept_results) != 0u)
-    return NULL;
-  return &impl->accept_results[offset / sizeof(*impl->accept_results)];
-}
-
-static int iocp_retire_accept_result(void *context, uintptr_t transport) {
+static int iocp_retire_accept_result(
+    void *context, native_io_endpoint listener_handle, uintptr_t transport) {
   iocp_impl *impl = (iocp_impl *)context;
-  iocp_accept_result *result =
-      iocp_accept_result_from_token(impl, transport);
-  iocp_endpoint_record *listener;
+  iocp_endpoint_record *listener = iocp_endpoint(impl, listener_handle);
   int status = SALTS_OK;
 
-  if (result == NULL || !result->live)
-    return SALTS_EINVAL;
-
-  listener = iocp_endpoint(impl, result->listener);
-  if (result->child != INVALID_SOCKET &&
-      closesocket(result->child) == SOCKET_ERROR)
-    status = iocp_native_error((DWORD)WSAGetLastError());
+  if ((SOCKET)transport != INVALID_SOCKET &&
+      closesocket((SOCKET)transport) == SOCKET_ERROR)
+    status = native_io_win32_wsa_error();
   if (listener != NULL && listener->retained_accepts != 0u)
     --listener->retained_accepts;
-  memset(result, 0, sizeof(*result));
-  result->child = INVALID_SOCKET;
   return status;
-}
-
-static iocp_accept_result *iocp_accept_result_reserve(
-    iocp_impl *impl, native_io_request request,
-    native_io_endpoint listener, SOCKET child) {
-  size_t index;
-  for (index = 0u; index < impl->request_capacity; ++index) {
-    iocp_accept_result *result = &impl->accept_results[index];
-    if (result->live)
-      continue;
-    result->request = request;
-    result->listener = listener;
-    result->child = child;
-    result->live = true;
-    return result;
-  }
-  return NULL;
 }
 
 static int iocp_publish_accept_result(
     iocp_impl *impl, iocp_request_record *request) {
-  iocp_accept_result *result;
   iocp_endpoint_record *listener;
   int status;
 
   if (request->accepted_socket == INVALID_SOCKET)
     return SALTS_EPROTO;
-  result = iocp_accept_result_reserve(
-      impl, request->request, request->endpoint,
-      request->accepted_socket);
-  if (result == NULL)
-    return SALTS_ENOBUFS;
-
-  status = native_io_accept_escrow_publish(
-      &impl->accept_escrow, request->request,
-      (uintptr_t)result);
-  if (status != SALTS_OK) {
-    memset(result, 0, sizeof(*result));
-    result->child = INVALID_SOCKET;
-    return status;
-  }
-
   listener = iocp_endpoint(impl, request->endpoint);
-  if (listener == NULL) {
-    (void)native_io_accept_escrow_discard(
-        &impl->accept_escrow, request->request);
+  if (listener == NULL)
     return SALTS_ENOENT;
-  }
+  status = native_io_accept_escrow_publish(
+      &impl->accept_escrow, request->request, request->endpoint,
+      (uintptr_t)request->accepted_socket);
+  if (status != SALTS_OK)
+    return status;
   ++listener->retained_accepts;
   request->accepted_socket = INVALID_SOCKET;
   return SALTS_OK;
-}
-
-static int iocp_discard_listener_accepts(
-    iocp_impl *impl, native_io_endpoint listener_handle) {
-  int first_status = SALTS_OK;
-  size_t index;
-  for (index = 0u; index < impl->request_capacity; ++index) {
-    iocp_accept_result *result = &impl->accept_results[index];
-    int status;
-    if (!result->live ||
-        result->listener.slot != listener_handle.slot ||
-        result->listener.generation != listener_handle.generation)
-      continue;
-    status = native_io_accept_escrow_discard(
-        &impl->accept_escrow, result->request);
-    if (first_status == SALTS_OK && status != SALTS_OK)
-      first_status = status;
-  }
-  return first_status;
 }
 
 static iocp_endpoint_record *iocp_endpoint(iocp_impl *impl,
@@ -272,10 +164,10 @@ static int iocp_attach_endpoint(iocp_impl *impl, uintptr_t native_handle,
   endpoint = &impl->endpoints[index];
   associated =
       CreateIoCompletionPort((HANDLE)native_handle, impl->port, (ULONG_PTR)(index + 1u), 0u);
-  if (associated != impl->port) return iocp_native_error(GetLastError());
+  if (associated != impl->port) return native_io_win32_last_error();
 
   --impl->free_endpoint_count;
-  endpoint->generation = iocp_next_generation(endpoint->generation);
+  endpoint->generation = native_io_next_generation(endpoint->generation);
   endpoint->native_handle = native_handle;
   endpoint->active_requests = 0u;
   endpoint->retained_accepts = 0u;
@@ -303,8 +195,8 @@ static int iocp_release_endpoint(iocp_impl *impl, native_io_endpoint endpoint_ha
     int retire_status;
     if (impl->admission_open)
       return SALTS_EBUSY;
-    retire_status = iocp_discard_listener_accepts(
-        impl, endpoint_handle);
+    retire_status = native_io_accept_escrow_discard_listener(
+        &impl->accept_escrow, endpoint_handle);
     if (endpoint->retained_accepts != 0u)
       return retire_status == SALTS_OK ? SALTS_EPROTO : retire_status;
     if (retire_status != SALTS_OK)
@@ -342,7 +234,7 @@ static int iocp_attach_socket(io_impl *base, uintptr_t native_socket,
   if (!impl->admission_open) return SALTS_ESHUTDOWN;
   if (getsockopt((SOCKET)native_socket, SOL_SOCKET, SO_TYPE, (char *)&socket_type,
                  &option_length) == SOCKET_ERROR)
-    return iocp_native_error((DWORD)WSAGetLastError());
+    return native_io_win32_wsa_error();
   if (socket_type == SOCK_STREAM)
     resource_kind = SALTS_IO_RESOURCE_STREAM_SOCKET;
   else if (socket_type == SOCK_DGRAM)
@@ -353,12 +245,12 @@ static int iocp_attach_socket(io_impl *base, uintptr_t native_socket,
       WSAIoctl((SOCKET)native_socket, SIO_GET_EXTENSION_FUNCTION_POINTER, &connect_ex_id,
                (DWORD)sizeof(connect_ex_id), &connect_ex, (DWORD)sizeof(connect_ex),
                &extension_bytes, NULL, NULL) == SOCKET_ERROR)
-    return iocp_native_error((DWORD)WSAGetLastError());
+    return native_io_win32_wsa_error();
   if (resource_kind == SALTS_IO_RESOURCE_STREAM_SOCKET) {
     if (getpeername((SOCKET)native_socket, (SOCKADDR *)&peer_address, &peer_address_length) == 0)
       connected = true;
     else if (WSAGetLastError() != WSAENOTCONN)
-      return iocp_native_error((DWORD)WSAGetLastError());
+      return native_io_win32_wsa_error();
   }
   status = iocp_attach_endpoint(impl, native_socket, resource_kind, out_endpoint);
   if (status == SALTS_OK) {
@@ -373,46 +265,15 @@ static int iocp_release_socket(io_impl *base, native_io_endpoint endpoint_handle
   return iocp_release_endpoint((iocp_impl *)base, endpoint_handle, (io_resource_kind)0);
 }
 
-static int iocp_validate_async_handle(HANDLE native_handle) {
-  HMODULE native_library;
-  iocp_query_file_fn query_file;
-  IO_STATUS_BLOCK query_status = {0};
-  iocp_file_mode_information mode = {0};
-  NTSTATUS status;
-  /* Win32 exposes no public query for the synchronous-open mode retained by a handle. */
-  native_library = GetModuleHandleW(L"ntdll.dll");
-  if (native_library == NULL) return SALTS_ENOTSUP;
-  query_file =
-      (iocp_query_file_fn)(void *)GetProcAddress(native_library, "NtQueryInformationFile");
-  if (query_file == NULL) return SALTS_ENOTSUP;
-  status = query_file(native_handle, &query_status, &mode, (ULONG)sizeof(mode),
-                      (FILE_INFORMATION_CLASS)SALTS_IOCP_FILE_MODE_INFORMATION_CLASS);
-  if (status < 0) return SALTS_EIO;
-  if ((mode.mode & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT)) != 0u)
-    return SALTS_ENOTSUP;
-  return SALTS_OK;
-}
-
-static int iocp_validate_pipe_handle(HANDLE native_handle) {
-  DWORD pipe_flags = 0u;
-  if (native_handle == NULL || native_handle == INVALID_HANDLE_VALUE) return SALTS_EINVAL;
-  if (GetFileType(native_handle) != FILE_TYPE_PIPE) return SALTS_EINVAL;
-  if (!GetNamedPipeInfo(native_handle, &pipe_flags, NULL, NULL, NULL)) {
-    DWORD error = GetLastError();
-    if (error != ERROR_ACCESS_DENIED) return iocp_native_error(error);
-  } else if ((pipe_flags & PIPE_TYPE_MESSAGE) != 0u) return SALTS_EINVAL;
-  return iocp_validate_async_handle(native_handle);
-}
-
 static int iocp_attach_file(io_impl *base, uintptr_t value, native_io_endpoint *out) {
   HANDLE handle = (HANDLE)value;
   FILE_STANDARD_INFO info;
   if (!handle || handle == INVALID_HANDLE_VALUE || GetFileType(handle) != FILE_TYPE_DISK)
     return SALTS_EINVAL;
   if (!GetFileInformationByHandleEx(handle, FileStandardInfo, &info, sizeof(info)))
-    return iocp_native_error(GetLastError());
+    return native_io_win32_last_error();
   if (info.Directory) return SALTS_EINVAL;
-  int status = iocp_validate_async_handle(handle);
+  int status = native_io_win32_validate_async_handle(handle);
   if (status != SALTS_OK) return status;
   return iocp_attach_endpoint((iocp_impl *)base, value, SALTS_IO_RESOURCE_FILE, out);
 }
@@ -425,7 +286,7 @@ static int iocp_attach_pipe(io_impl *base, uintptr_t native_handle, uint32_t fla
                             native_io_endpoint *out_endpoint) {
   int status;
   if (flags != NATIVE_IO_PIPE_ENDPOINT_ASYNC_CAPABLE) return SALTS_EINVAL;
-  status = iocp_validate_pipe_handle((HANDLE)native_handle);
+  status = native_io_win32_validate_pipe_handle((HANDLE)native_handle);
   if (status != SALTS_OK) return status;
   return iocp_attach_endpoint((iocp_impl *)base, native_handle, SALTS_IO_RESOURCE_BYTE_PIPE,
                               out_endpoint);
@@ -486,9 +347,9 @@ static int iocp_bind_connect_socket(SOCKET socket_value, const SOCKADDR *remote_
 
   if (getsockname(socket_value, (SOCKADDR *)&current_address, &current_address_length) == 0)
     return current_address.ss_family == family ? SALTS_OK : SALTS_EINVAL;
-  if (WSAGetLastError() != WSAEINVAL) return iocp_native_error((DWORD)WSAGetLastError());
+  if (WSAGetLastError() != WSAEINVAL) return native_io_win32_wsa_error();
   if (bind(socket_value, (const SOCKADDR *)&local_address, local_address_length) == SOCKET_ERROR)
-    return iocp_native_error((DWORD)WSAGetLastError());
+    return native_io_win32_wsa_error();
   return SALTS_OK;
 }
 
@@ -520,13 +381,13 @@ static int iocp_submit(io_impl *base, const native_io_operation *operation,
     if (!endpoint->connected) return SALTS_EINVAL;
   }
   if (impl->free_request_count == 0u) {
-    iocp_counter_increment(&impl->rejected_full);
+    native_io_counter_increment(&impl->rejected_full);
     return SALTS_ENOBUFS;
   }
 
   index = impl->free_requests[impl->free_request_count - 1u];
   request = &impl->requests[index];
-  generation = iocp_next_generation(request->request.generation);
+  generation = native_io_next_generation(request->request.generation);
   memset(&request->overlapped, 0, sizeof(request->overlapped));
   request->buffer.buf = (CHAR *)operation->buffer;
   request->buffer.len = (ULONG)operation->length;
@@ -559,13 +420,13 @@ static int iocp_submit(io_impl *base, const native_io_operation *operation,
     if (bind_status != SALTS_OK) {
       endpoint->connect_active = false;
       iocp_release_request(impl, request, index);
-      iocp_counter_increment(&impl->native_submit_errors);
+      native_io_counter_increment(&impl->native_submit_errors);
       return bind_status;
     }
     if (endpoint->connect_ex == NULL) {
       endpoint->connect_active = false;
       iocp_release_request(impl, request, index);
-      iocp_counter_increment(&impl->native_submit_errors);
+      native_io_counter_increment(&impl->native_submit_errors);
       return SALTS_ENOTSUP;
     }
     started = endpoint->connect_ex((SOCKET)request->native_handle,
@@ -573,20 +434,20 @@ static int iocp_submit(io_impl *base, const native_io_operation *operation,
                                    request->address_length, NULL, 0u, NULL,
                                    &request->overlapped);
     if (started) {
-      iocp_counter_increment(&impl->submitted);
+      native_io_counter_increment(&impl->submitted);
       *out_request = request->request;
       return SALTS_OK;
     }
     native_error = (DWORD)WSAGetLastError();
     if (native_error == WSA_IO_PENDING) {
-      iocp_counter_increment(&impl->submitted);
+      native_io_counter_increment(&impl->submitted);
       *out_request = request->request;
       return SALTS_OK;
     }
     iocp_release_request(impl, request, index);
     endpoint->connect_active = false;
-    iocp_counter_increment(&impl->native_submit_errors);
-    return iocp_native_error(native_error);
+    native_io_counter_increment(&impl->native_submit_errors);
+    return native_io_win32_error(native_error);
   }
 
   if (endpoint->resource_kind == SALTS_IO_RESOURCE_BYTE_PIPE || endpoint->resource_kind == SALTS_IO_RESOURCE_FILE) {
@@ -596,13 +457,13 @@ static int iocp_submit(io_impl *base, const native_io_operation *operation,
                        : WriteFile((HANDLE)request->native_handle, request->buffer.buf,
                                    request->buffer.len, &immediate_bytes, &request->overlapped);
     if (started) {
-      iocp_counter_increment(&impl->submitted);
+      native_io_counter_increment(&impl->submitted);
       *out_request = request->request;
       return SALTS_OK;
     }
     native_error = GetLastError();
     if (native_error == ERROR_IO_PENDING) {
-      iocp_counter_increment(&impl->submitted);
+      native_io_counter_increment(&impl->submitted);
       *out_request = request->request;
       return SALTS_OK;
     }
@@ -611,15 +472,15 @@ static int iocp_submit(io_impl *base, const native_io_operation *operation,
       /* Immediate EOF queues no OS packet. Retain the lease until observe,
        * using the same zero-byte read completion as asynchronous EOF. */
       if (PostQueuedCompletionStatus(impl->port, 0u, 0u, &request->overlapped)) {
-        iocp_counter_increment(&impl->submitted);
+        native_io_counter_increment(&impl->submitted);
         *out_request = request->request;
         return SALTS_OK;
       }
       native_error = GetLastError();
     }
     iocp_release_request(impl, request, index);
-    iocp_counter_increment(&impl->native_submit_errors);
-    return iocp_native_error(native_error);
+    native_io_counter_increment(&impl->native_submit_errors);
+    return native_io_win32_error(native_error);
   }
 
   if (operation->kind == NATIVE_IO_OPERATION_STREAM_RECV) {
@@ -646,19 +507,19 @@ static int iocp_submit(io_impl *base, const native_io_operation *operation,
                             &immediate_bytes, 0u, &request->overlapped, NULL);
   }
   if (native_status == 0) {
-    iocp_counter_increment(&impl->submitted);
+    native_io_counter_increment(&impl->submitted);
     *out_request = request->request;
     return SALTS_OK;
   }
   native_error = (DWORD)WSAGetLastError();
   if (native_error == WSA_IO_PENDING) {
-    iocp_counter_increment(&impl->submitted);
+    native_io_counter_increment(&impl->submitted);
     *out_request = request->request;
     return SALTS_OK;
   }
   iocp_release_request(impl, request, index);
-  iocp_counter_increment(&impl->native_submit_errors);
-  return iocp_native_error(native_error);
+  native_io_counter_increment(&impl->native_submit_errors);
+  return native_io_win32_error(native_error);
 }
 
 static int iocp_submit_vector(io_impl *base,
@@ -685,13 +546,13 @@ static int iocp_submit_vector(io_impl *base,
   if (endpoint->connect_active) return SALTS_EBUSY;
   if (!endpoint->connected) return SALTS_EINVAL;
   if (impl->free_request_count == 0u) {
-    iocp_counter_increment(&impl->rejected_full);
+    native_io_counter_increment(&impl->rejected_full);
     return SALTS_ENOBUFS;
   }
 
   index = impl->free_requests[impl->free_request_count - 1u];
   request = &impl->requests[index];
-  generation = iocp_next_generation(request->request.generation);
+  generation = native_io_next_generation(request->request.generation);
   memset(&request->overlapped, 0, sizeof(request->overlapped));
   request->vector_buffer_count = (DWORD)operation->span_count;
   for (DWORD cursor = 0u; cursor < request->vector_buffer_count; ++cursor) {
@@ -715,19 +576,19 @@ static int iocp_submit_vector(io_impl *base,
                           request->vector_buffer_count, &immediate_bytes, 0u,
                           &request->overlapped, NULL);
   if (native_status == 0) {
-    iocp_counter_increment(&impl->submitted);
+    native_io_counter_increment(&impl->submitted);
     *out_request = request->request;
     return SALTS_OK;
   }
   native_error = (DWORD)WSAGetLastError();
   if (native_error == WSA_IO_PENDING) {
-    iocp_counter_increment(&impl->submitted);
+    native_io_counter_increment(&impl->submitted);
     *out_request = request->request;
     return SALTS_OK;
   }
   iocp_release_request(impl, request, index);
-  iocp_counter_increment(&impl->native_submit_errors);
-  return iocp_native_error(native_error);
+  native_io_counter_increment(&impl->native_submit_errors);
+  return native_io_win32_error(native_error);
 }
 
 static bool iocp_supports_vector_write(const io_impl *base,
@@ -752,7 +613,7 @@ static int iocp_submit_pipe_accept(io_impl *base, native_io_endpoint endpoint_ha
   if (endpoint->connected) return SALTS_EALREADY;
   if (endpoint->active_requests != 0u) return SALTS_EBUSY;
   if (impl->free_request_count == 0u) {
-    iocp_counter_increment(&impl->rejected_full);
+    native_io_counter_increment(&impl->rejected_full);
     return SALTS_ENOBUFS;
   }
 
@@ -760,7 +621,7 @@ static int iocp_submit_pipe_accept(io_impl *base, native_io_endpoint endpoint_ha
   iocp_request_record *request = &impl->requests[index];
   memset(&request->overlapped, 0, sizeof(request->overlapped));
   request->phase = SALTS_IOCP_RECORD_PENDING;
-  request->request = (native_io_request){index + 1u, iocp_next_generation(request->request.generation)};
+  request->request = (native_io_request){index + 1u, native_io_next_generation(request->request.generation)};
   request->endpoint = endpoint_handle;
   request->operation_kind = (native_io_operation_kind)0;
   request->native_handle = endpoint->native_handle;
@@ -782,10 +643,10 @@ static int iocp_submit_pipe_accept(io_impl *base, native_io_endpoint endpoint_ha
   }
   if (error != ERROR_SUCCESS && error != ERROR_IO_PENDING) {
     iocp_release_request(impl, request, index);
-    iocp_counter_increment(&impl->native_submit_errors);
-    return iocp_native_error(error);
+    native_io_counter_increment(&impl->native_submit_errors);
+    return native_io_win32_error(error);
   }
-  iocp_counter_increment(&impl->submitted);
+  native_io_counter_increment(&impl->submitted);
   *out_request = request->request;
   return SALTS_OK;
 }
@@ -803,6 +664,8 @@ static int iocp_submit_stream_accept(
   DWORD extension_bytes = 0u;
   DWORD immediate_bytes = 0u;
   DWORD native_error;
+  SOCKET child_socket;
+  int inherit_status;
   uint32_t index;
   uint32_t generation;
   BOOL started;
@@ -823,20 +686,20 @@ static int iocp_submit_stream_accept(
     if (getsockopt((SOCKET)listener->native_handle, SOL_SOCKET,
                    SO_ACCEPTCONN, (char *)&accepting,
                    &option_length) == SOCKET_ERROR)
-      return iocp_native_error((DWORD)WSAGetLastError());
+      return native_io_win32_wsa_error();
     if (!accepting)
       return SALTS_EINVAL;
   }
   if (listener->active_requests != 0u)
     return SALTS_EBUSY;
   if (impl->free_request_count == 0u) {
-    iocp_counter_increment(&impl->rejected_full);
+    native_io_counter_increment(&impl->rejected_full);
     return SALTS_ENOBUFS;
   }
   if (getsockname((SOCKET)listener->native_handle,
                   (SOCKADDR *)&local_address,
                   &local_address_length) == SOCKET_ERROR)
-    return iocp_native_error((DWORD)WSAGetLastError());
+    return native_io_win32_wsa_error();
   if (local_address.ss_family != AF_INET &&
       local_address.ss_family != AF_INET6)
     return SALTS_EAFNOSUPPORT;
@@ -848,19 +711,26 @@ static int iocp_submit_stream_accept(
                &listener->accept_ex,
                (DWORD)sizeof(listener->accept_ex),
                &extension_bytes, NULL, NULL) == SOCKET_ERROR)
-    return iocp_native_error((DWORD)WSAGetLastError());
+    return native_io_win32_wsa_error();
   if (listener->accept_ex == NULL)
     return SALTS_ENOTSUP;
 
-  index = impl->free_requests[impl->free_request_count - 1u];
-  request = &impl->requests[index];
-  generation = iocp_next_generation(request->request.generation);
-  memset(&request->overlapped, 0, sizeof(request->overlapped));
-  request->accepted_socket = WSASocketW(
+  child_socket = WSASocketW(
       local_address.ss_family, SOCK_STREAM, IPPROTO_TCP,
       NULL, 0u, WSA_FLAG_OVERLAPPED);
-  if (request->accepted_socket == INVALID_SOCKET)
-    return iocp_native_error((DWORD)WSAGetLastError());
+  if (child_socket == INVALID_SOCKET)
+    return native_io_win32_wsa_error();
+  inherit_status = native_io_win32_disable_handle_inherit((HANDLE)child_socket);
+  if (inherit_status != SALTS_OK) {
+    (void)closesocket(child_socket);
+    return inherit_status;
+  }
+
+  index = impl->free_requests[impl->free_request_count - 1u];
+  request = &impl->requests[index];
+  generation = native_io_next_generation(request->request.generation);
+  memset(&request->overlapped, 0, sizeof(request->overlapped));
+  request->accepted_socket = child_socket;
 
   request->phase = SALTS_IOCP_RECORD_PENDING;
   request->request = (native_io_request){index + 1u, generation};
@@ -885,55 +755,45 @@ static int iocp_submit_stream_accept(
       (DWORD)accept_address_length,
       &immediate_bytes, &request->overlapped);
   if (started) {
-    iocp_counter_increment(&impl->submitted);
+    native_io_counter_increment(&impl->submitted);
     *out_request = request->request;
     return SALTS_OK;
   }
 
   native_error = (DWORD)WSAGetLastError();
   if (native_error == WSA_IO_PENDING) {
-    iocp_counter_increment(&impl->submitted);
+    native_io_counter_increment(&impl->submitted);
     *out_request = request->request;
     return SALTS_OK;
   }
 
   iocp_release_request(impl, request, index);
-  iocp_counter_increment(&impl->native_submit_errors);
-  return iocp_native_error(native_error);
+  native_io_counter_increment(&impl->native_submit_errors);
+  return native_io_win32_error(native_error);
 }
 
 static int iocp_take_stream_accept(
     io_impl *base, native_io_request request,
     uintptr_t *out_transport) {
   iocp_impl *impl = (iocp_impl *)base;
-  uintptr_t token = UINTPTR_MAX;
-  iocp_accept_result *result;
+  native_io_endpoint listener_handle = {0};
+  uintptr_t child = UINTPTR_MAX;
   iocp_endpoint_record *listener;
-  SOCKET child;
   int status;
 
   if (out_transport == NULL)
     return SALTS_EINVAL;
   *out_transport = UINTPTR_MAX;
   status = native_io_accept_escrow_take(
-      &impl->accept_escrow, request, &token);
+      &impl->accept_escrow, request, &listener_handle, &child);
   if (status != SALTS_OK)
     return status;
-  result = iocp_accept_result_from_token(impl, token);
-  if (result == NULL || !result->live ||
-      result->request.slot != request.slot ||
-      result->request.generation != request.generation)
-    return SALTS_EPROTO;
-
-  listener = iocp_endpoint(impl, result->listener);
-  child = result->child;
+  listener = iocp_endpoint(impl, listener_handle);
   if (listener != NULL && listener->retained_accepts != 0u)
     --listener->retained_accepts;
-  memset(result, 0, sizeof(*result));
-  result->child = INVALID_SOCKET;
-  if (child == INVALID_SOCKET)
+  if ((SOCKET)child == INVALID_SOCKET)
     return SALTS_EPROTO;
-  *out_transport = (uintptr_t)child;
+  *out_transport = child;
   return SALTS_OK;
 }
 
@@ -945,8 +805,8 @@ static int iocp_cancel(io_impl *base, native_io_request request_handle) {
   if (CancelIoEx((HANDLE)request->native_handle, &request->overlapped)) return SALTS_OK;
   error = GetLastError();
   if (error == ERROR_NOT_FOUND) return SALTS_EALREADY;
-  iocp_counter_increment(&impl->native_cancel_errors);
-  return iocp_native_error(error);
+  native_io_counter_increment(&impl->native_cancel_errors);
+  return native_io_win32_error(error);
 }
 
 static iocp_request_record *
@@ -999,12 +859,12 @@ static void iocp_make_completion(iocp_impl *impl, iocp_request_record *request,
     event->bytes = 0u;
     event->status = accept_status;
     event->native_status = 0u;
-    iocp_counter_increment(&impl->failed);
+    native_io_counter_increment(&impl->failed);
   } else if (native_error == ERROR_OPERATION_ABORTED) {
     event->kind = NATIVE_IO_COMPLETION_CANCELLED;
     event->bytes = 0u;
     event->status = SALTS_ECANCELED;
-    iocp_counter_increment(&impl->cancelled);
+    native_io_counter_increment(&impl->cancelled);
   } else if ((request->operation_kind == NATIVE_IO_OPERATION_PIPE_READ || request->operation_kind == NATIVE_IO_OPERATION_FILE_READ_AT) &&
              (native_error == ERROR_BROKEN_PIPE || native_error == ERROR_HANDLE_EOF)) {
     event->kind = NATIVE_IO_COMPLETION_EOF;
@@ -1013,8 +873,8 @@ static void iocp_make_completion(iocp_impl *impl, iocp_request_record *request,
   } else if (native_error != ERROR_SUCCESS) {
     event->kind = NATIVE_IO_COMPLETION_FAILED;
     event->bytes = 0u;
-    event->status = iocp_native_error(native_error);
-    iocp_counter_increment(&impl->failed);
+    event->status = native_io_win32_error(native_error);
+    native_io_counter_increment(&impl->failed);
   } else if ((request->operation_kind == NATIVE_IO_OPERATION_STREAM_RECV ||
               request->operation_kind == NATIVE_IO_OPERATION_PIPE_READ ||
               request->operation_kind == NATIVE_IO_OPERATION_FILE_READ_AT) &&
@@ -1025,7 +885,7 @@ static void iocp_make_completion(iocp_impl *impl, iocp_request_record *request,
     event->address_length = (size_t)request->address_length;
   }
 
-  iocp_counter_increment(&impl->completed);
+  native_io_counter_increment(&impl->completed);
   iocp_release_request(impl, request, request_index);
 }
 
@@ -1054,7 +914,7 @@ static int iocp_observe(io_impl *base, native_io_completion *events, size_t even
         return SALTS_OK;
       }
       if (native_error == WAIT_TIMEOUT) return count == 0u ? SALTS_ETIMEDOUT : SALTS_OK;
-      return iocp_native_error(native_error);
+      return count != 0u ? SALTS_OK : native_io_win32_error(native_error);
     }
     request = iocp_completed_request(impl, overlapped, &request_index);
     if (request == NULL) {
@@ -1082,7 +942,7 @@ static int iocp_wake(io_impl *base) {
     return SALTS_OK;
   if (PostQueuedCompletionStatus(impl->port, 0u, SALTS_IOCP_WAKE_KEY, NULL)) return SALTS_OK;
   atomic_store_explicit(&impl->wake_pending, false, memory_order_release);
-  return iocp_native_error(GetLastError());
+  return native_io_win32_last_error();
 }
 
 static int iocp_close(io_impl *base) {
@@ -1098,22 +958,20 @@ static int iocp_destroy(io_impl *base) {
   int escrow_status;
   if (impl->admission_open || impl->active_requests != 0u || impl->endpoint_count != 0u)
     return SALTS_EBUSY;
-  escrow_status = native_io_accept_escrow_destroy(
-      &impl->accept_escrow);
+  escrow_status = native_io_accept_escrow_destroy(&impl->accept_escrow);
   if (escrow_status != SALTS_OK)
     return escrow_status;
   if (impl->port != NULL) {
-    if (!CloseHandle(impl->port)) return iocp_native_error(GetLastError());
+    if (!CloseHandle(impl->port)) return native_io_win32_last_error();
     impl->port = NULL;
   }
   if (impl->winsock_started) {
     cleanup_status = WSACleanup();
-    if (cleanup_status != 0) return iocp_native_error((DWORD)WSAGetLastError());
+    if (cleanup_status != 0) return native_io_win32_wsa_error();
     impl->winsock_started = false;
   }
   free(impl->free_requests);
   free(impl->free_endpoints);
-  free(impl->accept_results);
   free(impl->requests);
   free(impl->endpoints);
   free(impl);
@@ -1174,11 +1032,10 @@ int native_io_platform_backend_init(native_io_backend *backend,
   size_t index;
   int status;
 
-  if (config->endpoint_capacity > SIZE_MAX / sizeof(iocp_endpoint_record) ||
-      config->request_capacity > SIZE_MAX / sizeof(iocp_request_record) ||
-      config->request_capacity > SIZE_MAX / sizeof(iocp_accept_result) ||
-      config->endpoint_capacity > SIZE_MAX / sizeof(uint32_t) ||
-      config->request_capacity > SIZE_MAX / sizeof(uint32_t))
+  if (!native_io_array_fits(config->endpoint_capacity, sizeof(iocp_endpoint_record)) ||
+      !native_io_array_fits(config->request_capacity, sizeof(iocp_request_record)) ||
+      !native_io_array_fits(config->endpoint_capacity, sizeof(uint32_t)) ||
+      !native_io_array_fits(config->request_capacity, sizeof(uint32_t)))
     return SALTS_ERANGE;
 
   impl = (iocp_impl *)calloc(1u, sizeof(*impl));
@@ -1187,17 +1044,13 @@ int native_io_platform_backend_init(native_io_backend *backend,
       (iocp_endpoint_record *)calloc(config->endpoint_capacity, sizeof(*impl->endpoints));
   impl->requests =
       (iocp_request_record *)calloc(config->request_capacity, sizeof(*impl->requests));
-  impl->accept_results =
-      (iocp_accept_result *)calloc(config->request_capacity, sizeof(*impl->accept_results));
   impl->free_endpoints =
       (uint32_t *)calloc(config->endpoint_capacity, sizeof(*impl->free_endpoints));
   impl->free_requests = (uint32_t *)calloc(config->request_capacity, sizeof(*impl->free_requests));
   if (impl->endpoints == NULL || impl->requests == NULL ||
-      impl->accept_results == NULL || impl->free_endpoints == NULL ||
-      impl->free_requests == NULL) {
+      impl->free_endpoints == NULL || impl->free_requests == NULL) {
     free(impl->free_requests);
     free(impl->free_endpoints);
-    free(impl->accept_results);
     free(impl->requests);
     free(impl->endpoints);
     free(impl);
@@ -1208,20 +1061,18 @@ int native_io_platform_backend_init(native_io_backend *backend,
   if (status != 0) {
     free(impl->free_requests);
     free(impl->free_endpoints);
-    free(impl->accept_results);
     free(impl->requests);
     free(impl->endpoints);
     free(impl);
-    return -(int)status;
+    return native_io_win32_error((DWORD)status);
   }
   impl->winsock_started = true;
   impl->port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0u, 1u);
   if (impl->port == NULL) {
-    status = iocp_native_error(GetLastError());
+    status = native_io_win32_last_error();
     (void)WSACleanup();
     free(impl->free_requests);
     free(impl->free_endpoints);
-    free(impl->accept_results);
     free(impl->requests);
     free(impl->endpoints);
     free(impl);
@@ -1244,7 +1095,6 @@ int native_io_platform_backend_init(native_io_backend *backend,
     (void)WSACleanup();
     free(impl->free_requests);
     free(impl->free_endpoints);
-    free(impl->accept_results);
     free(impl->requests);
     free(impl->endpoints);
     free(impl);
@@ -1259,7 +1109,6 @@ int native_io_platform_backend_init(native_io_backend *backend,
     impl->free_requests[index] = (uint32_t)(config->request_capacity - index - 1u);
     impl->requests[index].native_handle = UINTPTR_MAX;
     impl->requests[index].accepted_socket = INVALID_SOCKET;
-    impl->accept_results[index].child = INVALID_SOCKET;
   }
   backend->impl = impl;
   return SALTS_OK;

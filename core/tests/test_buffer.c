@@ -145,4 +145,42 @@ spec("Core buffer lifetime") {
     check(mem_alloc_array(&pool, SIZE_MAX, 2u) == NULL);
     mem_destroy(&pool);
   }
+
+  it("isolates TLS slab magazines across pools, aligns payloads, and trims cached buffers") {
+    mem_pool_t pool_a = {0};
+    mem_pool_t pool_b = {0};
+    const size_t req_align = _Alignof(long double) > _Alignof(void *)
+                                 ? _Alignof(long double)
+                                 : _Alignof(double);
+
+    check(mem_init(&pool_a, 0u) == 0);
+    check(mem_init(&pool_b, 0u) == 0);
+
+    for (int i = 0; i < 16; ++i) {
+      void *pa = mem_alloc(&pool_a, 24u);
+      void *pb = mem_alloc(&pool_b, 24u);
+      check(pa != NULL && pb != NULL);
+      check(((uintptr_t)pa % req_align) == 0u);
+      check(((uintptr_t)pb % req_align) == 0u);
+      mem_free(&pool_a, pa);
+      mem_free(&pool_b, pb);
+    }
+
+    mem_buffer_t *buf = mem_get_buffer(&pool_a, 64u);
+    check(buf != NULL);
+    check(((uintptr_t)mem_buffer_data(buf) % req_align) == 0u);
+    mem_buffer_release(buf);
+    check(mem_pool_recycle_count(&pool_a) == 1u);
+
+    mem_trim(&pool_a);
+    mem_trim(&pool_b);
+    check_equal(mem_pool_recycle_count(&pool_a), (size_t)0u);
+    check_equal(mem_pool_total_used(&pool_a), (size_t)0u);
+    check_equal(mem_pool_total_allocated(&pool_a), (size_t)0u);
+    check_equal(mem_pool_total_used(&pool_b), (size_t)0u);
+    check_equal(mem_pool_total_allocated(&pool_b), (size_t)0u);
+
+    mem_destroy(&pool_a);
+    mem_destroy(&pool_b);
+  }
 }

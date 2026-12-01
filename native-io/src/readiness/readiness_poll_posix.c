@@ -3,6 +3,7 @@
 #endif
 
 #include "readiness_internal.h"
+#include "../native_io_posix_internal.h"
 
 #include <core/error_codes.h>
 #include <threads/threads.h>
@@ -68,27 +69,6 @@ static int poll_fd_valid(int fd) {
   return status >= 0 ? SALTS_OK : -errno;
 }
 
-#if !defined(__linux__)
-static int poll_set_nonblocking_cloexec(int fd) {
-  int flags;
-  do {
-    flags = fcntl(fd, F_GETFL);
-  } while (flags < 0 && errno == EINTR);
-  if (flags < 0) return -errno;
-  while (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-    if (errno != EINTR) return -errno;
-  }
-  do {
-    flags = fcntl(fd, F_GETFD);
-  } while (flags < 0 && errno == EINTR);
-  if (flags < 0) return -errno;
-  while (fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0) {
-    if (errno != EINTR) return -errno;
-  }
-  return SALTS_OK;
-}
-#endif
-
 static int poll_control_pipe_create(int fds[2]) {
 #if defined(__linux__)
   if (pipe2(fds, O_NONBLOCK | O_CLOEXEC) == 0) return SALTS_OK;
@@ -96,8 +76,8 @@ static int poll_control_pipe_create(int fds[2]) {
 #else
   int status;
   if (pipe(fds) != 0) return -errno;
-  status = poll_set_nonblocking_cloexec(fds[0]);
-  if (status == SALTS_OK) status = poll_set_nonblocking_cloexec(fds[1]);
+  status = native_io_posix_set_nonblock_cloexec(fds[0]);
+  if (status == SALTS_OK) status = native_io_posix_set_nonblock_cloexec(fds[1]);
   if (status != SALTS_OK) {
     (void)close(fds[0]);
     (void)close(fds[1]);
@@ -333,13 +313,13 @@ static void poll_thread_entry(void *user) {
 
     for (size_t i = 1u; i < count && delivered < backend->event_batch_capacity; ++i) {
       readiness_events events;
-      if (backend->pollfds[i].revents == 0 || !poll_snapshot_claim(backend, i)) continue;
+      if (backend->pollfds[i].revents == 0) continue;
       events = poll_translate_events(backend->pollfds[i].revents);
       if ((backend->snapshots[i].events & SALTS_READINESS_EVENT_READ) == 0u)
         events &= ~SALTS_READINESS_EVENT_READ;
       if ((backend->snapshots[i].events & SALTS_READINESS_EVENT_WRITE) == 0u)
         events &= ~SALTS_READINESS_EVENT_WRITE;
-      if (events == 0u) continue;
+      if (events == 0u || !poll_snapshot_claim(backend, i)) continue;
       ++delivered;
       (void)readiness_backend_dispatch_generation(
           backend->reactor, backend->snapshots[i].registration_token,

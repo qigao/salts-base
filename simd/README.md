@@ -127,7 +127,7 @@ source, the pinned provider, the minimum CPU ISA or consumer compilation.
 ASan, UBSan, leak detection and fail-on-report settings remain enabled;
 this is the same arithmetic contract in production and instrumented builds.
 
-With `BUILD_TESTING=ON`, `saltscore.simd_native_boundaries` checks real
+With `BUILD_TESTING=ON`, `simd_native_boundaries` checks real
 standalone calls, descriptor borrowing/copying, in-place arithmetic,
 unaligned buffers, failure output preservation and null boundaries. It also
 checks signed-minimum abs/neg and modular add/subtract/multiply at 8/16/32/64
@@ -135,11 +135,11 @@ bits against an independent unsigned oracle, including rejection and output
 preservation for unsupported 8-bit multiplication. Enabling
 The Slate `tests` preset also registers:
 
-- `saltscore.simd_original_c11`: the original 25 case names; 24 numeric test
+- `simd_original_c11`: the original 25 case names; 24 numeric test
   bodies retain original behavior after descriptor identifier substitution.
   The first descriptor case now tests native shapes. Its original CMeta
   builtin/type lookup assertions remain an upper-layer acceptance obligation.
-- `saltscore.simd_original_cpp17`: the original C++17 case and
+- `simd_original_cpp17`: the original C++17 case and
   size/alignment/standard-layout assertions, byte-identical to the donor.
 
 Original numeric tests, installed C11/C++17 consumers, sanitizers and relevant

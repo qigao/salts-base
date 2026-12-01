@@ -14,7 +14,7 @@
         ]
       },
       "test": {
-        "name": "saltscore.cnet/uri"
+        "name": "cnet/uri"
       }
     }
   }

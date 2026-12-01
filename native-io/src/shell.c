@@ -4,8 +4,18 @@
 #include <threads/threads.h>
 #include <core/tstr.h>
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+  #if defined(interface)
+    #undef interface
+  #endif
+  #include <windows.h>
+#else
+  #include <errno.h>
+#endif
 
 enum {
   SHELL_DEFAULT_TIMEOUT_MS = 30000,
@@ -38,6 +48,7 @@ typedef struct shell_impl {
   int error;
   bool cancelled;
   bool output_limit_exceeded;
+  bool stdin_closed;
   bool closing;
   bool driving;
 } shell_impl;
@@ -50,6 +61,15 @@ static void shell_fail(shell_impl *impl, int error) {
   if (impl->error == SALTS_OK) impl->error = error;
 }
 
+static bool shell_stdin_pipe_closed_error(int status) {
+#if defined(_WIN32)
+  return status == SALTS_EPIPE || status == -(int)ERROR_BROKEN_PIPE ||
+         status == -(int)ERROR_NO_DATA;
+#else
+  return status == SALTS_EPIPE || status == -EPIPE;
+#endif
+}
+
 static void shell_completed(void *user, uint64_t request_id, process_stream stream,
                             const native_io_completion *completion) {
   shell_impl *impl = (shell_impl *)user;
@@ -59,6 +79,10 @@ static void shell_completed(void *user, uint64_t request_id, process_stream stre
   slot->active = false;
   if (completion->kind == NATIVE_IO_COMPLETION_CANCELLED && impl->closing) return;
   if (completion->kind == NATIVE_IO_COMPLETION_FAILED) {
+    if (stream == SALTS_PROCESS_STDIN && shell_stdin_pipe_closed_error(completion->status)) {
+      slot->eof = true;
+      return;
+    }
     shell_fail(impl, completion->status != SALTS_OK ? completion->status : SALTS_EIO);
     return;
   }
@@ -72,7 +96,7 @@ static void shell_completed(void *user, uint64_t request_id, process_stream stre
   }
   if (stream == SALTS_PROCESS_STDIN) {
     impl->input_offset += count;
-    if (count == 0u) shell_fail(impl, SALTS_EPIPE);
+    if (count == 0u || completion->kind == NATIVE_IO_COMPLETION_EOF) slot->eof = true;
     return;
   }
   if (count != 0u) {
@@ -143,7 +167,8 @@ int shell_start(shell *shell, const shell_options *options) {
       options->max_input_bytes == 0u || options->max_output_bytes == 0u ||
       options->io_chunk_bytes == 0u || options->input_size > options->max_input_bytes ||
       (options->input_size != 0u && options->input == NULL) ||
-      options->max_output_bytes > SIZE_MAX / 4u || options->io_chunk_bytes > SIZE_MAX / 4u)
+      options->max_output_bytes > SIZE_MAX / 4u || options->io_chunk_bytes > SIZE_MAX / 4u ||
+      options->io_chunk_bytes > (size_t)UINT32_MAX)
     return SALTS_EINVAL;
   impl = (shell_impl *)calloc(1u, sizeof(*impl));
   if (impl == NULL) return SALTS_ENOMEM;
@@ -225,19 +250,24 @@ static int shell_drive(shell_impl *impl, size_t max_steps, size_t *progressed) {
   if (impl->error != SALTS_OK || impl->cancelled) return shell_close(impl);
   poll_status = process_async_poll(&impl->process, &result);
   if (poll_status != SALTS_OK && poll_status != SALTS_EBUSY) return poll_status;
-  if (!impl->streams[SALTS_PROCESS_STDIN].active &&
-      (impl->input_offset == impl->input_size || poll_status == SALTS_OK) &&
-      !impl->streams[SALTS_PROCESS_STDIN].eof) {
+  if (!impl->stdin_closed && !impl->streams[SALTS_PROCESS_STDIN].active &&
+      (impl->input_offset == impl->input_size || poll_status == SALTS_OK ||
+       impl->streams[SALTS_PROCESS_STDIN].eof)) {
     status = process_async_close_stdin(&impl->process);
-    if (status == SALTS_OK) impl->streams[SALTS_PROCESS_STDIN].eof = true;
-    else if (status != SALTS_EBUSY) return status;
+    if (status == SALTS_OK) {
+      impl->stdin_closed = true;
+      impl->streams[SALTS_PROCESS_STDIN].eof = true;
+    } else if (status != SALTS_EBUSY) {
+      return status;
+    }
   }
   if (poll_status == SALTS_OK && impl->streams[SALTS_PROCESS_STDOUT].eof &&
       impl->streams[SALTS_PROCESS_STDERR].eof && !impl->streams[SALTS_PROCESS_STDIN].active)
     return shell_close(impl);
   status = shell_submit(impl, SALTS_PROCESS_STDOUT, progressed);
   if (status == SALTS_OK) status = shell_submit(impl, SALTS_PROCESS_STDERR, progressed);
-  if (status == SALTS_OK && poll_status == SALTS_EBUSY && impl->input_offset < impl->input_size)
+  if (status == SALTS_OK && poll_status == SALTS_EBUSY &&
+      !impl->streams[SALTS_PROCESS_STDIN].eof && impl->input_offset < impl->input_size)
     status = shell_submit(impl, SALTS_PROCESS_STDIN, progressed);
   return status;
 }
@@ -262,7 +292,10 @@ int shell_poll(const shell *shell, shell_result *result) {
   if (impl->driving || !process_async_is_quiescent(&impl->process)) return SALTS_EBUSY;
   status = process_async_poll(&impl->process, &snapshot.process);
   if (status != SALTS_OK) return status;
-  snapshot.error = impl->error != SALTS_OK ? impl->error : snapshot.process.error_code;
+  if (snapshot.process.state == SALTS_PROCESS_TIMED_OUT && !impl->output_limit_exceeded)
+    snapshot.error = snapshot.process.error_code;
+  else
+    snapshot.error = impl->error != SALTS_OK ? impl->error : snapshot.process.error_code;
   snapshot.stdin_bytes = impl->input_offset;
   snapshot.stdout_bytes = tstr_len(impl->output[0]);
   snapshot.stderr_bytes = tstr_len(impl->output[1]);

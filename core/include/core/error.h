@@ -23,24 +23,28 @@ typedef enum error_domain_t {
   SALTS_ERROR_DOMAIN_UNKNOWN = 5
 } error_domain_t;
 
-static inline size_t error_domain_count(void) {
-  return 6u;
-}
+static inline size_t error_domain_count(void) { return 6u; }
 
 static inline const char *error_domain_to_string(error_domain_t value) {
   switch (value) {
-  case SALTS_ERROR_DOMAIN_NONE: return "none";
-  case SALTS_ERROR_DOMAIN_SALTS: return "salts";
-  case SALTS_ERROR_DOMAIN_CUSTOM: return "custom";
-  case SALTS_ERROR_DOMAIN_POSIX: return "posix";
-  case SALTS_ERROR_DOMAIN_WIN32: return "win32";
-  case SALTS_ERROR_DOMAIN_UNKNOWN: return "unknown";
-  default: return "unknown";
+  case SALTS_ERROR_DOMAIN_NONE:
+    return "none";
+  case SALTS_ERROR_DOMAIN_SALTS:
+    return "salts";
+  case SALTS_ERROR_DOMAIN_CUSTOM:
+    return "custom";
+  case SALTS_ERROR_DOMAIN_POSIX:
+    return "posix";
+  case SALTS_ERROR_DOMAIN_WIN32:
+    return "win32";
+  case SALTS_ERROR_DOMAIN_UNKNOWN:
+    return "unknown";
+  default:
+    return "unknown";
   }
 }
 
-static inline int error_domain_from_string(const char *text,
-                                                 error_domain_t *out) {
+static inline int error_domain_from_string(const char *text, error_domain_t *out) {
   error_domain_t parsed;
   if (!text || !out) return -1;
   for (int value = SALTS_ERROR_DOMAIN_NONE; value <= SALTS_ERROR_DOMAIN_UNKNOWN; ++value) {
@@ -57,15 +61,14 @@ static inline bool error_domain_is_valid(error_domain_t value) {
   return (unsigned int)value <= (unsigned int)SALTS_ERROR_DOMAIN_UNKNOWN;
 }
 
-static inline bool error_domain_equals(error_domain_t lhs,
-                                             error_domain_t rhs) {
+static inline bool error_domain_equals(error_domain_t lhs, error_domain_t rhs) {
   return lhs == rhs;
 }
 
 #define SALTS_ERROR_CUSTOM_DOMAIN_MIN 1
 #define SALTS_ERROR_CUSTOM_DOMAIN_MAX 32767
 #define SALTS_ERROR_CUSTOM_LOCAL_MAX 65535
-#define SALTS_ERROR_CUSTOM(domain, local)                                                           \
+#define SALTS_ERROR_CUSTOM(domain, local)                                                          \
   (-(int)(((((domain) & 0x7fff) << 16) | ((local) & 0xffff))))
 /* Unsigned magnitude also decodes INT_MIN without signed overflow. */
 #define SALTS_ERROR_CUSTOM_DOMAIN(code) ((int)(((0u - (unsigned int)(code)) >> 16) & 0x7fffu))

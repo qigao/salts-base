@@ -4,12 +4,39 @@
 #include <native_io.h>
 #include <native_io_accept.h>
 #include <core/clock.h>
+#include <core/error_codes.h>
+
+#include <limits.h>
+
+static inline uint32_t native_io_next_generation(uint32_t generation) {
+  ++generation;
+  return generation == 0u ? 1u : generation;
+}
+
+static inline void native_io_counter_increment(uint64_t *counter) {
+  if (*counter != UINT64_MAX) ++*counter;
+}
+
+static inline bool native_io_array_fits(size_t count, size_t element_size) {
+  return element_size != 0u && count <= SIZE_MAX / element_size;
+}
 
 static inline uint32_t native_io_remaining_timeout(uint64_t started_ms, uint32_t timeout_ms) {
   uint64_t elapsed;
   if (timeout_ms == UINT32_MAX) return UINT32_MAX;
   elapsed = monotonic_ms() - started_ms;
   return elapsed >= timeout_ms ? 0u : timeout_ms - (uint32_t)elapsed;
+}
+
+static inline int native_io_backend_config_validate(const native_io_backend_config *config) {
+  if (config == NULL || native_io_backend_kind_model(config->kind) == NATIVE_IO_MODEL_NONE ||
+      config->endpoint_capacity == 0u || config->request_capacity == 0u ||
+      config->completion_batch_capacity == 0u ||
+      config->completion_batch_capacity > config->request_capacity)
+    return SALTS_EINVAL;
+  if (config->endpoint_capacity > UINT32_MAX || config->request_capacity > UINT32_MAX)
+    return SALTS_ERANGE;
+  return SALTS_OK;
 }
 
 typedef struct io_impl io_impl;
@@ -36,7 +63,8 @@ native_io_operation_resource_kind(native_io_operation_kind kind) {
   if (kind == NATIVE_IO_OPERATION_PIPE_READ || kind == NATIVE_IO_OPERATION_PIPE_WRITE)
     return SALTS_IO_RESOURCE_BYTE_PIPE;
   if (kind == NATIVE_IO_OPERATION_FILE_READ_AT || kind == NATIVE_IO_OPERATION_FILE_WRITE_AT ||
-      kind == NATIVE_IO_OPERATION_FILE_FLUSH) return SALTS_IO_RESOURCE_FILE;
+      kind == NATIVE_IO_OPERATION_FILE_FLUSH)
+    return SALTS_IO_RESOURCE_FILE;
   return (io_resource_kind)0;
 }
 
@@ -66,7 +94,6 @@ typedef struct io_impl_ops {
 
   /*
    * Private listener-accept seam for CNet/shared-progress composition.
-   * Existing backends leave these NULL until #698 backend work supplies them.
    * Accepted native transports never enter the public NativeIO ABI.
    */
   int (*submit_stream_accept)(io_impl *impl, native_io_endpoint listener,
@@ -86,6 +113,7 @@ struct io_impl {
   native_io_coroutine_owner *coroutine_owner;
   size_t coroutine_capacity;
   size_t coroutine_completion_capacity;
+  bool observe_active;
 };
 
 bool native_io_platform_backend_supported(native_io_backend_kind kind);

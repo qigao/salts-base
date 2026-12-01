@@ -28,12 +28,12 @@ typedef struct {
 } driver_impl;
 
 int native_io_driver_init(native_io_driver *driver, const native_io_backend_config *config) {
-  if (!driver || driver->impl || !config || !config->endpoint_capacity || !config->request_capacity ||
-      !config->completion_batch_capacity || config->completion_batch_capacity > config->request_capacity)
-    return SALTS_EINVAL;
-  if (config->endpoint_capacity > UINT32_MAX || config->request_capacity > UINT32_MAX ||
-      config->request_capacity > SIZE_MAX / sizeof(driver_slot) ||
-      config->completion_batch_capacity > SIZE_MAX / sizeof(native_io_completion)) return SALTS_ERANGE;
+  if (!driver || driver->impl) return SALTS_EINVAL;
+  int config_status = native_io_backend_config_validate(config);
+  if (config_status != SALTS_OK) return config_status;
+  if (!native_io_array_fits(config->request_capacity, sizeof(driver_slot)) ||
+      !native_io_array_fits(config->completion_batch_capacity, sizeof(native_io_completion)))
+    return SALTS_ERANGE;
   driver_impl *impl = calloc(1u, sizeof(*impl));
   if (!impl) return SALTS_ENOMEM;
   impl->slots = calloc(config->request_capacity, sizeof(*impl->slots));

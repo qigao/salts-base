@@ -139,6 +139,25 @@ spec("Bucket Priority Queue SPSC") {
     bucket_priority_queue_spsc_destroy(&queue);
   }
 
+  it("peek does not mutate const ring state across wrap-around") {
+    bucket_priority_queue_spsc_t queue;
+    bucket_priority_spsc_value_t value = 0;
+
+    check(bucket_priority_queue_spsc_init(&queue, 16));
+    for (size_t cycle = 0; cycle < 20; ++cycle) {
+      check(bucket_priority_queue_spsc_push(&queue, BUCKET_PRIORITY_SPSC_NORMAL, cycle + 100));
+      const bucket_priority_queue_spsc_t *const_q = &queue;
+      check(bucket_priority_queue_spsc_peek(const_q, &value));
+      check_equal(value, cycle + 100);
+      check(bucket_priority_queue_spsc_peek(const_q, &value));
+      check_equal(value, cycle + 100);
+      check(bucket_priority_queue_spsc_pop(&queue, &value));
+      check_equal(value, cycle + 100);
+    }
+
+    bucket_priority_queue_spsc_destroy(&queue);
+  }
+
   it("pop_batch respects priority order") {
     bucket_priority_queue_spsc_t queue;
     bucket_priority_spsc_value_t out[10];

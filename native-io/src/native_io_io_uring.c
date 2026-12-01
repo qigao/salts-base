@@ -4,6 +4,7 @@
 
 #include "native_io_internal.h"
 #include "native_io_accept_escrow.h"
+#include "native_io_posix_internal.h"
 
 #include <core/clock.h>
 #include <core/error_codes.h>
@@ -13,8 +14,6 @@
 #include <limits.h>
 #include <linux/io_uring.h>
 #include <poll.h>
-#include <pthread.h>
-#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -100,18 +99,10 @@ typedef struct io_uring_request_record {
   bool stream_accept;
 } io_uring_request_record;
 
-typedef struct io_uring_accept_result {
-  native_io_request request;
-  native_io_endpoint listener;
-  int child_fd;
-  bool live;
-} io_uring_accept_result;
-
 typedef struct io_uring_impl {
   io_impl base;
   io_uring_endpoint *endpoints;
   io_uring_request_record *requests;
-  io_uring_accept_result *accept_results;
   native_io_accept_escrow accept_escrow;
   uint32_t *free_endpoints;
   uint32_t *free_requests;
@@ -165,171 +156,50 @@ typedef struct io_uring_impl {
 enum { SALTS_IO_URING_CANCEL_TOKEN = 0u, SALTS_IO_URING_INDEX_NONE = UINT32_MAX };
 static const uint64_t SALTS_IO_URING_WAKE_TOKEN = UINT64_MAX;
 
-typedef struct io_uring_sigpipe_guard {
-  sigset_t blocked;
-  sigset_t previous;
-  bool active;
-  bool had_pending;
-} io_uring_sigpipe_guard;
-
-static void uring_counter_increment(uint64_t *counter) {
-  if (*counter != UINT64_MAX) ++*counter;
-}
-
-static uint32_t uring_next_generation(uint32_t generation) {
-  ++generation;
-  return generation == 0u ? 1u : generation;
-}
-
 static io_uring_endpoint *uring_endpoint(
     io_uring_impl *impl, native_io_endpoint endpoint);
 
-static io_uring_accept_result *uring_accept_result_from_token(
-    io_uring_impl *impl, uintptr_t token) {
-  const uintptr_t base = (uintptr_t)impl->accept_results;
-  const uintptr_t value = token;
-  const size_t bytes =
-      impl->request_capacity * sizeof(*impl->accept_results);
-  uintptr_t offset;
-  if (impl->accept_results == NULL || value < base ||
-      value - base >= bytes)
-    return NULL;
-  offset = value - base;
-  if (offset % sizeof(*impl->accept_results) != 0u)
-    return NULL;
-  return &impl->accept_results[
-      offset / sizeof(*impl->accept_results)];
-}
-
 static int uring_retire_accept_result(
-    void *context, uintptr_t transport) {
-  io_uring_impl *impl =
-      (io_uring_impl *)context;
-  io_uring_accept_result *result =
-      uring_accept_result_from_token(impl, transport);
-  io_uring_endpoint *listener;
+    void *context, native_io_endpoint listener_handle, uintptr_t transport) {
+  io_uring_impl *impl = (io_uring_impl *)context;
+  io_uring_endpoint *listener = uring_endpoint(impl, listener_handle);
   int status = SALTS_OK;
 
-  if (result == NULL || !result->live)
-    return SALTS_EINVAL;
-  listener = uring_endpoint(impl, result->listener);
-  if (result->child_fd >= 0 && close(result->child_fd) != 0)
+  if (transport != UINTPTR_MAX && transport <= (uintptr_t)INT_MAX &&
+      close((int)transport) != 0)
     status = -errno;
   if (listener != NULL && listener->retained_accepts != 0u)
     --listener->retained_accepts;
-  memset(result, 0, sizeof(*result));
-  result->child_fd = -1;
   return status;
-}
-
-static io_uring_accept_result *uring_accept_result_reserve(
-    io_uring_impl *impl,
-    native_io_request request,
-    native_io_endpoint listener,
-    int child_fd) {
-  size_t index;
-  for (index = 0u; index < impl->request_capacity; ++index) {
-    io_uring_accept_result *result =
-        &impl->accept_results[index];
-    if (result->live)
-      continue;
-    result->request = request;
-    result->listener = listener;
-    result->child_fd = child_fd;
-    result->live = true;
-    return result;
-  }
-  return NULL;
 }
 
 static int uring_publish_accept_result(
     io_uring_impl *impl,
     io_uring_request_record *request,
     int child_fd) {
-  io_uring_accept_result *result;
   io_uring_endpoint *listener;
   int status;
 
   if (child_fd < 0)
     return SALTS_EINVAL;
-  result = uring_accept_result_reserve(
-      impl, request->request, request->endpoint, child_fd);
-  if (result == NULL) {
-    (void)close(child_fd);
-    return SALTS_ENOBUFS;
-  }
-
-  status = native_io_accept_escrow_publish(
-      &impl->accept_escrow, request->request,
-      (uintptr_t)result);
-  if (status != SALTS_OK) {
-    (void)close(child_fd);
-    memset(result, 0, sizeof(*result));
-    result->child_fd = -1;
-    return status;
-  }
-
   listener = uring_endpoint(impl, request->endpoint);
   if (listener == NULL) {
-    (void)native_io_accept_escrow_discard(
-        &impl->accept_escrow, request->request);
+    (void)close(child_fd);
     return SALTS_ENOENT;
+  }
+  status = native_io_accept_escrow_publish(
+      &impl->accept_escrow, request->request, request->endpoint,
+      (uintptr_t)child_fd);
+  if (status != SALTS_OK) {
+    (void)close(child_fd);
+    return status;
   }
   ++listener->retained_accepts;
   return SALTS_OK;
 }
 
-static int uring_discard_listener_accepts(
-    io_uring_impl *impl,
-    native_io_endpoint listener_handle) {
-  int first_status = SALTS_OK;
-  size_t index;
-  for (index = 0u; index < impl->request_capacity; ++index) {
-    io_uring_accept_result *result =
-        &impl->accept_results[index];
-    int status;
-    if (!result->live ||
-        result->listener.slot != listener_handle.slot ||
-        result->listener.generation !=
-            listener_handle.generation)
-      continue;
-    status = native_io_accept_escrow_discard(
-        &impl->accept_escrow, result->request);
-    if (first_status == SALTS_OK && status != SALTS_OK)
-      first_status = status;
-  }
-  return first_status;
-}
-
 static uint64_t uring_request_token(uint32_t index, uint32_t generation) {
   return ((uint64_t)generation << 32u) | (uint64_t)(index + 1u);
-}
-
-static int uring_sigpipe_guard_begin(io_uring_sigpipe_guard *guard) {
-  sigset_t pending;
-  int status;
-  memset(guard, 0, sizeof(*guard));
-  sigemptyset(&guard->blocked);
-  sigaddset(&guard->blocked, SIGPIPE);
-  status = pthread_sigmask(SIG_BLOCK, &guard->blocked, &guard->previous);
-  if (status != 0) return -status;
-  guard->active = true;
-  if (sigpending(&pending) == 0) guard->had_pending = sigismember(&pending, SIGPIPE) == 1;
-  return SALTS_OK;
-}
-
-static void uring_sigpipe_guard_end(io_uring_sigpipe_guard *guard) {
-  sigset_t pending;
-  if (guard == NULL || !guard->active) return;
-  if (!guard->had_pending && sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
-    int signal_number;
-    int status;
-    do {
-      status = sigwait(&guard->blocked, &signal_number);
-    } while (status == EINTR);
-  }
-  (void)pthread_sigmask(SIG_SETMASK, &guard->previous, NULL);
-  guard->active = false;
 }
 
 static io_uring_endpoint *uring_endpoint(io_uring_impl *impl,
@@ -550,14 +420,14 @@ static void uring_prepare_operation(io_uring_request_record *record, struct io_u
 
 static int uring_start_request(io_uring_impl *impl, io_uring_request_record *request,
                                int fd) {
-  io_uring_sigpipe_guard sigpipe_guard = {0};
+  native_io_sigpipe_guard sigpipe_guard = {0};
   struct io_uring_sqe sqe;
   const bool guard_sigpipe = request->operation.kind == NATIVE_IO_OPERATION_PIPE_WRITE;
   int status;
   uring_prepare_operation(request, &sqe, fd);
-  status = guard_sigpipe ? uring_sigpipe_guard_begin(&sigpipe_guard) : SALTS_OK;
+  status = guard_sigpipe ? native_io_sigpipe_guard_begin(&sigpipe_guard) : SALTS_OK;
   if (status == SALTS_OK) status = uring_publish_sqe(impl, &sqe);
-  uring_sigpipe_guard_end(&sigpipe_guard);
+  native_io_sigpipe_guard_end(&sigpipe_guard);
   if (status == SALTS_OK) request->in_flight = true;
   return status;
 }
@@ -607,12 +477,12 @@ static void uring_make_completion(io_uring_impl *impl, io_uring_request_record *
     completion->kind = NATIVE_IO_COMPLETION_CANCELLED;
     completion->status = SALTS_ECANCELED;
     completion->native_status = ECANCELED;
-    uring_counter_increment(&impl->cancelled);
+    native_io_counter_increment(&impl->cancelled);
   } else if (result < 0) {
     completion->kind = NATIVE_IO_COMPLETION_FAILED;
     completion->status = result;
     completion->native_status = (uint32_t)(-result);
-    uring_counter_increment(&impl->failed);
+    native_io_counter_increment(&impl->failed);
   } else if ((request->operation.kind == NATIVE_IO_OPERATION_STREAM_RECV ||
               request->operation.kind == NATIVE_IO_OPERATION_PIPE_READ ||
               request->operation.kind == NATIVE_IO_OPERATION_FILE_READ_AT) &&
@@ -624,7 +494,7 @@ static void uring_make_completion(io_uring_impl *impl, io_uring_request_record *
     if (request->operation.kind == NATIVE_IO_OPERATION_UDP_RECV_FROM)
       completion->address_length = (size_t)request->message.msg_namelen;
   }
-  uring_counter_increment(&impl->completed);
+  native_io_counter_increment(&impl->completed);
 }
 
 static void uring_queue_terminal(io_uring_impl *impl, io_uring_request_record *request,
@@ -655,12 +525,17 @@ static void uring_fail_staged(io_uring_impl *impl, int status) {
     const uint32_t index = impl->staged_head;
     io_uring_request_record *request = &impl->requests[index];
     io_uring_endpoint *endpoint = uring_endpoint(impl, request->endpoint);
-    io_uring_lane *lane = uring_lane(endpoint, request->write_lane);
     uring_unstage(impl, index);
-    uring_lane_remove(impl, endpoint, index);
-    uring_queue_terminal(impl, request, index, status);
-    uring_counter_increment(&impl->native_submit_errors);
-    uring_start_lane(impl, lane);
+    if (endpoint != NULL) {
+      io_uring_lane *lane = uring_lane(endpoint, request->write_lane);
+      uring_lane_remove(impl, endpoint, index);
+      uring_queue_terminal(impl, request, index, status);
+      native_io_counter_increment(&impl->native_submit_errors);
+      uring_start_lane(impl, lane);
+    } else {
+      uring_queue_terminal(impl, request, index, status);
+      native_io_counter_increment(&impl->native_submit_errors);
+    }
   }
 }
 
@@ -676,7 +551,7 @@ static int uring_flush(io_impl *base) {
     unsigned count = 0u;
     uint32_t index = impl->staged_head;
     bool pipe_write = false;
-    io_uring_sigpipe_guard guard = {0};
+    native_io_sigpipe_guard guard = {0};
     int status;
     while (index != SALTS_IO_URING_INDEX_NONE && count < available) {
       io_uring_request_record *request = &impl->requests[index];
@@ -689,7 +564,7 @@ static int uring_flush(io_impl *base) {
       ++count;
     }
     status = count == 0u ? SALTS_EBUSY
-                        : pipe_write ? uring_sigpipe_guard_begin(&guard) : SALTS_OK;
+                        : pipe_write ? native_io_sigpipe_guard_begin(&guard) : SALTS_OK;
     if (status == SALTS_OK) {
       unsigned remaining = count;
       unsigned consumed_head = head;
@@ -700,7 +575,7 @@ static int uring_flush(io_impl *base) {
                                                          memory_order_acquire);
         const unsigned consumed = next_head - consumed_head;
         if (consumed > remaining) {
-          uring_sigpipe_guard_end(&guard);
+          native_io_sigpipe_guard_end(&guard);
           return SALTS_EPROTO;
         }
         for (unsigned i = 0u; i < consumed; ++i) {
@@ -717,7 +592,7 @@ static int uring_flush(io_impl *base) {
         }
       } while (remaining != 0u);
     }
-    uring_sigpipe_guard_end(&guard);
+    native_io_sigpipe_guard_end(&guard);
     if (status != SALTS_OK) {
       uring_fail_staged(impl, status);
       return status;
@@ -739,7 +614,7 @@ static int uring_attach_endpoint(io_uring_impl *impl, int fd,
   index = impl->free_endpoints[--impl->free_endpoint_count];
   endpoint = &impl->endpoints[index];
   endpoint->fd = fd;
-  endpoint->generation = uring_next_generation(endpoint->generation);
+  endpoint->generation = native_io_next_generation(endpoint->generation);
   endpoint->active_requests = 0u;
   endpoint->retained_accepts = 0u;
   endpoint->read_lane = (io_uring_lane){SALTS_IO_URING_INDEX_NONE, SALTS_IO_URING_INDEX_NONE};
@@ -824,8 +699,8 @@ static int uring_release_endpoint(io_uring_impl *impl, native_io_endpoint endpoi
     int retire_status;
     if (impl->admission_open)
       return SALTS_EBUSY;
-    retire_status = uring_discard_listener_accepts(
-        impl, endpoint_handle);
+    retire_status = native_io_accept_escrow_discard_listener(
+        &impl->accept_escrow, endpoint_handle);
     if (endpoint->retained_accepts != 0u)
       return retire_status == SALTS_OK
                  ? SALTS_EPROTO
@@ -880,14 +755,14 @@ static int uring_admit(io_impl *base, const native_io_operation *operation,
     if (!endpoint->connected) return SALTS_EINVAL;
   }
   if (impl->free_request_count == 0u) {
-    uring_counter_increment(&impl->rejected_full);
+    native_io_counter_increment(&impl->rejected_full);
     return SALTS_ENOBUFS;
   }
   index = impl->free_requests[--impl->free_request_count];
   request = &impl->requests[index];
   request->phase = SALTS_IO_URING_PENDING;
   request->request =
-      (native_io_request){index + 1u, uring_next_generation(request->request.generation)};
+      (native_io_request){index + 1u, native_io_next_generation(request->request.generation)};
   request->endpoint = operation->endpoint;
   request->operation = *operation;
   request->vector_count = vector_operation != NULL ? vector_operation->span_count : 0u;
@@ -920,11 +795,11 @@ static int uring_admit(io_impl *base, const native_io_operation *operation,
       uring_lane_remove(impl, endpoint, index);
       endpoint->connect_active = false;
       uring_release_request(impl, request, index);
-      uring_counter_increment(&impl->native_submit_errors);
+      native_io_counter_increment(&impl->native_submit_errors);
       return status;
     }
   }
-  uring_counter_increment(&impl->submitted);
+  native_io_counter_increment(&impl->submitted);
   *out_request = request->request;
   return SALTS_OK;
 }
@@ -958,7 +833,6 @@ static int uring_submit_stream_accept(
   io_uring_impl *impl = (io_uring_impl *)base;
   io_uring_endpoint *listener;
   io_uring_request_record *request;
-  io_uring_lane *lane;
   int accepting = 0;
   socklen_t option_length = (socklen_t)sizeof(accepting);
   uint32_t index;
@@ -984,7 +858,7 @@ static int uring_submit_stream_accept(
   if (listener->active_requests != 0u)
     return SALTS_EBUSY;
   if (impl->free_request_count == 0u) {
-    uring_counter_increment(&impl->rejected_full);
+    native_io_counter_increment(&impl->rejected_full);
     return SALTS_ENOBUFS;
   }
 
@@ -993,7 +867,7 @@ static int uring_submit_stream_accept(
   request->phase = SALTS_IO_URING_PENDING;
   request->request = (native_io_request){
       index + 1u,
-      uring_next_generation(request->request.generation)};
+      native_io_next_generation(request->request.generation)};
   request->endpoint = listener_handle;
   request->operation = (native_io_operation){0};
   request->vector_count = 0u;
@@ -1013,23 +887,16 @@ static int uring_submit_stream_accept(
   ++listener->active_requests;
   ++impl->active_requests;
 
-  lane = &listener->read_lane;
   uring_lane_push(impl, listener, index);
-  if (lane->head != index) {
-    uring_counter_increment(&impl->submitted);
-    *out_request = request->request;
-    return SALTS_OK;
-  }
-
   status = uring_start_request(impl, request, listener->fd);
   if (status != SALTS_OK) {
     uring_lane_remove(impl, listener, index);
     uring_release_request(impl, request, index);
-    uring_counter_increment(&impl->native_submit_errors);
+    native_io_counter_increment(&impl->native_submit_errors);
     return status;
   }
 
-  uring_counter_increment(&impl->submitted);
+  native_io_counter_increment(&impl->submitted);
   *out_request = request->request;
   return SALTS_OK;
 }
@@ -1039,34 +906,24 @@ static int uring_take_stream_accept(
     native_io_request request,
     uintptr_t *out_transport) {
   io_uring_impl *impl = (io_uring_impl *)base;
-  uintptr_t token = UINTPTR_MAX;
-  io_uring_accept_result *result;
+  native_io_endpoint listener_handle = {0};
+  uintptr_t child = UINTPTR_MAX;
   io_uring_endpoint *listener;
-  int child_fd;
   int status;
 
   if (out_transport == NULL)
     return SALTS_EINVAL;
   *out_transport = UINTPTR_MAX;
   status = native_io_accept_escrow_take(
-      &impl->accept_escrow, request, &token);
+      &impl->accept_escrow, request, &listener_handle, &child);
   if (status != SALTS_OK)
     return status;
-  result = uring_accept_result_from_token(impl, token);
-  if (result == NULL || !result->live ||
-      result->request.slot != request.slot ||
-      result->request.generation != request.generation)
-    return SALTS_EPROTO;
-
-  listener = uring_endpoint(impl, result->listener);
-  child_fd = result->child_fd;
+  listener = uring_endpoint(impl, listener_handle);
   if (listener != NULL && listener->retained_accepts != 0u)
     --listener->retained_accepts;
-  memset(result, 0, sizeof(*result));
-  result->child_fd = -1;
-  if (child_fd < 0)
+  if (child > (uintptr_t)INT_MAX)
     return SALTS_EPROTO;
-  *out_transport = (uintptr_t)child_fd;
+  *out_transport = child;
   return SALTS_OK;
 }
 
@@ -1113,7 +970,7 @@ static int uring_cancel(io_impl *base, native_io_request request_handle) {
   status = uring_publish_sqe(impl, &sqe);
   if (status != SALTS_OK) {
     request->cancel_requested = false;
-    uring_counter_increment(&impl->native_cancel_errors);
+    native_io_counter_increment(&impl->native_cancel_errors);
     return status;
   }
   return SALTS_OK;
@@ -1143,7 +1000,7 @@ static int uring_process_cq(io_uring_impl *impl, bool *saw_wake) {
     ++head;
     if (token == SALTS_IO_URING_CANCEL_TOKEN) {
       if (result < 0 && result != -ENOENT && result != -EALREADY)
-        uring_counter_increment(&impl->native_cancel_errors);
+        native_io_counter_increment(&impl->native_cancel_errors);
       continue;
     }
     if (token == SALTS_IO_URING_WAKE_TOKEN) {
@@ -1225,7 +1082,7 @@ static int uring_submit_staged_and_wait(io_uring_impl *impl, uint32_t timeout_ms
   const unsigned available = *impl->sq_entries - (tail - head);
   uint32_t index = impl->staged_head;
   bool pipe_write = false;
-  io_uring_sigpipe_guard guard = {0};
+  native_io_sigpipe_guard guard = {0};
   int status;
 
   *timed_out = false;
@@ -1255,7 +1112,7 @@ static int uring_submit_staged_and_wait(io_uring_impl *impl, uint32_t timeout_ms
 #endif
   }
 
-  status = pipe_write ? uring_sigpipe_guard_begin(&guard) : SALTS_OK;
+  status = pipe_write ? native_io_sigpipe_guard_begin(&guard) : SALTS_OK;
   if (status != SALTS_OK) return status;
   if (count != 0u)
     atomic_store_explicit((_Atomic unsigned *)impl->sq_tail, tail + count, memory_order_release);
@@ -1273,7 +1130,7 @@ static int uring_submit_staged_and_wait(io_uring_impl *impl, uint32_t timeout_ms
           atomic_load_explicit((_Atomic unsigned *)impl->sq_head, memory_order_acquire);
       const unsigned consumed = next_head - consumed_head;
       if (consumed > remaining) {
-        uring_sigpipe_guard_end(&guard);
+        native_io_sigpipe_guard_end(&guard);
         return SALTS_EPROTO;
       }
       for (unsigned i = 0u; i < consumed; ++i) {
@@ -1310,7 +1167,7 @@ static int uring_submit_staged_and_wait(io_uring_impl *impl, uint32_t timeout_ms
       waited = true;
     } while (remaining != 0u);
   }
-  uring_sigpipe_guard_end(&guard);
+  native_io_sigpipe_guard_end(&guard);
   return status >= 0 ? SALTS_OK : status;
 }
 
@@ -1518,7 +1375,6 @@ static int uring_destroy(io_impl *base) {
   free(impl->free_requests);
   free(impl->free_endpoints);
   free(impl->terminal_requests);
-  free(impl->accept_results);
   free(impl->requests);
   free(impl->endpoints);
   free(impl);
@@ -1633,7 +1489,6 @@ static void uring_free_partial(io_uring_impl *impl) {
   free(impl->free_endpoints);
   (void)native_io_accept_escrow_destroy(&impl->accept_escrow);
   free(impl->terminal_requests);
-  free(impl->accept_results);
   free(impl->requests);
   free(impl->endpoints);
   free(impl);
@@ -1646,11 +1501,10 @@ int io_uring_backend_init(native_io_backend *backend, const native_io_backend_co
   int status;
   if (config->kind != NATIVE_IO_BACKEND_IO_URING) return SALTS_ENOTSUP;
   if (config->request_capacity > UINT32_MAX / 2u ||
-      config->endpoint_capacity > SIZE_MAX / sizeof(io_uring_endpoint) ||
-      config->request_capacity > SIZE_MAX / sizeof(io_uring_request_record) ||
-      config->request_capacity > SIZE_MAX / sizeof(io_uring_accept_result) ||
-      config->endpoint_capacity > SIZE_MAX / sizeof(uint32_t) ||
-      config->request_capacity > SIZE_MAX / sizeof(uint32_t))
+      !native_io_array_fits(config->endpoint_capacity, sizeof(io_uring_endpoint)) ||
+      !native_io_array_fits(config->request_capacity, sizeof(io_uring_request_record)) ||
+      !native_io_array_fits(config->endpoint_capacity, sizeof(uint32_t)) ||
+      !native_io_array_fits(config->request_capacity, sizeof(uint32_t)))
     return SALTS_ERANGE;
   entries = (unsigned)config->request_capacity * 2u;
   impl = (io_uring_impl *)calloc(1u, sizeof(*impl));
@@ -1665,15 +1519,12 @@ int io_uring_backend_init(native_io_backend *backend, const native_io_backend_co
       (io_uring_endpoint *)calloc(config->endpoint_capacity, sizeof(*impl->endpoints));
   impl->requests =
       (io_uring_request_record *)calloc(config->request_capacity, sizeof(*impl->requests));
-  impl->accept_results =
-      (io_uring_accept_result *)calloc(
-          config->request_capacity, sizeof(*impl->accept_results));
   impl->free_endpoints = (uint32_t *)calloc(config->endpoint_capacity, sizeof(uint32_t));
   impl->free_requests = (uint32_t *)calloc(config->request_capacity, sizeof(uint32_t));
   impl->terminal_requests = (uint32_t *)calloc(config->request_capacity, sizeof(uint32_t));
   if (impl->endpoints == NULL || impl->requests == NULL ||
-      impl->accept_results == NULL || impl->free_endpoints == NULL ||
-      impl->free_requests == NULL || impl->terminal_requests == NULL) {
+      impl->free_endpoints == NULL || impl->free_requests == NULL ||
+      impl->terminal_requests == NULL) {
     uring_free_partial(impl);
     return SALTS_ENOMEM;
   }
@@ -1700,7 +1551,6 @@ int io_uring_backend_init(native_io_backend *backend, const native_io_backend_co
   for (size_t index = 0u; index < config->request_capacity; ++index) {
     impl->free_requests[index] =
         (uint32_t)(config->request_capacity - index - 1u);
-    impl->accept_results[index].child_fd = -1;
   }
   impl->wake_fd = eventfd(0u, EFD_CLOEXEC | EFD_NONBLOCK);
   if (impl->wake_fd < 0) {

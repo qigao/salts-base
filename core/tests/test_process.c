@@ -103,7 +103,7 @@ static int test_native_retainer(const char *self) {
   return 0;
 }
 
-static int saltscore_legacy_process_entry(int argc, char **argv) {
+static int legacy_process_entry(int argc, char **argv) {
   process_options_t opts;
   process_result_t result;
   process_t *child = NULL;
@@ -149,8 +149,8 @@ static int saltscore_legacy_process_entry(int argc, char **argv) {
 
 /* Child modes are not TinyTest tests: the parent verifies exact stdout and
  * the deliberate exit code 19. Keep their process contract byte-identical. */
-static int saltscore_process_argc;
-static char **saltscore_process_argv;
+static int process_argc;
+static char **process_argv;
 
 static process_t *first_process;
 static process_t *second_process;
@@ -160,7 +160,7 @@ static int spawn_child_mode(const char *mode, unsigned flags,
   process_options_t options;
   const char *const args[] = {mode, NULL};
   process_options_init(&options);
-  options.program = saltscore_process_argv[0];
+  options.program = process_argv[0];
   options.args = args;
   options.flags = flags;
   options.timeout_ms = 10000u;
@@ -174,7 +174,12 @@ static int regression_child(int argc, char **argv) {
     fputs("eof", stdout);
     return fflush(stdout) == 0 ? 0 : 1;
   }
-#ifndef _WIN32
+#ifdef _WIN32
+  if (argc == 2 && strcmp(argv[1], "--core-child-console") == 0) {
+    DWORD mode;
+    return GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) ? 0 : 1;
+  }
+#else
   if (argc == 3 && strcmp(argv[1], "--core-child-closed-stdio") == 0) {
     unsigned mask = (unsigned)strtoul(argv[2], NULL, 10);
     process_options_t options;
@@ -201,7 +206,7 @@ static int regression_child(int argc, char **argv) {
     process_destroy(child);
     child = NULL;
     /* Exercise the exec-error pipe with the same closed standard descriptors. */
-    options.program = "/dev/null/saltscore-missing";
+    options.program = "/dev/null/missing-program";
     if (process_spawn(&options, &child) >= 0 || child != NULL) goto done;
     rc = 0;
 done:
@@ -359,8 +364,8 @@ done:
 
 spec("Core native Process spawn and retainer") {
   it("verifies real child exit, bounded output, cancel and retainer lifetime") {
-    const int result = saltscore_legacy_process_entry(
-        saltscore_process_argc, saltscore_process_argv);
+    const int result = legacy_process_entry(
+        process_argc, process_argv);
     check(result == 0, "original Process contract returned %d", result);
   }
 }
@@ -389,7 +394,18 @@ spec("Process standard streams and descendant ownership") {
     check_equal(count, sizeof("eof") - 1u);
     check_equal(output, "eof", count);
   }
-#ifndef _WIN32
+#ifdef _WIN32
+  DWORD console_mode;
+  if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &console_mode)) {
+    it("inherits console stdout in a directly spawned child") {
+      process_result_t result;
+      check_equal(spawn_child_mode("--core-child-console", 0u, &first_process), SALTS_OK);
+      check_equal(process_wait_for(first_process, 3000u, &result), SALTS_OK);
+      check_equal(result.state, SALTS_PROCESS_EXITED);
+      check_equal(result.exit_code, 0);
+    }
+  }
+#else
   it("redirects streams and reports exec errors with closed standard descriptors") {
     for (unsigned mask = 1u; mask < 8u; ++mask) {
       char mask_text[8];
@@ -398,7 +414,7 @@ spec("Process standard streams and descendant ownership") {
       check(snprintf(mask_text, sizeof(mask_text), "%u", mask) > 0);
       const char *const args[] = {"--core-child-closed-stdio", mask_text, NULL};
       process_options_init(&options);
-      options.program = saltscore_process_argv[0];
+      options.program = process_argv[0];
       options.args = args;
       options.timeout_ms = 5000u;
       check_equal(process_spawn(&options, &first_process), SALTS_OK);
@@ -411,7 +427,7 @@ spec("Process standard streams and descendant ownership") {
   }
 #endif
   it("terminates descendants when a non-shell root exits") {
-    check_equal(test_descendant_cleanup(saltscore_process_argv[0]), 0);
+    check_equal(test_descendant_cleanup(process_argv[0]), 0);
   }
 }
 
@@ -421,10 +437,10 @@ int main(int argc, char **argv) {
   if (argc > 1 && argv && argv[1] &&
       (strcmp(argv[1], "--core-child") == 0 ||
        strcmp(argv[1], "--core-child-sleep") == 0)) {
-    return saltscore_legacy_process_entry(argc, argv);
+    return legacy_process_entry(argc, argv);
   }
-  saltscore_process_argc = argc;
-  saltscore_process_argv = argv;
+  process_argc = argc;
+  process_argv = argv;
   char *runner_argv[] = {argv[0]};
   return ttest_main__(1, runner_argv, TTEST_INVOKE_SPEC_ADAPTER__,
                       TT_USE_COLOR != 0, TT_USE_TAP != 0,

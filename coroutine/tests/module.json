@@ -1,6 +1,6 @@
 {
   "targets": {
-    "saltscore_coroutine_test": {
+    "coroutine_test": {
       "kind": "executable",
       "sources": {
         "files": [
@@ -14,7 +14,7 @@
         ]
       },
       "test": {
-        "name": "saltscore.coroutine",
+        "name": "coroutine",
         "timeout": 30
       }
     }

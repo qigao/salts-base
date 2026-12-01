@@ -22,7 +22,7 @@
         ]
       },
       "test": {
-        "name": "saltscore.scan_benchmark",
+        "name": "scan_benchmark",
         "labels": [
           "benchmark",
           "core"
@@ -82,7 +82,7 @@
         }
       ],
       "test": {
-        "name": "saltscore.win_threads_benchmark",
+        "name": "win_threads_benchmark",
         "labels": [
           "benchmark",
           "core"
@@ -124,7 +124,7 @@
         }
       ],
       "test": {
-        "name": "saltscore.posix_threads_benchmark",
+        "name": "posix_threads_benchmark",
         "labels": [
           "benchmark",
           "core"

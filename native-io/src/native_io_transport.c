@@ -1,4 +1,5 @@
 #include <native_io_transport.h>
+#include "native_io_transport_internal.h"
 
 #include <core/error_codes.h>
 
@@ -12,6 +13,7 @@
   #include <windows.h>
   #include <ws2tcpip.h>
 // clang-format on
+  #include "native_io_win32_internal.h"
 typedef SOCKET native_io_native_socket;
   #define NATIVE_IO_INVALID_SOCKET INVALID_SOCKET
 #else
@@ -26,6 +28,7 @@ typedef SOCKET native_io_native_socket;
   #include <sys/socket.h>
   #include <sys/un.h>
   #include <unistd.h>
+  #include "native_io_posix_internal.h"
 typedef int native_io_native_socket;
   #define NATIVE_IO_INVALID_SOCKET (-1)
 #endif
@@ -181,7 +184,7 @@ int native_io_transport_apply_stream_socket_options(
       DWORD bytes_returned = 0u;
       if (WSAIoctl(socket_value, SIO_KEEPALIVE_VALS, &keepalive, (DWORD)sizeof(keepalive), NULL, 0u,
                    &bytes_returned, NULL, NULL) != 0)
-        return native_io_transport_native_error();
+        return native_io_transport_socket_option_error();
     }
 #else
     if (options->keepalive_idle_ms != 0u) {
@@ -222,16 +225,9 @@ int native_io_transport_apply_stream_socket_options(
     if (setsockopt(socket_value, SOL_SOCKET, SO_LINGER, &linger_value,
                    (socklen_t)sizeof(linger_value)) != 0)
 #endif
-      return native_io_transport_native_error();
+      return native_io_transport_socket_option_error();
   }
   return SALTS_OK;
-}
-
-static void native_io_transport_reset(native_io_transport *transport) {
-  if (transport == NULL) return;
-  *transport = (native_io_transport){.native_handle = UINTPTR_MAX,
-                                .write_native_handle = UINTPTR_MAX,
-                                .resource_kind = NATIVE_IO_TRANSPORT_RESOURCE_NONE};
 }
 
 static int native_io_transport_native_error(void) {
@@ -427,22 +423,38 @@ static int native_io_transport_make_socket(native_io_backend_kind backend_kind, 
                                       int socket_type, int protocol,
                                       native_io_native_socket *out_socket) {
 #if defined(_WIN32)
+  int status;
+  *out_socket = NATIVE_IO_INVALID_SOCKET;
   if (backend_kind != NATIVE_IO_BACKEND_IOCP) return SALTS_ENOTSUP;
   *out_socket = WSASocketW(family, socket_type, protocol, NULL, 0u, WSA_FLAG_OVERLAPPED);
-  return *out_socket == NATIVE_IO_INVALID_SOCKET ? native_io_transport_native_error() : SALTS_OK;
-#else
-  int flags;
-  *out_socket = socket(family, socket_type, protocol);
   if (*out_socket == NATIVE_IO_INVALID_SOCKET) return native_io_transport_native_error();
-  if (native_io_backend_kind_model(backend_kind) != NATIVE_IO_MODEL_READINESS) return SALTS_OK;
-  flags = fcntl(*out_socket, F_GETFL, 0);
-  if (flags >= 0 && fcntl(*out_socket, F_SETFL, flags | O_NONBLOCK) == 0) return SALTS_OK;
-  {
-    const int status = native_io_transport_native_error();
+  status = native_io_win32_disable_handle_inherit((HANDLE)*out_socket);
+  if (status != SALTS_OK) {
+    (void)closesocket(*out_socket);
+    *out_socket = NATIVE_IO_INVALID_SOCKET;
+    return status;
+  }
+  return SALTS_OK;
+#else
+  const bool readiness = native_io_backend_kind_model(backend_kind) == NATIVE_IO_MODEL_READINESS;
+  int open_type = socket_type;
+  int status;
+  #if defined(SOCK_CLOEXEC)
+  open_type |= SOCK_CLOEXEC;
+  #endif
+  #if defined(SOCK_NONBLOCK)
+  if (readiness) open_type |= SOCK_NONBLOCK;
+  #endif
+  *out_socket = socket(family, open_type, protocol);
+  if (*out_socket == NATIVE_IO_INVALID_SOCKET) return native_io_transport_native_error();
+  status = readiness ? native_io_posix_set_nonblock_cloexec(*out_socket)
+                     : native_io_posix_set_cloexec(*out_socket);
+  if (status != SALTS_OK) {
     (void)close(*out_socket);
     *out_socket = NATIVE_IO_INVALID_SOCKET;
     return status;
   }
+  return SALTS_OK;
 #endif
 }
 
@@ -751,6 +763,18 @@ int native_io_transport_adopt_pipe(native_io_transport *transport, native_io_bac
   native_io_transport_reset(transport);
   if (backend == NULL || read_handle == UINTPTR_MAX || write_handle == UINTPTR_MAX)
     return SALTS_EINVAL;
+  if (write_handle != read_handle) {
+    native_io_backend_stats stats = {0};
+    if (!native_io_backend_get_stats(backend, &stats)) return SALTS_EINVAL;
+    if (!stats.admission_open) return SALTS_ESHUTDOWN;
+    if (stats.endpoint_capacity - stats.endpoint_count < 2u) return SALTS_ENOBUFS;
+#if defined(_WIN32)
+    status = native_io_win32_validate_pipe_handle((HANDLE)read_handle);
+    if (status != SALTS_OK) return status;
+    status = native_io_win32_validate_pipe_handle((HANDLE)write_handle);
+    if (status != SALTS_OK) return status;
+#endif
+  }
   status = native_io_backend_attach_pipe(backend, read_handle,
                                          NATIVE_IO_PIPE_ENDPOINT_ASYNC_CAPABLE, &read_endpoint);
   if (status != SALTS_OK) return status;

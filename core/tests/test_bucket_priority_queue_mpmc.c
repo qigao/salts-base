@@ -85,6 +85,25 @@ static void consumer_thread(void *arg) {
   atomic_store(&ctx->done, (true) ? 1 : 0);
 }
 
+typedef struct {
+  bucket_priority_queue_mpmc_t *queue;
+  _Atomic int *gate;
+  _Atomic int *failures;
+  size_t count;
+} contention_push_ctx_t;
+
+static void contention_push_worker(void *arg) {
+  contention_push_ctx_t *ctx = (contention_push_ctx_t *)arg;
+  while (atomic_load(ctx->gate) == 0) {
+    sync_thread_yield();
+  }
+  for (size_t i = 0; i < ctx->count; ++i) {
+    if (!bucket_priority_queue_mpmc_try_push(ctx->queue, BUCKET_PRIORITY_MPMC_HIGH, i + 1)) {
+      atomic_fetch_add(ctx->failures, 1);
+    }
+  }
+}
+
 spec("Bucket Priority Queue MPMC") {
   it("starts empty after init") {
     bucket_priority_queue_mpmc_t *queue = test_bucket_priority_queue_create(16, 4);
@@ -201,6 +220,39 @@ spec("Bucket Priority Queue MPMC") {
       total_consumed += atomic_load(&consumers[i].consumed_count);
     }
     check_equal(total_consumed, TEST_ITEMS);
+
+    test_bucket_priority_queue_destroy(queue);
+  }
+
+  it("does not spuriously reject try_push under multi-producer CAS contention") {
+    enum { CONTENDERS = 4, ITEMS_EACH = 16 };
+    bucket_priority_queue_mpmc_t *queue = test_bucket_priority_queue_create(64, 1);
+    check_not_null(queue);
+
+    _Atomic int gate = 0;
+    _Atomic int failures = 0;
+    contention_push_ctx_t ctxs[CONTENDERS];
+    sync_thread_t threads[CONTENDERS];
+
+    for (int i = 0; i < CONTENDERS; ++i) {
+      ctxs[i].queue = queue;
+      ctxs[i].gate = &gate;
+      ctxs[i].failures = &failures;
+      ctxs[i].count = ITEMS_EACH;
+      check_equal(sync_thread_create(&threads[i], contention_push_worker, &ctxs[i]), 0);
+    }
+    atomic_store(&gate, 1);
+    for (int i = 0; i < CONTENDERS; ++i) {
+      sync_thread_join(&threads[i]);
+    }
+    check_equal(atomic_load(&failures), 0);
+
+    size_t popped = 0;
+    bucket_priority_mpmc_value_t out = 0;
+    while (bucket_priority_queue_mpmc_try_pop(queue, &out)) {
+      ++popped;
+    }
+    check_equal(popped, (size_t)(CONTENDERS * ITEMS_EACH));
 
     test_bucket_priority_queue_destroy(queue);
   }

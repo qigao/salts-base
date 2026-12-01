@@ -401,11 +401,18 @@ tstr tstr_utf8_slice(tstr s, size_t char_pos, size_t char_count) {
 tstr tstr_utf8_append_cp(tstr s, uint32_t codepoint) {
   char buf[4];
   size_t len = tstr_utf8_encode_one(codepoint, buf);
+  int created = 0;
 
-  if (!s) s = sdsempty();
-  if (!s) return NULL;
-  if (len == 0) return s;
-  (void)tstr_append_checked(&s, buf, len);
+  if (len == 0) return NULL;
+  if (!s) {
+    s = sdsempty();
+    if (!s) return NULL;
+    created = 1;
+  }
+  if (!tstr_append_checked(&s, buf, len)) {
+    if (created) tstr_free(s);
+    return NULL;
+  }
   return s;
 }
 
@@ -473,14 +480,22 @@ tstr tstr_replace_v(tstr s, vstr needle, vstr replacement, size_t max_count) {
   tstr out;
   size_t offset = 0;
   size_t replaced = 0;
+  int created = 0;
 
-  if (!s) s = sdsempty();
-  if (!s || max_count == 0 || needle.len == 0) return s;
-  if (!vstr_is_valid(needle) || !vstr_is_valid(replacement)) return s;
+  if (!vstr_is_valid(needle) || !vstr_is_valid(replacement)) return NULL;
+  if (!s) {
+    s = sdsempty();
+    if (!s) return NULL;
+    created = 1;
+  }
+  if (max_count == 0 || needle.len == 0) return s;
 
   src = tstr_to_v(s);
   out = sdsempty();
-  if (!out) return s;
+  if (!out) {
+    if (created) tstr_free(s);
+    return NULL;
+  }
 
   while (offset < src.len) {
     vstr rest = vstr_from_buf(src.data + offset, src.len - offset);
@@ -489,7 +504,8 @@ tstr tstr_replace_v(tstr s, vstr needle, vstr replacement, size_t max_count) {
     if (pos == VSTR_NPOS) {
       if (!tstr_append_checked(&out, rest.data, rest.len)) {
         tstr_free(out);
-        return s;
+        if (created) tstr_free(s);
+        return NULL;
       }
       break;
     }
@@ -497,13 +513,15 @@ tstr tstr_replace_v(tstr s, vstr needle, vstr replacement, size_t max_count) {
     if (pos > 0) {
       if (!tstr_append_checked(&out, rest.data, pos)) {
         tstr_free(out);
-        return s;
+        if (created) tstr_free(s);
+        return NULL;
       }
     }
     if (replacement.len > 0) {
       if (!tstr_append_checked(&out, replacement.data, replacement.len)) {
         tstr_free(out);
-        return s;
+        if (created) tstr_free(s);
+        return NULL;
       }
     }
     offset += pos + needle.len;
@@ -540,14 +558,21 @@ tstr tstr_pad_left(tstr s, size_t width, char fill) {
   size_t len;
   size_t padding;
   tstr next;
+  int created = 0;
 
-  if (!s) s = sdsempty();
-  if (!s) return NULL;
+  if (!s) {
+    s = sdsempty();
+    if (!s) return NULL;
+    created = 1;
+  }
   len = sdslen(s);
   if (len >= width) return s;
   padding = width - len;
   next = sdsMakeRoomFor(s, padding);
-  if (!next) return s;
+  if (!next) {
+    if (created) tstr_free(s);
+    return NULL;
+  }
   memmove(next + padding, next, len);
   memset(next, (unsigned char)fill, padding);
   sdssetlen(next, width);
@@ -559,14 +584,21 @@ tstr tstr_pad_right(tstr s, size_t width, char fill) {
   size_t len;
   size_t padding;
   tstr next;
+  int created = 0;
 
-  if (!s) s = sdsempty();
-  if (!s) return NULL;
+  if (!s) {
+    s = sdsempty();
+    if (!s) return NULL;
+    created = 1;
+  }
   len = sdslen(s);
   if (len >= width) return s;
   padding = width - len;
   next = sdsMakeRoomFor(s, padding);
-  if (!next) return s;
+  if (!next) {
+    if (created) tstr_free(s);
+    return NULL;
+  }
   memset(next + len, (unsigned char)fill, padding);
   sdssetlen(next, width);
   next[width] = '\0';

@@ -17,24 +17,24 @@ typedef intptr_t ssize_t;
   #endif
 #endif
 
+#define SALTS_UNUSED(x) (void)(x)
 #ifndef UNUSED
-  #define UNUSED(x) (void)(x)
+  #define UNUSED(x) SALTS_UNUSED(x)
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
-  #ifndef likely
-    #define likely(x) __builtin_expect(!!(x), 1)
-  #endif
-  #ifndef unlikely
-    #define unlikely(x) __builtin_expect(!!(x), 0)
-  #endif
+  #define SALTS_LIKELY(x) __builtin_expect(!!(x), 1)
+  #define SALTS_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #else
-  #ifndef likely
-    #define likely(x) (x)
-  #endif
-  #ifndef unlikely
-    #define unlikely(x) (x)
-  #endif
+  #define SALTS_LIKELY(x) (x)
+  #define SALTS_UNLIKELY(x) (x)
+#endif
+
+#ifndef likely
+  #define likely(x) SALTS_LIKELY(x)
+#endif
+#ifndef unlikely
+  #define unlikely(x) SALTS_UNLIKELY(x)
 #endif
 
 #ifdef __cplusplus

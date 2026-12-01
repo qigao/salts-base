@@ -7,6 +7,7 @@
 #include "native_io_kernel_test.h"
 #endif
 #include "native_io_accept_escrow.h"
+#include "native_io_posix_internal.h"
 
 #include <core/clock.h>
 #include <core/error_codes.h>
@@ -14,8 +15,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <pthread.h>
-#include <signal.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,20 +67,12 @@ typedef struct io_readiness_request {
   int accepted_fd;
 } io_readiness_request;
 
-typedef struct io_readiness_accept_result {
-  native_io_request request;
-  native_io_endpoint listener;
-  int child_fd;
-  bool live;
-} io_readiness_accept_result;
-
 typedef struct io_readiness_impl {
   io_impl base;
   const io_readiness_driver_ops *driver_ops;
   void *driver_state;
   io_readiness_endpoint *endpoints;
   io_readiness_request *requests;
-  io_readiness_accept_result *accept_results;
   native_io_accept_escrow accept_escrow;
   io_ready_event *ready_events;
   uint32_t *free_endpoints;
@@ -107,139 +98,42 @@ typedef struct io_readiness_impl {
   atomic_bool wake_pending;
 } io_readiness_impl;
 
-typedef struct io_sigpipe_guard {
-  sigset_t blocked;
-  sigset_t previous;
-  bool active;
-  bool had_pending;
-} io_sigpipe_guard;
-
-static void readiness_counter_increment(uint64_t *counter) {
-  if (*counter != UINT64_MAX) ++*counter;
-}
-
-static uint32_t readiness_next_generation(uint32_t generation) {
-  ++generation;
-  return generation == 0u ? 1u : generation;
-}
-
 static io_readiness_endpoint *readiness_endpoint(
     io_readiness_impl *impl, native_io_endpoint endpoint);
 
-static io_readiness_accept_result *readiness_accept_result_from_token(
-    io_readiness_impl *impl, uintptr_t token) {
-  const uintptr_t base = (uintptr_t)impl->accept_results;
-  const uintptr_t value = token;
-  const size_t bytes =
-      impl->request_capacity * sizeof(*impl->accept_results);
-  uintptr_t offset;
-  if (impl->accept_results == NULL || value < base ||
-      value - base >= bytes)
-    return NULL;
-  offset = value - base;
-  if (offset % sizeof(*impl->accept_results) != 0u)
-    return NULL;
-  return &impl->accept_results[
-      offset / sizeof(*impl->accept_results)];
-}
-
 static int readiness_retire_accept_result(
-    void *context, uintptr_t transport) {
-  io_readiness_impl *impl =
-      (io_readiness_impl *)context;
-  io_readiness_accept_result *result =
-      readiness_accept_result_from_token(impl, transport);
-  io_readiness_endpoint *listener;
+    void *context, native_io_endpoint listener_handle, uintptr_t transport) {
+  io_readiness_impl *impl = (io_readiness_impl *)context;
+  io_readiness_endpoint *listener = readiness_endpoint(impl, listener_handle);
   int status = SALTS_OK;
 
-  if (result == NULL || !result->live)
-    return SALTS_EINVAL;
-  listener = readiness_endpoint(impl, result->listener);
-  if (result->child_fd >= 0 && close(result->child_fd) != 0)
+  if (transport != UINTPTR_MAX && transport <= (uintptr_t)INT_MAX &&
+      close((int)transport) != 0)
     status = -errno;
   if (listener != NULL && listener->retained_accepts != 0u)
     --listener->retained_accepts;
-  memset(result, 0, sizeof(*result));
-  result->child_fd = -1;
   return status;
-}
-
-static io_readiness_accept_result *
-readiness_accept_result_reserve(
-    io_readiness_impl *impl,
-    native_io_request request,
-    native_io_endpoint listener,
-    int child_fd) {
-  size_t index;
-  for (index = 0u; index < impl->request_capacity; ++index) {
-    io_readiness_accept_result *result =
-        &impl->accept_results[index];
-    if (result->live)
-      continue;
-    result->request = request;
-    result->listener = listener;
-    result->child_fd = child_fd;
-    result->live = true;
-    return result;
-  }
-  return NULL;
 }
 
 static int readiness_publish_accept_result(
     io_readiness_impl *impl,
     io_readiness_request *request) {
-  io_readiness_accept_result *result;
   io_readiness_endpoint *listener;
   int status;
 
   if (request->accepted_fd < 0)
     return SALTS_EPROTO;
-  result = readiness_accept_result_reserve(
-      impl, request->request, request->endpoint,
-      request->accepted_fd);
-  if (result == NULL)
-    return SALTS_ENOBUFS;
-
-  status = native_io_accept_escrow_publish(
-      &impl->accept_escrow, request->request,
-      (uintptr_t)result);
-  if (status != SALTS_OK) {
-    memset(result, 0, sizeof(*result));
-    result->child_fd = -1;
-    return status;
-  }
-
   listener = readiness_endpoint(impl, request->endpoint);
-  if (listener == NULL) {
-    (void)native_io_accept_escrow_discard(
-        &impl->accept_escrow, request->request);
+  if (listener == NULL)
     return SALTS_ENOENT;
-  }
+  status = native_io_accept_escrow_publish(
+      &impl->accept_escrow, request->request, request->endpoint,
+      (uintptr_t)request->accepted_fd);
+  if (status != SALTS_OK)
+    return status;
   ++listener->retained_accepts;
   request->accepted_fd = -1;
   return SALTS_OK;
-}
-
-static int readiness_discard_listener_accepts(
-    io_readiness_impl *impl,
-    native_io_endpoint listener_handle) {
-  int first_status = SALTS_OK;
-  size_t index;
-  for (index = 0u; index < impl->request_capacity; ++index) {
-    io_readiness_accept_result *result =
-        &impl->accept_results[index];
-    int status;
-    if (!result->live ||
-        result->listener.slot != listener_handle.slot ||
-        result->listener.generation !=
-            listener_handle.generation)
-      continue;
-    status = native_io_accept_escrow_discard(
-        &impl->accept_escrow, result->request);
-    if (first_status == SALTS_OK && status != SALTS_OK)
-      first_status = status;
-  }
-  return first_status;
 }
 
 static uint64_t readiness_endpoint_token(uint32_t index, uint32_t generation) {
@@ -263,33 +157,6 @@ static io_readiness_request *readiness_request(io_readiness_impl *impl,
                  record->request.generation == request.generation
              ? record
              : NULL;
-}
-
-static int readiness_sigpipe_begin(io_sigpipe_guard *guard) {
-  sigset_t pending;
-  int status;
-  memset(guard, 0, sizeof(*guard));
-  sigemptyset(&guard->blocked);
-  sigaddset(&guard->blocked, SIGPIPE);
-  status = pthread_sigmask(SIG_BLOCK, &guard->blocked, &guard->previous);
-  if (status != 0) return -status;
-  guard->active = true;
-  if (sigpending(&pending) == 0) guard->had_pending = sigismember(&pending, SIGPIPE) == 1;
-  return SALTS_OK;
-}
-
-static void readiness_sigpipe_end(io_sigpipe_guard *guard) {
-  sigset_t pending;
-  if (guard == NULL || !guard->active) return;
-  if (!guard->had_pending && sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
-    int signal_number;
-    int status;
-    do {
-      status = sigwait(&guard->blocked, &signal_number);
-    } while (status == EINTR);
-  }
-  (void)pthread_sigmask(SIG_SETMASK, &guard->previous, NULL);
-  guard->active = false;
 }
 
 static bool readiness_is_write(native_io_operation_kind kind) {
@@ -389,15 +256,15 @@ static void readiness_publish_terminal(io_readiness_impl *impl,
                                               address_length};
   impl->terminal_requests[tail] = index;
   ++impl->terminal_count;
-  readiness_counter_increment(&impl->completed);
-  if (kind == NATIVE_IO_COMPLETION_CANCELLED) readiness_counter_increment(&impl->cancelled);
-  if (kind == NATIVE_IO_COMPLETION_FAILED) readiness_counter_increment(&impl->failed);
+  native_io_counter_increment(&impl->completed);
+  if (kind == NATIVE_IO_COMPLETION_CANCELLED) native_io_counter_increment(&impl->cancelled);
+  if (kind == NATIVE_IO_COMPLETION_FAILED) native_io_counter_increment(&impl->failed);
 }
 
 static int readiness_try_socket(io_readiness_endpoint *endpoint,
                                 io_readiness_request *request, size_t *out_bytes,
                                 size_t *out_address_length) {
-  io_sigpipe_guard guard;
+  native_io_sigpipe_guard guard;
   ssize_t result;
   int saved_error = 0;
   int flags = MSG_DONTWAIT;
@@ -436,7 +303,7 @@ static int readiness_try_socket(io_readiness_endpoint *endpoint,
 #endif
 #if !defined(MSG_NOSIGNAL)
   if (request->write_lane) {
-    guard_status = readiness_sigpipe_begin(&guard);
+    guard_status = native_io_sigpipe_guard_begin(&guard);
     if (guard_status != SALTS_OK) return guard_status;
   }
 #else
@@ -473,7 +340,7 @@ static int readiness_try_socket(io_readiness_endpoint *endpoint,
   } while (result < 0 && errno == EINTR);
   if (result < 0) saved_error = errno;
 #if !defined(MSG_NOSIGNAL)
-  if (request->write_lane) readiness_sigpipe_end(&guard);
+  if (request->write_lane) native_io_sigpipe_guard_end(&guard);
 #endif
   if (result < 0) return -saved_error;
   *out_bytes = (size_t)result;
@@ -487,12 +354,12 @@ static int readiness_try_socket(io_readiness_endpoint *endpoint,
 
 static int readiness_try_pipe(io_readiness_endpoint *endpoint,
                               io_readiness_request *request, size_t *out_bytes) {
-  io_sigpipe_guard guard;
+  native_io_sigpipe_guard guard;
   ssize_t result;
   int saved_error = 0;
   int guard_status = SALTS_OK;
   if (request->write_lane) {
-    guard_status = readiness_sigpipe_begin(&guard);
+    guard_status = native_io_sigpipe_guard_begin(&guard);
     if (guard_status != SALTS_OK) return guard_status;
   }
   do {
@@ -504,7 +371,7 @@ static int readiness_try_pipe(io_readiness_endpoint *endpoint,
                    : read(endpoint->fd, request->operation.buffer, request->operation.length);
   } while (result < 0 && errno == EINTR);
   if (result < 0) saved_error = errno;
-  if (request->write_lane) readiness_sigpipe_end(&guard);
+  if (request->write_lane) native_io_sigpipe_guard_end(&guard);
   if (result < 0) return -saved_error;
   *out_bytes = (size_t)result;
   return SALTS_OK;
@@ -515,19 +382,26 @@ static int readiness_try_operation(io_readiness_endpoint *endpoint,
                                    size_t *out_address_length) {
   if (request->stream_accept) {
     int child_fd;
-    int flags;
+    int status;
+#if defined(__linux__) && defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
+    do {
+      child_fd = accept4(endpoint->fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    } while (child_fd < 0 && errno == EINTR);
+    if (child_fd < 0)
+      return -errno;
+    (void)status;
+#else
     do {
       child_fd = accept(endpoint->fd, NULL, NULL);
     } while (child_fd < 0 && errno == EINTR);
     if (child_fd < 0)
       return -errno;
-    flags = fcntl(child_fd, F_GETFL, 0);
-    if (flags < 0 ||
-        fcntl(child_fd, F_SETFL, flags | O_NONBLOCK) != 0) {
-      const int saved = errno;
+    status = native_io_posix_set_nonblock_cloexec(child_fd);
+    if (status != SALTS_OK) {
       (void)close(child_fd);
-      return -saved;
+      return status;
     }
+#endif
     request->accepted_fd = child_fd;
     *out_bytes = 0u;
     *out_address_length = 0u;
@@ -586,7 +460,7 @@ static int readiness_attach_endpoint(io_readiness_impl *impl, int fd,
   index = impl->free_endpoints[--impl->free_endpoint_count];
   endpoint = &impl->endpoints[index];
   endpoint->fd = fd;
-  endpoint->generation = readiness_next_generation(endpoint->generation);
+  endpoint->generation = native_io_next_generation(endpoint->generation);
   endpoint->active_requests = 0u;
   endpoint->retained_accepts = 0u;
   endpoint->interests = 0u;
@@ -664,8 +538,8 @@ static int readiness_release_endpoint(io_readiness_impl *impl,
     int retire_status;
     if (impl->admission_open)
       return SALTS_EBUSY;
-    retire_status = readiness_discard_listener_accepts(
-        impl, endpoint_handle);
+    retire_status = native_io_accept_escrow_discard_listener(
+        &impl->accept_escrow, endpoint_handle);
     if (endpoint->retained_accepts != 0u)
       return retire_status == SALTS_OK
                  ? SALTS_EPROTO
@@ -734,14 +608,14 @@ static int readiness_submit(io_impl *base, const native_io_operation *operation,
     if ((descriptor_flags & O_NONBLOCK) == 0) return SALTS_EINVAL;
   }
   if (impl->free_request_count == 0u) {
-    readiness_counter_increment(&impl->rejected_full);
+    native_io_counter_increment(&impl->rejected_full);
     return SALTS_ENOBUFS;
   }
   index = impl->free_requests[--impl->free_request_count];
   request = &impl->requests[index];
   request->phase = SALTS_IO_READINESS_PENDING;
   request->request =
-      (native_io_request){index + 1u, readiness_next_generation(request->request.generation)};
+      (native_io_request){index + 1u, native_io_next_generation(request->request.generation)};
   request->endpoint = operation->endpoint;
   request->operation = *operation;
   request->vector_count = 0u;
@@ -756,7 +630,7 @@ static int readiness_submit(io_impl *base, const native_io_operation *operation,
   /* A newer operation must not consume bytes ahead of a queued lane head. */
   if (readiness_lane(endpoint, request->write_lane)->head != SALTS_IO_INDEX_NONE) {
     readiness_lane_push(impl, endpoint, index);
-    readiness_counter_increment(&impl->submitted);
+    native_io_counter_increment(&impl->submitted);
     *out_request = request->request;
     return SALTS_OK;
   }
@@ -768,17 +642,17 @@ static int readiness_submit(io_impl *base, const native_io_operation *operation,
       readiness_lane_remove(impl, endpoint, index);
       endpoint->connect_active = false;
       readiness_release_request(impl, request, index);
-      readiness_counter_increment(&impl->native_submit_errors);
+      native_io_counter_increment(&impl->native_submit_errors);
       return status;
     }
   } else if (status < 0 && operation->kind != NATIVE_IO_OPERATION_STREAM_CONNECT) {
     readiness_release_request(impl, request, index);
-    readiness_counter_increment(&impl->native_submit_errors);
+    native_io_counter_increment(&impl->native_submit_errors);
     return status;
   } else {
     readiness_finish_attempt(impl, request, index, status, bytes, address_length);
   }
-  readiness_counter_increment(&impl->submitted);
+  native_io_counter_increment(&impl->submitted);
   *out_request = request->request;
   return SALTS_OK;
 }
@@ -807,7 +681,7 @@ static int readiness_submit_vector(io_impl *base,
     return SALTS_EINVAL;
   }
   if (impl->free_request_count == 0u) {
-    readiness_counter_increment(&impl->rejected_full);
+    native_io_counter_increment(&impl->rejected_full);
     return SALTS_ENOBUFS;
   }
 
@@ -815,7 +689,7 @@ static int readiness_submit_vector(io_impl *base,
   request = &impl->requests[index];
   request->phase = SALTS_IO_READINESS_PENDING;
   request->request =
-      (native_io_request){index + 1u, readiness_next_generation(request->request.generation)};
+      (native_io_request){index + 1u, native_io_next_generation(request->request.generation)};
   request->endpoint = operation->endpoint;
   request->operation = (native_io_operation){
       .kind = operation->kind, .endpoint = operation->endpoint, .user_data = operation->user_data};
@@ -834,7 +708,7 @@ static int readiness_submit_vector(io_impl *base,
 
   if (readiness_lane(endpoint, true)->head != SALTS_IO_INDEX_NONE) {
     readiness_lane_push(impl, endpoint, index);
-    readiness_counter_increment(&impl->submitted);
+    native_io_counter_increment(&impl->submitted);
     *out_request = request->request;
     return SALTS_OK;
   }
@@ -845,17 +719,17 @@ static int readiness_submit_vector(io_impl *base,
     if (status != SALTS_OK) {
       readiness_lane_remove(impl, endpoint, index);
       readiness_release_request(impl, request, index);
-      readiness_counter_increment(&impl->native_submit_errors);
+      native_io_counter_increment(&impl->native_submit_errors);
       return status;
     }
   } else if (status < 0) {
     readiness_release_request(impl, request, index);
-    readiness_counter_increment(&impl->native_submit_errors);
+    native_io_counter_increment(&impl->native_submit_errors);
     return status;
   } else {
     readiness_finish_attempt(impl, request, index, status, bytes, address_length);
   }
-  readiness_counter_increment(&impl->submitted);
+  native_io_counter_increment(&impl->submitted);
   *out_request = request->request;
   return SALTS_OK;
 }
@@ -900,7 +774,7 @@ static int readiness_submit_stream_accept(
   if (listener->active_requests != 0u)
     return SALTS_EBUSY;
   if (impl->free_request_count == 0u) {
-    readiness_counter_increment(&impl->rejected_full);
+    native_io_counter_increment(&impl->rejected_full);
     return SALTS_ENOBUFS;
   }
 
@@ -909,7 +783,7 @@ static int readiness_submit_stream_accept(
   request->phase = SALTS_IO_READINESS_PENDING;
   request->request = (native_io_request){
       index + 1u,
-      readiness_next_generation(request->request.generation)};
+      native_io_next_generation(request->request.generation)};
   request->endpoint = listener_handle;
   request->operation = (native_io_operation){0};
   request->vector_count = 0u;
@@ -932,7 +806,7 @@ static int readiness_submit_stream_accept(
     if (status != SALTS_OK) {
       readiness_lane_remove(impl, listener, index);
       readiness_release_request(impl, request, index);
-      readiness_counter_increment(&impl->native_submit_errors);
+      native_io_counter_increment(&impl->native_submit_errors);
       return status;
     }
   } else {
@@ -940,7 +814,7 @@ static int readiness_submit_stream_accept(
         impl, request, index, status, bytes, address_length);
   }
 
-  readiness_counter_increment(&impl->submitted);
+  native_io_counter_increment(&impl->submitted);
   *out_request = request->request;
   return SALTS_OK;
 }
@@ -949,36 +823,25 @@ static int readiness_take_stream_accept(
     io_impl *base,
     native_io_request request,
     uintptr_t *out_transport) {
-  io_readiness_impl *impl =
-      (io_readiness_impl *)base;
-  uintptr_t token = UINTPTR_MAX;
-  io_readiness_accept_result *result;
+  io_readiness_impl *impl = (io_readiness_impl *)base;
+  native_io_endpoint listener_handle = {0};
+  uintptr_t child = UINTPTR_MAX;
   io_readiness_endpoint *listener;
-  int child_fd;
   int status;
 
   if (out_transport == NULL)
     return SALTS_EINVAL;
   *out_transport = UINTPTR_MAX;
   status = native_io_accept_escrow_take(
-      &impl->accept_escrow, request, &token);
+      &impl->accept_escrow, request, &listener_handle, &child);
   if (status != SALTS_OK)
     return status;
-  result = readiness_accept_result_from_token(impl, token);
-  if (result == NULL || !result->live ||
-      result->request.slot != request.slot ||
-      result->request.generation != request.generation)
-    return SALTS_EPROTO;
-
-  listener = readiness_endpoint(impl, result->listener);
-  child_fd = result->child_fd;
+  listener = readiness_endpoint(impl, listener_handle);
   if (listener != NULL && listener->retained_accepts != 0u)
     --listener->retained_accepts;
-  memset(result, 0, sizeof(*result));
-  result->child_fd = -1;
-  if (child_fd < 0)
+  if (child > (uintptr_t)INT_MAX)
     return SALTS_EPROTO;
-  *out_transport = (uintptr_t)child_fd;
+  *out_transport = child;
   return SALTS_OK;
 }
 
@@ -1010,7 +873,7 @@ static int readiness_cancel(io_impl *base, native_io_request request_handle) {
   status = readiness_update_interests(impl, request->endpoint, endpoint);
   if (status != SALTS_OK) {
     readiness_lane_push(impl, endpoint, index);
-    readiness_counter_increment(&impl->native_cancel_errors);
+    native_io_counter_increment(&impl->native_cancel_errors);
     return status;
   }
   readiness_publish_terminal(impl, request, index, NATIVE_IO_COMPLETION_CANCELLED, 0u,
@@ -1143,7 +1006,6 @@ static int readiness_destroy(io_impl *base) {
   free(impl->free_requests);
   free(impl->free_endpoints);
   free(impl->ready_events);
-  free(impl->accept_results);
   free(impl->requests);
   free(impl->endpoints);
   free(impl->driver_state);
@@ -1187,10 +1049,6 @@ static const io_impl_ops readiness_ops = {
     .submit_stream_accept = readiness_submit_stream_accept,
     .take_stream_accept = readiness_take_stream_accept};
 
-static bool readiness_array_fits(size_t count, size_t element_size) {
-  return element_size != 0u && count <= SIZE_MAX / element_size;
-}
-
 int io_readiness_backend_init(native_io_backend *backend,
                                     const native_io_backend_config *config,
                                     const io_readiness_driver_ops *driver_ops,
@@ -1200,12 +1058,11 @@ int io_readiness_backend_init(native_io_backend *backend,
   if (driver_ops == NULL || driver_ops->init == NULL || driver_ops->update == NULL ||
       driver_ops->wait == NULL || driver_ops->wake == NULL || driver_ops->destroy == NULL ||
       driver_state_size == 0u ||
-      !readiness_array_fits(config->endpoint_capacity, sizeof(io_readiness_endpoint)) ||
-      !readiness_array_fits(config->request_capacity, sizeof(io_readiness_request)) ||
-      !readiness_array_fits(config->request_capacity, sizeof(io_readiness_accept_result)) ||
-      !readiness_array_fits(config->completion_batch_capacity, sizeof(io_ready_event)) ||
-      !readiness_array_fits(config->endpoint_capacity, sizeof(uint32_t)) ||
-      !readiness_array_fits(config->request_capacity, sizeof(uint32_t)))
+      !native_io_array_fits(config->endpoint_capacity, sizeof(io_readiness_endpoint)) ||
+      !native_io_array_fits(config->request_capacity, sizeof(io_readiness_request)) ||
+      !native_io_array_fits(config->completion_batch_capacity, sizeof(io_ready_event)) ||
+      !native_io_array_fits(config->endpoint_capacity, sizeof(uint32_t)) ||
+      !native_io_array_fits(config->request_capacity, sizeof(uint32_t)))
     return SALTS_ERANGE;
   impl = (io_readiness_impl *)calloc(1u, sizeof(*impl));
   if (impl == NULL) return SALTS_ENOMEM;
@@ -1214,18 +1071,15 @@ int io_readiness_backend_init(native_io_backend *backend,
       (io_readiness_endpoint *)calloc(config->endpoint_capacity, sizeof(*impl->endpoints));
   impl->requests =
       (io_readiness_request *)calloc(config->request_capacity, sizeof(*impl->requests));
-  impl->accept_results =
-      (io_readiness_accept_result *)calloc(
-          config->request_capacity, sizeof(*impl->accept_results));
   impl->ready_events = (io_ready_event *)calloc(config->completion_batch_capacity,
                                                       sizeof(*impl->ready_events));
   impl->free_endpoints = (uint32_t *)calloc(config->endpoint_capacity, sizeof(uint32_t));
   impl->free_requests = (uint32_t *)calloc(config->request_capacity, sizeof(uint32_t));
   impl->terminal_requests = (uint32_t *)calloc(config->request_capacity, sizeof(uint32_t));
   if (impl->driver_state == NULL || impl->endpoints == NULL ||
-      impl->requests == NULL || impl->accept_results == NULL ||
-      impl->ready_events == NULL || impl->free_endpoints == NULL ||
-      impl->free_requests == NULL || impl->terminal_requests == NULL) {
+      impl->requests == NULL || impl->ready_events == NULL ||
+      impl->free_endpoints == NULL || impl->free_requests == NULL ||
+      impl->terminal_requests == NULL) {
     status = SALTS_ENOMEM;
     goto failed;
   }
@@ -1252,7 +1106,6 @@ int io_readiness_backend_init(native_io_backend *backend,
     impl->free_requests[index] =
         (uint32_t)(config->request_capacity - index - 1u);
     impl->requests[index].accepted_fd = -1;
-    impl->accept_results[index].child_fd = -1;
   }
   status = driver_ops->init(impl->driver_state, config->completion_batch_capacity);
   if (status != SALTS_OK) goto failed;
@@ -1265,7 +1118,6 @@ failed:
   free(impl->free_requests);
   free(impl->free_endpoints);
   free(impl->ready_events);
-  free(impl->accept_results);
   free(impl->requests);
   free(impl->endpoints);
   free(impl->driver_state);

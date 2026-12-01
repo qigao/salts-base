@@ -60,7 +60,7 @@
         ]
       },
       "test": {
-        "name": "saltscore.playback_original_buffer",
+        "name": "playback_original_buffer",
         "timeout": 30
       }
     },
@@ -158,7 +158,7 @@
         ]
       },
       "test": {
-        "name": "saltscore.playback_original_lifecycle",
+        "name": "playback_original_lifecycle",
         "timeout": 30
       }
     },

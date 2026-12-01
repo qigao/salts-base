@@ -87,5 +87,18 @@ spec("tstr/vstr v2 contract") {
       check_equal(s, expected, sizeof(expected));
       tstr_free(s);
     }
+
+    it("rejects invalid UTF-8 codepoints and invalid replacement views with NULL") {
+      tstr s = tstr_dup("abc");
+      check_not_null(s);
+      check_null(tstr_utf8_append_cp(s, 0x110000u));
+      check_null(tstr_replace_v(s, vstr_from_buf(NULL, 1u), VSTR_LIT("x"), 1u));
+      check_equal(s, "abc");
+
+      tstr padded = tstr_pad_left(s, 5u, '0');
+      check_not_null(padded);
+      check_equal(padded, "00abc");
+      tstr_free(padded);
+    }
   }
 }

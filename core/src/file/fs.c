@@ -35,8 +35,8 @@ typedef intptr_t ssize_t;
   #include <sys/stat.h>
   #include <sys/types.h>
 
-  /* POSIX-style open/read/write/close live in <io.h> on MSVC */
-  #define native_fs_open    _open
+  /* POSIX-style open/read/write/close live in <io.h> on MSVC; path ops wrap UTF-8 -> UTF-16 */
+  #define native_fs_open    fs_win32_open_utf8
   #define native_fs_read    _read
   #define native_fs_write   _write
   #define native_fs_close   _close
@@ -45,9 +45,9 @@ typedef intptr_t ssize_t;
   #define native_fs_stat_t  struct __stat64
   #define native_fs_ftrunc  _chsize_s
   #define native_fs_fsync   _commit
-  #define native_fs_unlink  _unlink
-  #define native_fs_chmod   _chmod
-  #define native_fs_access  _access
+  #define native_fs_unlink  fs_win32_unlink_utf8
+  #define native_fs_chmod   fs_win32_chmod_utf8
+  #define native_fs_access  fs_win32_access_utf8
 
   /* Win32 does not have S_ISxxx macros by default */
   #ifndef S_ISREG
@@ -109,7 +109,8 @@ typedef intptr_t ssize_t;
 struct fs_dir_s {
 #ifdef _WIN32
   HANDLE handle;
-  WIN32_FIND_DATAA entry;
+  WIN32_FIND_DATAW entry;
+  char entry_name_utf8[MAX_PATH * 4];
   bool first_pending;
 #else
   DIR *handle;
@@ -133,6 +134,7 @@ static int err_from_win32(DWORD error) {
     return -EEXIST;
   case ERROR_INVALID_PARAMETER:
   case ERROR_INVALID_NAME:
+  case ERROR_NO_UNICODE_TRANSLATION:
     return -EINVAL;
   case ERROR_DIRECTORY:
     return -ENOTDIR;
@@ -149,6 +151,103 @@ static int err_from_win32(DWORD error) {
   default:
     return -EIO;
   }
+}
+
+static int fs_utf8_to_wide_rc(const char *path, wchar_t **out_wide) {
+  int needed;
+  wchar_t *wide;
+  if (!path || !out_wide) return -EINVAL;
+  *out_wide = NULL;
+  needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+  if (needed <= 0) return -EINVAL;
+  wide = (wchar_t *)malloc((size_t)needed * sizeof(wchar_t));
+  if (!wide) return -ENOMEM;
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, needed) != needed) {
+    free(wide);
+    return -EINVAL;
+  }
+  *out_wide = wide;
+  return 0;
+}
+
+static wchar_t *fs_utf8_to_wide_errno(const char *path) {
+  wchar_t *wide = NULL;
+  int rc = fs_utf8_to_wide_rc(path, &wide);
+  if (rc != 0) {
+    errno = -rc;
+    return NULL;
+  }
+  return wide;
+}
+
+static int fs_win32_open_utf8(const char *path, int flags, int mode) {
+  wchar_t *wpath = fs_utf8_to_wide_errno(path);
+  if (!wpath) return -1;
+  int fd = _wopen(wpath, flags, mode);
+  int saved = errno;
+  free(wpath);
+  errno = saved;
+  return fd;
+}
+
+static int fs_win32_stat64_utf8(const char *path, native_fs_stat_t *st) {
+  wchar_t *wpath = fs_utf8_to_wide_errno(path);
+  if (!wpath) return -1;
+  int rc = _wstat64(wpath, st);
+  int saved = errno;
+  free(wpath);
+  errno = saved;
+  return rc;
+}
+
+static int fs_win32_unlink_utf8(const char *path) {
+  wchar_t *wpath = fs_utf8_to_wide_errno(path);
+  if (!wpath) return -1;
+  int rc = _wunlink(wpath);
+  int saved = errno;
+  free(wpath);
+  errno = saved;
+  return rc;
+}
+
+static int fs_win32_chmod_utf8(const char *path, int mode) {
+  wchar_t *wpath = fs_utf8_to_wide_errno(path);
+  if (!wpath) return -1;
+  int rc = _wchmod(wpath, mode);
+  int saved = errno;
+  free(wpath);
+  errno = saved;
+  return rc;
+}
+
+static int fs_win32_access_utf8(const char *path, int mode) {
+  wchar_t *wpath = fs_utf8_to_wide_errno(path);
+  if (!wpath) return -1;
+  int rc = _waccess(wpath, mode);
+  int saved = errno;
+  free(wpath);
+  errno = saved;
+  return rc;
+}
+
+static int fs_win32_mkdir_utf8(const char *path) {
+  wchar_t *wpath = fs_utf8_to_wide_errno(path);
+  if (!wpath) return -1;
+  int rc = _wmkdir(wpath);
+  int saved = errno;
+  free(wpath);
+  errno = saved;
+  return rc;
+}
+
+static int fs_win32_rmdir_utf8(const char *path) {
+  wchar_t *wpath = fs_utf8_to_wide_errno(path);
+  if (!wpath) return -1;
+  int rc = _wrmdir(wpath);
+  int saved = errno;
+  free(wpath);
+  errno = saved;
+  return rc;
 }
 
 static uint64_t filetime_to_unix_us(const FILETIME *ft) {
@@ -182,10 +281,17 @@ static void fs_stat_from_native(const native_fs_stat_t *st, fs_stat_t *out) {
 
 #ifdef _WIN32
 static int fs_lstat_win32(const char *path, fs_stat_t *out) {
-  WIN32_FIND_DATAA data;
-  HANDLE find = FindFirstFileA(path, &data);
+  wchar_t *wpath = NULL;
+  int rc = fs_utf8_to_wide_rc(path, &wpath);
+  if (rc != 0) {
+    return rc;
+  }
+  WIN32_FIND_DATAW data;
+  HANDLE find = FindFirstFileW(wpath, &data);
+  DWORD err = GetLastError();
+  free(wpath);
   if (find == INVALID_HANDLE_VALUE) {
-    return err_from_win32(GetLastError());
+    return err_from_win32(err);
   }
   FindClose(find);
 
@@ -208,10 +314,20 @@ static int fs_lstat_win32(const char *path, fs_stat_t *out) {
 #endif
 
 #ifdef _WIN32
-static SRWLOCK g_fs_position_lock = SRWLOCK_INIT;
+#define FS_POSITION_LOCK_SHARDS 64U
+static SRWLOCK g_fs_position_locks[FS_POSITION_LOCK_SHARDS];
 
-static inline void fs_lock_position(void) { AcquireSRWLockExclusive(&g_fs_position_lock); }
-static inline void fs_unlock_position(void) { ReleaseSRWLockExclusive(&g_fs_position_lock); }
+static inline SRWLOCK *fs_position_lock_for(file_t fd) {
+  return &g_fs_position_locks[((unsigned int)fd) & (FS_POSITION_LOCK_SHARDS - 1U)];
+}
+
+static inline void fs_lock_position(file_t fd) {
+  AcquireSRWLockExclusive(fs_position_lock_for(fd));
+}
+
+static inline void fs_unlock_position(file_t fd) {
+  ReleaseSRWLockExclusive(fs_position_lock_for(fd));
+}
 #endif
 
 static inline size_t fs_io_chunk(size_t len) {
@@ -226,10 +342,10 @@ static ssize_t fs_read_once(file_t fd, char *buf, size_t len) {
   size_t chunk = fs_io_chunk(len);
   for (;;) {
 #ifdef _WIN32
-    fs_lock_position();
+    fs_lock_position(fd);
     ssize_t n = native_fs_read(fd, buf, (unsigned int)chunk);
     int e = errno;
-    fs_unlock_position();
+    fs_unlock_position(fd);
     errno = e;
 #else
     ssize_t n = native_fs_read(fd, buf, chunk);
@@ -245,10 +361,10 @@ static ssize_t fs_write_once(file_t fd, const char *data, size_t len) {
   size_t chunk = fs_io_chunk(len);
   for (;;) {
 #ifdef _WIN32
-    fs_lock_position();
+    fs_lock_position(fd);
     ssize_t n = native_fs_write(fd, data, (unsigned int)chunk);
     int e = errno;
-    fs_unlock_position();
+    fs_unlock_position(fd);
     errno = e;
 #else
     ssize_t n = native_fs_write(fd, data, chunk);
@@ -317,18 +433,18 @@ static int fs_offset_to_off_t(int64_t offset, off_t *out) {
 static ssize_t fs_pread_once(file_t fd, char *buf, size_t len, int64_t offset) {
   size_t chunk = fs_io_chunk(len);
 #ifdef _WIN32
-  fs_lock_position();
+  fs_lock_position(fd);
   int64_t saved = _lseeki64(fd, 0, SEEK_CUR);
   if (saved < 0) {
     int e = errno;
-    fs_unlock_position();
+    fs_unlock_position(fd);
     errno = e;
     return -1;
   }
   if (_lseeki64(fd, offset, SEEK_SET) < 0) {
     int e = errno;
     _lseeki64(fd, saved, SEEK_SET);
-    fs_unlock_position();
+    fs_unlock_position(fd);
     errno = e;
     return -1;
   }
@@ -338,7 +454,7 @@ static ssize_t fs_pread_once(file_t fd, char *buf, size_t len, int64_t offset) {
     e = errno;
     n = -1;
   }
-  fs_unlock_position();
+  fs_unlock_position(fd);
   errno = e;
   return n;
 #else
@@ -362,18 +478,18 @@ static ssize_t fs_pwrite_once(file_t fd, const char *data, size_t len,
                                     int64_t offset) {
   size_t chunk = fs_io_chunk(len);
 #ifdef _WIN32
-  fs_lock_position();
+  fs_lock_position(fd);
   int64_t saved = _lseeki64(fd, 0, SEEK_CUR);
   if (saved < 0) {
     int e = errno;
-    fs_unlock_position();
+    fs_unlock_position(fd);
     errno = e;
     return -1;
   }
   if (_lseeki64(fd, offset, SEEK_SET) < 0) {
     int e = errno;
     _lseeki64(fd, saved, SEEK_SET);
-    fs_unlock_position();
+    fs_unlock_position(fd);
     errno = e;
     return -1;
   }
@@ -383,7 +499,7 @@ static ssize_t fs_pwrite_once(file_t fd, const char *data, size_t len,
     e = errno;
     n = -1;
   }
-  fs_unlock_position();
+  fs_unlock_position(fd);
   errno = e;
   return n;
 #else
@@ -459,7 +575,7 @@ int fs_read_file(const char *path, fs_buf_t *buf) {
   /* stat to get size */
   native_fs_stat_t st;
 #ifdef _WIN32
-  if (_stat64(path, &st) != 0) {
+  if (fs_win32_stat64_utf8(path, &st) != 0) {
 #else
   if (stat(path, &st) != 0) {
 #endif
@@ -544,7 +660,7 @@ int fs_stat(const char *path, fs_stat_t *stat_out) {
 
   native_fs_stat_t st;
 #ifdef _WIN32
-  if (_stat64(path, &st) != 0) {
+  if (fs_win32_stat64_utf8(path, &st) != 0) {
 #else
   if (stat(path, &st) != 0) {
 #endif
@@ -626,10 +742,23 @@ int fs_symlink(const char *target, const char *link_path, int is_directory) {
   }
 
 #ifdef _WIN32
+  wchar_t *wtarget = NULL;
+  wchar_t *wlink = NULL;
+  int rc = fs_utf8_to_wide_rc(target, &wtarget);
+  if (rc != 0) return rc;
+  rc = fs_utf8_to_wide_rc(link_path, &wlink);
+  if (rc != 0) {
+    free(wtarget);
+    return rc;
+  }
   DWORD flags = is_directory ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0;
   flags |= SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
-  if (!CreateSymbolicLinkA(link_path, target, flags)) {
-    return err_from_win32(GetLastError());
+  BOOL ok = CreateSymbolicLinkW(wlink, wtarget, flags);
+  DWORD err = GetLastError();
+  free(wlink);
+  free(wtarget);
+  if (!ok) {
+    return err_from_win32(err);
   }
   return 0;
 #else
@@ -647,25 +776,51 @@ int fs_readlink(const char *path, char *buffer, size_t buffer_size) {
   }
 
 #ifdef _WIN32
-  HANDLE h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+  wchar_t *wpath = NULL;
+  int rc = fs_utf8_to_wide_rc(path, &wpath);
+  if (rc != 0) {
+    return rc;
+  }
+  HANDLE h = CreateFileW(wpath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  DWORD open_err = GetLastError();
+  free(wpath);
   if (h == INVALID_HANDLE_VALUE) {
-    return err_from_win32(GetLastError());
+    return err_from_win32(open_err);
   }
 
-  DWORD cap = buffer_size > (size_t)0xffffffffu ? 0xffffffffu : (DWORD)buffer_size;
-  DWORD n = GetFinalPathNameByHandleA(h, buffer, cap, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-  DWORD err = GetLastError();
-  CloseHandle(h);
-  if (n == 0) {
+  DWORD wcap = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (wcap == 0) {
+    DWORD err = GetLastError();
+    CloseHandle(h);
     return err_from_win32(err);
   }
-  if ((size_t)n >= buffer_size) {
+  wchar_t *wout = (wchar_t *)malloc(((size_t)wcap + 1U) * sizeof(wchar_t));
+  if (!wout) {
+    CloseHandle(h);
+    return -ENOMEM;
+  }
+  DWORD wn = GetFinalPathNameByHandleW(h, wout, wcap + 1U, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  DWORD err = GetLastError();
+  CloseHandle(h);
+  if (wn == 0 || wn > wcap) {
+    free(wout);
+    return wn == 0 ? err_from_win32(err) : -ENAMETOOLONG;
+  }
+  wout[wn] = L'\0';
+  int utf8_needed = WideCharToMultiByte(CP_UTF8, 0, wout, -1, NULL, 0, NULL, NULL);
+  if (utf8_needed <= 0) {
+    free(wout);
+    return -EIO;
+  }
+  if ((size_t)utf8_needed > buffer_size) {
+    free(wout);
     buffer[0] = '\0';
     return -ENAMETOOLONG;
   }
-  buffer[n] = '\0';
-  return (int)n;
+  WideCharToMultiByte(CP_UTF8, 0, wout, -1, buffer, utf8_needed, NULL, NULL);
+  free(wout);
+  return utf8_needed - 1;
 #else
   ssize_t n = readlink(path, buffer, buffer_size - 1);
   if (n < 0) {
@@ -686,7 +841,8 @@ int fs_mkdir(const char *path, int mode) {
   }
 
 #ifdef _WIN32
-  int err = _mkdir(path);
+  (void)mode;
+  int err = fs_win32_mkdir_utf8(path);
 #else
   int err = mkdir(path, (mode_t)mode);
 #endif
@@ -705,7 +861,7 @@ int fs_rmdir(const char *path) {
   }
 
 #ifdef _WIN32
-  int err = _rmdir(path);
+  int err = fs_win32_rmdir_utf8(path);
 #else
   int err = rmdir(path);
 #endif
@@ -723,7 +879,7 @@ static bool fs_dirent_is_dot(const char *name) {
 }
 
 #ifdef _WIN32
-static fs_dirent_type_t fs_dirent_type_win32(const WIN32_FIND_DATAA *entry) {
+static fs_dirent_type_t fs_dirent_type_win32(const WIN32_FIND_DATAW *entry) {
   if ((entry->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
       entry->dwReserved0 == IO_REPARSE_TAG_SYMLINK) {
     return SALTS_FS_DIRENT_SYMLINK;
@@ -797,9 +953,17 @@ int fs_opendir(const char *path, fs_dir_t **dir_out) {
   pattern[pos++] = '*';
   pattern[pos] = '\0';
 
-  dir->handle = FindFirstFileA(pattern, &dir->entry);
-  DWORD error = GetLastError();
+  wchar_t *wpattern = NULL;
+  int wrc = fs_utf8_to_wide_rc(pattern, &wpattern);
   free(pattern);
+  if (wrc != 0) {
+    free(dir);
+    return wrc;
+  }
+
+  dir->handle = FindFirstFileW(wpattern, &dir->entry);
+  DWORD error = GetLastError();
+  free(wpattern);
   if (dir->handle == INVALID_HANDLE_VALUE) {
     free(dir);
     return err_from_win32(error);
@@ -827,15 +991,21 @@ int fs_readdir(fs_dir_t *dir, fs_dirent_t *entry_out) {
   for (;;) {
     if (dir->first_pending) {
       dir->first_pending = false;
-    } else if (!FindNextFileA(dir->handle, &dir->entry)) {
+    } else if (!FindNextFileW(dir->handle, &dir->entry)) {
       DWORD error = GetLastError();
       return error == ERROR_NO_MORE_FILES ? 0 : err_from_win32(error);
     }
 
-    if (fs_dirent_is_dot(dir->entry.cFileName)) {
+    int utf8_len = WideCharToMultiByte(CP_UTF8, 0, dir->entry.cFileName, -1,
+                                       dir->entry_name_utf8, (int)sizeof(dir->entry_name_utf8),
+                                       NULL, NULL);
+    if (utf8_len <= 0) {
+      return -EIO;
+    }
+    if (fs_dirent_is_dot(dir->entry_name_utf8)) {
       continue;
     }
-    entry_out->name = dir->entry.cFileName;
+    entry_out->name = dir->entry_name_utf8;
     entry_out->type = fs_dirent_type_win32(&dir->entry);
     return 1;
   }
@@ -914,10 +1084,17 @@ int fs_get_tmpdir(char *buffer, size_t buffer_size) {
   }
 
 #ifdef _WIN32
-  DWORD n = GetTempPathA((DWORD)buffer_size, buffer);
-  if (n == 0 || n >= buffer_size) {
+  wchar_t wtmp[MAX_PATH + 2];
+  DWORD wn = GetTempPathW((DWORD)(sizeof(wtmp) / sizeof(wtmp[0])), wtmp);
+  if (wn == 0 || wn >= (DWORD)(sizeof(wtmp) / sizeof(wtmp[0]))) {
     return -ERANGE;
   }
+  int utf8_needed = WideCharToMultiByte(CP_UTF8, 0, wtmp, -1, NULL, 0, NULL, NULL);
+  if (utf8_needed <= 0 || (size_t)utf8_needed > buffer_size) {
+    return -ERANGE;
+  }
+  WideCharToMultiByte(CP_UTF8, 0, wtmp, -1, buffer, utf8_needed, NULL, NULL);
+  size_t n = (size_t)(utf8_needed - 1);
   /* Strip trailing backslash for consistency */
   if (n > 1 && buffer[n - 1] == '\\') {
     buffer[n - 1] = '\0';
@@ -1266,8 +1443,21 @@ int fs_rename(const char *old_path, const char *new_path) {
   }
 
 #ifdef _WIN32
-  if (!MoveFileExA(old_path, new_path, MOVEFILE_REPLACE_EXISTING)) {
-    return err_from_win32(GetLastError());
+  wchar_t *wold = NULL;
+  wchar_t *wnew = NULL;
+  int rc = fs_utf8_to_wide_rc(old_path, &wold);
+  if (rc != 0) return rc;
+  rc = fs_utf8_to_wide_rc(new_path, &wnew);
+  if (rc != 0) {
+    free(wold);
+    return rc;
+  }
+  BOOL ok = MoveFileExW(wold, wnew, MOVEFILE_REPLACE_EXISTING);
+  DWORD err = GetLastError();
+  free(wnew);
+  free(wold);
+  if (!ok) {
+    return err_from_win32(err);
   }
 #else
   if (rename(old_path, new_path) != 0) {
@@ -1282,6 +1472,9 @@ int fs_replace_durable(const char *staging_path,
                              fs_replace_state_t *state) {
   file_t staging;
   int rc;
+#ifndef _WIN32
+  char *parent = NULL;
+#endif
 
   if (state == NULL)
     return -EINVAL;
@@ -1293,39 +1486,78 @@ int fs_replace_durable(const char *staging_path,
     return -EINVAL;
 
 #ifndef _WIN32
-  char parent[SALTS_FS_MAX_PATH];
-  rc = fs_path_dirname(destination_path, parent, sizeof(parent));
-  if (rc != 0)
-    return rc;
+  {
+    size_t dest_len = strlen(destination_path);
+    if (dest_len > SIZE_MAX - 2U)
+      return -ENAMETOOLONG;
+    parent = (char *)malloc(dest_len + 2U);
+    if (!parent)
+      return -ENOMEM;
+    rc = fs_path_dirname(destination_path, parent, dest_len + 2U);
+    if (rc != 0) {
+      free(parent);
+      return rc;
+    }
+  }
 #endif
 
   {
     const int native_flags = fs_flags_to_native(SALTS_FS_O_RDWR);
     const int native_fd = native_fs_open(staging_path, native_flags, 0);
-    if (native_fd < 0)
-      return err_from_errno();
+    if (native_fd < 0) {
+      int open_err = err_from_errno();
+#ifndef _WIN32
+      free(parent);
+#endif
+      return open_err;
+    }
     staging = (file_t)native_fd;
   }
 
   rc = fs_fsync(staging);
   if (rc != 0) {
     (void)fs_close(staging);
+#ifndef _WIN32
+    free(parent);
+#endif
     return rc;
   }
   rc = fs_close(staging);
-  if (rc != 0)
+  if (rc != 0) {
+#ifndef _WIN32
+    free(parent);
+#endif
     return rc;
+  }
 
 #ifdef _WIN32
-  if (!MoveFileExA(staging_path, destination_path,
-                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-    return err_from_win32(GetLastError());
+  {
+    wchar_t *wstaging = NULL;
+    wchar_t *wdest = NULL;
+    rc = fs_utf8_to_wide_rc(staging_path, &wstaging);
+    if (rc != 0) return rc;
+    rc = fs_utf8_to_wide_rc(destination_path, &wdest);
+    if (rc != 0) {
+      free(wstaging);
+      return rc;
+    }
+    BOOL ok = MoveFileExW(wstaging, wdest,
+                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    DWORD err = GetLastError();
+    free(wdest);
+    free(wstaging);
+    if (!ok)
+      return err_from_win32(err);
+  }
 
   *state = SALTS_FS_REPLACE_PUBLISHED_DURABLE;
   return 0;
 #else
-  if (rename(staging_path, destination_path) != 0)
-    return err_from_errno();
+  if (rename(staging_path, destination_path) != 0) {
+    int ren_err = err_from_errno();
+    free(parent);
+    return ren_err;
+  }
 
   *state = SALTS_FS_REPLACE_DURABILITY_UNKNOWN;
 
@@ -1336,6 +1568,7 @@ int fs_replace_durable(const char *staging_path,
     dir_flags |= O_DIRECTORY;
 #endif
     parent_fd = open(parent, dir_flags);
+    free(parent);
     if (parent_fd < 0)
       return err_from_errno();
 
@@ -1358,12 +1591,12 @@ int64_t fs_tell(file_t fd) {
   }
 
 #ifdef _WIN32
-  fs_lock_position();
+  fs_lock_position(fd);
 #endif
   int64_t pos = native_fs_lseek(fd, 0, SEEK_CUR);
   int e = errno;
 #ifdef _WIN32
-  fs_unlock_position();
+  fs_unlock_position(fd);
 #endif
   errno = e;
   if (pos < 0) return err_from_errno();
@@ -1376,12 +1609,12 @@ int64_t fs_seek(file_t fd, int64_t offset, int whence) {
   }
 
 #ifdef _WIN32
-  fs_lock_position();
+  fs_lock_position(fd);
 #endif
   int64_t pos = native_fs_lseek(fd, offset, whence);
   int e = errno;
 #ifdef _WIN32
-  fs_unlock_position();
+  fs_unlock_position(fd);
 #endif
   errno = e;
   if (pos < 0) return err_from_errno();

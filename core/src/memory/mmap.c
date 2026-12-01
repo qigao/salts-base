@@ -65,6 +65,40 @@ static int64_t get_file_size_fd(intptr_t fd) {
 #endif
 }
 
+#ifdef _WIN32
+static int mmap_utf8_to_wide(const char *path, wchar_t **out_wide) {
+    int needed;
+    wchar_t *wide;
+    if (!path || !out_wide) return SALTS_MMAP_EINVAL;
+    *out_wide = NULL;
+    needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (needed <= 0) return SALTS_MMAP_EINVAL;
+    wide = (wchar_t *)malloc((size_t)needed * sizeof(wchar_t));
+    if (!wide) return SALTS_MMAP_ENOMEM;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, needed) != needed) {
+        free(wide);
+        return SALTS_MMAP_EINVAL;
+    }
+    *out_wide = wide;
+    return SALTS_MMAP_OK;
+}
+
+static DWORD mmap_win32_page_protect(int access) {
+    if (access & SALTS_MMAP_EXEC) {
+        return (access & SALTS_MMAP_WRITE) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
+    }
+    return (access & SALTS_MMAP_WRITE) ? PAGE_READWRITE : PAGE_READONLY;
+}
+
+static DWORD mmap_win32_view_access(int access) {
+    DWORD map_access = (access & SALTS_MMAP_WRITE) ? FILE_MAP_WRITE : FILE_MAP_READ;
+    if (access & SALTS_MMAP_EXEC) {
+        map_access |= FILE_MAP_EXECUTE;
+    }
+    return map_access;
+}
+#endif
+
 // =============================================================================
 // Core Implementation
 // =============================================================================
@@ -86,14 +120,15 @@ SALTS_C_API size_t mmap_page_size(void) {
 }
 
 SALTS_C_API size_t mmap_page_count(size_t size) {
+    if (size == 0) return 0;
     size_t page_size = get_page_size();
-    return (size + page_size - 1) / page_size;
+    return 1U + ((size - 1U) / page_size);
 }
 
 SALTS_C_API size_t mmap_pages(const mmap_t *mmap_ptr) {
-    if (!mmap_ptr || !mmap_ptr->is_mapped) return 0;
+    if (!mmap_ptr || !mmap_ptr->is_mapped || mmap_ptr->length == 0) return 0;
     size_t page_size = get_page_size();
-    return (mmap_ptr->length + page_size - 1) / page_size;
+    return 1U + ((mmap_ptr->length - 1U) / page_size);
 }
 
 SALTS_C_API int mmap_open(mmap_t *mmap_ptr, const char *path, int access) {
@@ -112,6 +147,12 @@ SALTS_C_API int mmap_open_range(mmap_t *mmap_ptr, const char *path,
     mmap_init(mmap_ptr);
 
 #ifdef _WIN32
+    wchar_t *wpath = NULL;
+    int conv = mmap_utf8_to_wide(path, &wpath);
+    if (conv != SALTS_MMAP_OK) {
+        return conv;
+    }
+
     // Open file
     DWORD desired_access = GENERIC_READ;
     DWORD share_mode = FILE_SHARE_READ;
@@ -119,9 +160,13 @@ SALTS_C_API int mmap_open_range(mmap_t *mmap_ptr, const char *path,
         desired_access |= GENERIC_WRITE;
         share_mode |= FILE_SHARE_WRITE;
     }
+    if (access & SALTS_MMAP_EXEC) {
+        desired_access |= GENERIC_EXECUTE;
+    }
 
-    HANDLE hFile = CreateFileA(path, desired_access, share_mode, NULL,
+    HANDLE hFile = CreateFileW(wpath, desired_access, share_mode, NULL,
                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wpath);
     if (hFile == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
@@ -183,17 +228,26 @@ SALTS_C_API int mmap_from_fd(mmap_t *mmap_ptr, intptr_t fd,
         return SALTS_MMAP_EINVAL;
     }
 
+    uint64_t max_avail = (uint64_t)(file_size - offset);
     if (length == 0) {
-        length = (size_t)(file_size - offset);
-    }
-    if (offset + (int64_t)length > file_size) {
-        length = (size_t)(file_size - offset);
+        if (max_avail > (uint64_t)SIZE_MAX) {
+            return SALTS_MMAP_ENOMEM;
+        }
+        length = (size_t)max_avail;
+    } else if ((uint64_t)length > max_avail) {
+        if (max_avail > (uint64_t)SIZE_MAX) {
+            return SALTS_MMAP_ENOMEM;
+        }
+        length = (size_t)max_avail;
     }
 
     // Align offset to page boundary
     size_t page_size = get_page_size();
     int64_t aligned_offset = align_offset(offset, page_size);
     size_t offset_diff = (size_t)(offset - aligned_offset);
+    if (length > SIZE_MAX - offset_diff) {
+        return SALTS_MMAP_ENOMEM;
+    }
     size_t mapped_length = length + offset_diff;
 
     mmap_ptr->offset = offset;
@@ -204,16 +258,16 @@ SALTS_C_API int mmap_from_fd(mmap_t *mmap_ptr, intptr_t fd,
 
 #ifdef _WIN32
     // Create file mapping
-    DWORD protect = (access & SALTS_MMAP_WRITE) ? PAGE_READWRITE : PAGE_READONLY;
-    HANDLE hMap = CreateFileMappingA((HANDLE)fd, NULL, protect, 0, 0, NULL);
+    DWORD protect = mmap_win32_page_protect(access);
+    HANDLE hMap = CreateFileMappingW((HANDLE)fd, NULL, protect, 0, 0, NULL);
     if (!hMap) {
         return SALTS_MMAP_ENOMEM;
     }
 
     // Map view
-    DWORD map_access = (access & SALTS_MMAP_WRITE) ? FILE_MAP_WRITE : FILE_MAP_READ;
-    DWORD offset_high = (DWORD)(aligned_offset >> 32);
-    DWORD offset_low = (DWORD)(aligned_offset & 0xFFFFFFFF);
+    DWORD map_access = mmap_win32_view_access(access);
+    DWORD offset_high = (DWORD)((uint64_t)aligned_offset >> 32);
+    DWORD offset_low = (DWORD)((uint64_t)aligned_offset & 0xFFFFFFFFU);
 
     void *ptr = MapViewOfFile(hMap, map_access, offset_high, offset_low, mapped_length);
     if (!ptr) {
@@ -257,7 +311,7 @@ SALTS_C_API int mmap_sync_range(mmap_t *mmap_ptr, size_t offset,
     if (!mmap_ptr || !mmap_ptr->is_mapped) {
         return SALTS_MMAP_EINVAL;
     }
-    if (offset + length > mmap_ptr->length) {
+    if (offset > mmap_ptr->length || length > mmap_ptr->length - offset) {
         return SALTS_MMAP_EINVAL;
     }
 
@@ -421,11 +475,31 @@ SALTS_C_API int mmap_group_open(mmap_group_t *group, const char **paths,
 
     for (size_t i = 0; i < count; i++) {
         mmap_init(&group->mappings[i]);
+        if (!paths[i]) {
+            result = SALTS_MMAP_EINVAL;
+            goto cleanup;
+        }
 #ifdef _WIN32
-        HANDLE hFile = CreateFileA(paths[i], GENERIC_READ | (access & SALTS_MMAP_WRITE ? GENERIC_WRITE : 0),
+        wchar_t *wpath = NULL;
+        result = mmap_utf8_to_wide(paths[i], &wpath);
+        if (result != SALTS_MMAP_OK) {
+            goto cleanup;
+        }
+        DWORD desired_access = GENERIC_READ;
+        if (access & SALTS_MMAP_WRITE) desired_access |= GENERIC_WRITE;
+        if (access & SALTS_MMAP_EXEC) desired_access |= GENERIC_EXECUTE;
+        HANDLE hFile = CreateFileW(wpath, desired_access,
                                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        free(wpath);
         if (hFile == INVALID_HANDLE_VALUE) {
-            result = SALTS_MMAP_ENOENT;
+            DWORD err = GetLastError();
+            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+                result = SALTS_MMAP_ENOENT;
+            } else if (err == ERROR_ACCESS_DENIED) {
+                result = SALTS_MMAP_EACCES;
+            } else {
+                result = SALTS_MMAP_EIO;
+            }
             goto cleanup;
         }
         group->mappings[i].file_handle = hFile;
@@ -433,22 +507,39 @@ SALTS_C_API int mmap_group_open(mmap_group_t *group, const char **paths,
 #else
         int fd = open(paths[i], (access & SALTS_MMAP_WRITE ? O_RDWR : O_RDONLY));
         if (fd < 0) {
-            result = SALTS_MMAP_ENOENT;
+            if (errno == ENOENT) result = SALTS_MMAP_ENOENT;
+            else if (errno == EACCES) result = SALTS_MMAP_EACCES;
+            else result = SALTS_MMAP_EIO;
             goto cleanup;
         }
         group->mappings[i].fd = fd;
         group->mappings[i].owns_fd = true;
         int64_t size = get_file_size_fd(fd);
 #endif
-        if (size <= 0) {
+        if (size < 0) {
+            result = SALTS_MMAP_EIO;
+            goto cleanup;
+        }
+        if (size == 0) {
             result = SALTS_MMAP_EEMPTY;
             goto cleanup;
         }
-        
-        group->mappings[i].length = (size_t)size;
+        if ((uint64_t)size > (uint64_t)(SIZE_MAX - (page_size - 1U))) {
+            result = SALTS_MMAP_ENOMEM;
+            goto cleanup;
+        }
+
+        size_t file_len = (size_t)size;
+        size_t aligned_len = (file_len + (page_size - 1U)) & ~(page_size - 1U);
+        if (aligned_len > SIZE_MAX - total_mapped_size) {
+            result = SALTS_MMAP_ENOMEM;
+            goto cleanup;
+        }
+        group->mappings[i].length = file_len;
         // Each mapping must start on a page boundary for the next one to be aligned
-        group->mappings[i].mapped_length = (size_t)((size + page_size - 1) & ~(page_size - 1));
-        total_mapped_size += group->mappings[i].mapped_length;
+        group->mappings[i].mapped_length = aligned_len;
+        group->mappings[i].access = access;
+        total_mapped_size += aligned_len;
     }
 
     // Second pass: Reserve address space to find a contiguous hole
@@ -478,24 +569,27 @@ SALTS_C_API int mmap_group_open(mmap_group_t *group, const char **paths,
     for (size_t i = 0; i < count; i++) {
         mmap_t *m = &group->mappings[i];
 #ifdef _WIN32
-        DWORD protect = (access & SALTS_MMAP_WRITE) ? PAGE_READWRITE : PAGE_READONLY;
-        m->map_handle = CreateFileMappingA(m->file_handle, NULL, protect, 0, 0, NULL);
+        DWORD protect = mmap_win32_page_protect(access);
+        m->map_handle = CreateFileMappingW(m->file_handle, NULL, protect, 0, 0, NULL);
         if (!m->map_handle) {
             result = SALTS_MMAP_ENOMEM;
             goto cleanup;
         }
 
-        DWORD map_access = (access & SALTS_MMAP_WRITE) ? FILE_MAP_WRITE : FILE_MAP_READ;
+        DWORD map_access = mmap_win32_view_access(access);
         // MapViewOfFileEx will fail if the address is already "owned" (even if just reserved),
         // which is why we freed it above.
         void *view = MapViewOfFileEx(m->map_handle, map_access, 0, 0, m->length, curr);
         if (!view) {
+            CloseHandle(m->map_handle);
+            m->map_handle = NULL;
             result = SALTS_MMAP_ENOMEM;
             goto cleanup;
         }
         m->data = view;
 #else
-        int prot = PROT_READ | (access & SALTS_MMAP_WRITE ? PROT_WRITE : 0);
+        int prot = PROT_READ | (access & SALTS_MMAP_WRITE ? PROT_WRITE : 0) |
+                   (access & SALTS_MMAP_EXEC ? PROT_EXEC : 0);
         // On POSIX, MAP_FIXED will overwrite the anonymous mapping created earlier.
         void *view = mmap(curr, m->length, prot, MAP_SHARED | MAP_FIXED, m->fd, 0);
         if (view == MAP_FAILED) {
@@ -517,6 +611,9 @@ cleanup:
     if (group->data && group->total_size > 0) {
         munmap(group->data, group->total_size);
     }
+    for (size_t i = 0; i < count; i++) {
+        if (group->mappings) group->mappings[i].is_mapped = false;
+    }
 #endif
 
     if (group->mappings) {
@@ -535,17 +632,21 @@ cleanup:
 SALTS_C_API void mmap_group_close(mmap_group_t *group) {
     if (!group || !group->data) return;
 
+#ifdef _WIN32
+    // On Windows, the initial VirtualAlloc probe was already released in mmap_group_open,
+    // so unmapping each file view via mmap_close releases all mappings owned by this group.
     for (size_t i = 0; i < group->count; i++) {
         mmap_close(&group->mappings[i]);
     }
-
-    // On Windows, VirtualFree is only needed if not all views are unmapped, 
-    // but here we unmapped them all via mmap_close.
-    // However, the reservation itself might need release.
-#ifdef _WIN32
-    VirtualFree(group->data, 0, MEM_RELEASE);
 #else
+    // On POSIX, a single munmap covers the entire contiguous reservation (including tail pages),
+    // so prevent mmap_close from double-unmapping individual segments before closing fds.
     munmap(group->data, group->total_size);
+    for (size_t i = 0; i < group->count; i++) {
+        group->mappings[i].is_mapped = false;
+        group->mappings[i].data = NULL;
+        mmap_close(&group->mappings[i]);
+    }
 #endif
 
     free(group->mappings);

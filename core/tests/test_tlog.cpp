@@ -1,7 +1,30 @@
 #include <core/tlog.h>
+#include <core/tlog_helper.h>
 #include "tinytest.hpp"
 #include <string>
+#include <vector>
 #include <cstdio>
+
+namespace tlog_adl_test {
+struct endpoint {
+  const char *host;
+  int port;
+};
+
+inline void fmt_format(fmt_buffer_t &buf, const endpoint &ep) {
+  buf.print("{}:{}", ep.host, ep.port);
+}
+} // namespace tlog_adl_test
+
+static std::string g_last_cpp_log;
+static void capture_cpp_log(const log_entry_t *entry, void *user_data) {
+  (void)user_data;
+  if (entry && entry->message.data) {
+    g_last_cpp_log.assign(entry->message.data, entry->message.len);
+  } else {
+    g_last_cpp_log.clear();
+  }
+}
 
 spec("TLog C++ Tests") {
 
@@ -74,5 +97,24 @@ spec("TLog C++ Tests") {
     enum Color { RED = 0, GREEN = 1, BLUE = 2 };
     Color c = GREEN;
     TLOG_INFOF("enum: {}", c);
+  }
+
+  it("should keep TLOG_VEC alive across statements and isolate multiple ADL args") {
+    tlog_t *logger = tlog_create(nullptr);
+    check_not_null(logger);
+    log_sink_t *cb = sink_callback_create(capture_cpp_log, nullptr);
+    check_not_null(cb);
+    check_equal(tlog_add_sink(logger, cb), 0);
+
+    std::vector<int> nums = {10, 20, 30};
+    auto formatted_vec = TLOG_VEC(nums);
+    tlog_adl_test::endpoint src{"127.0.0.1", 8080};
+    tlog_adl_test::endpoint dst{"10.0.0.1", 9090};
+
+    SALTS_LOG_INFOF(logger, "cpp", "{} -> {} items={}", src, dst, formatted_vec);
+    tlog_flush(logger);
+    check_equal(g_last_cpp_log, "127.0.0.1:8080 -> 10.0.0.1:9090 items=[10, 20, 30]");
+
+    tlog_destroy(logger);
   }
 }

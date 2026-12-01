@@ -1,4 +1,5 @@
 #include <native_io_sharded.h>
+#include "native_io_internal.h"
 
 #include <threads/threads.h>
 #include <salts/coro_executor.h>
@@ -614,29 +615,31 @@ int native_io_sharded_create(const native_io_sharded_config *config,
   if (config == NULL || out_runtime == NULL || config->shard_count == 0u ||
       !native_io_sharded_is_power_of_two(config->queue_capacity_per_shard))
     return SALTS_EINVAL;
+  status = native_io_backend_config_validate(&config->backend);
+  if (status != SALTS_OK) return status;
   if (config->queue_capacity_per_shard > (size_t)INT64_MAX ||
       config->queue_capacity_per_shard == SIZE_MAX ||
       config->shard_count > (size_t)INT_MAX ||
-      config->shard_count > SIZE_MAX / sizeof(native_io_sharded_shard))
+      !native_io_array_fits(config->shard_count, sizeof(native_io_sharded_shard)))
     return SALTS_ERANGE;
-  if (!native_io_backend_kind_supported(config->backend.kind)) return SALTS_ENOTSUP;
+  if (!native_io_backend_kind_supported(config->backend.kind) ||
+      config->backend.kind == NATIVE_IO_BACKEND_DARWIN_AIO)
+    return SALTS_ENOTSUP;
 
   slot_capacity = config->queue_capacity_per_shard + 1u;
-  if (slot_capacity > SIZE_MAX / sizeof(native_io_sharded_slot) ||
-      slot_capacity > SIZE_MAX / sizeof(native_io_sharded_owned_route) ||
-      slot_capacity > SIZE_MAX / sizeof(size_t) ||
-      (config->backend.completion_batch_capacity != 0u &&
-       (config->backend.completion_batch_capacity > SIZE_MAX / sizeof(native_io_completion) ||
-        config->backend.completion_batch_capacity >
-            SIZE_MAX / sizeof(native_io_sharded_completion) ||
-        config->backend.completion_batch_capacity >
-            SIZE_MAX / sizeof(native_io_sharded_ownership_settlement))) ||
-      (config->backend.request_capacity != 0u &&
-       config->backend.request_capacity >
-           SIZE_MAX / sizeof(native_io_sharded_request_ownership)) ||
-      (config->backend.endpoint_capacity != 0u &&
-       config->backend.endpoint_capacity >
-           SIZE_MAX / sizeof(native_io_sharded_endpoint_record)))
+  if (!native_io_array_fits(slot_capacity, sizeof(native_io_sharded_slot)) ||
+      !native_io_array_fits(slot_capacity, sizeof(native_io_sharded_owned_route)) ||
+      !native_io_array_fits(slot_capacity, sizeof(size_t)) ||
+      !native_io_array_fits(config->backend.completion_batch_capacity,
+                            sizeof(native_io_completion)) ||
+      !native_io_array_fits(config->backend.completion_batch_capacity,
+                            sizeof(native_io_sharded_completion)) ||
+      !native_io_array_fits(config->backend.completion_batch_capacity,
+                            sizeof(native_io_sharded_ownership_settlement)) ||
+      !native_io_array_fits(config->backend.request_capacity,
+                            sizeof(native_io_sharded_request_ownership)) ||
+      !native_io_array_fits(config->backend.endpoint_capacity,
+                            sizeof(native_io_sharded_endpoint_record)))
     return SALTS_ERANGE;
 
   runtime = (native_io_sharded *)calloc(1, sizeof(*runtime));
@@ -850,12 +853,21 @@ static int native_io_sharded_submit_owned_internal(
   size_t shard_index;
   int status;
 
-  if (runtime == NULL || operation == NULL || ownership == NULL ||
-      ownership->finalize == NULL || !native_io_sharded_operation_valid(operation))
+  if (runtime == NULL) return SALTS_EINVAL;
+  if (operation == NULL || ownership == NULL || ownership->finalize == NULL ||
+      !native_io_sharded_operation_valid(operation)) {
+    atomic_fetch_add(&runtime->rejected_tasks, 1u);
     return SALTS_EINVAL;
-  if (operation->endpoint.owner_identity != runtime->identity) return SALTS_ENOENT;
+  }
+  if (operation->endpoint.owner_identity != runtime->identity) {
+    atomic_fetch_add(&runtime->rejected_tasks, 1u);
+    return SALTS_ENOENT;
+  }
   shard_index = (size_t)operation->endpoint.owner_shard;
-  if (shard_index >= runtime->shard_count) return SALTS_ENOENT;
+  if (shard_index >= runtime->shard_count) {
+    atomic_fetch_add(&runtime->rejected_tasks, 1u);
+    return SALTS_ENOENT;
+  }
   shard = &runtime->shards[shard_index];
 
   /*
@@ -864,12 +876,31 @@ static int native_io_sharded_submit_owned_internal(
    * transaction to release either caller ownership or an accepted route.
    */
   status = native_io_sharded_dispatch_begin(runtime);
-  if (status != SALTS_OK) return status;
+  if (status != SALTS_OK) {
+    atomic_fetch_add(&runtime->rejected_tasks, 1u);
+    return status;
+  }
+
+  if (coro_executor_current_shard(runtime->executor) == shard_index) {
+    native_io_sharded_request request = {0};
+    int admission_status;
+    atomic_fetch_add(&runtime->submitted_tasks, 1u);
+    atomic_fetch_add(&runtime->same_shard_direct_tasks, 1u);
+    admission_status = native_io_sharded_context_submit_owned(
+        &shard->context, operation, ownership, &request);
+    if (admission != NULL)
+      admission(&shard->context, admission_status, request, admission_arg);
+    atomic_fetch_add(&runtime->completed_tasks, 1u);
+    if (admission_status != SALTS_OK) ownership->finalize(ownership->arg);
+    native_io_sharded_dispatch_end(runtime);
+    return SALTS_OK;
+  }
 
   status = native_io_sharded_claim_owned_route(
       runtime, shard, operation, ownership, admission, admission_arg, blocking, &route);
   if (status != SALTS_OK) {
     native_io_sharded_dispatch_end(runtime);
+    atomic_fetch_add(&runtime->rejected_tasks, 1u);
     return status;
   }
 
@@ -1105,7 +1136,9 @@ bool native_io_sharded_request_valid(native_io_sharded_request request) {
 
 bool native_io_sharded_operation_valid(const native_io_sharded_operation *operation) {
   native_io_operation native_operation;
-  if (operation == NULL || !native_io_sharded_endpoint_valid(operation->endpoint)) return false;
+  if (operation == NULL || !native_io_sharded_endpoint_valid(operation->endpoint) ||
+      native_io_operation_resource_kind(operation->kind) == SALTS_IO_RESOURCE_FILE)
+    return false;
   native_operation = native_io_sharded_native_operation(operation);
   return native_io_operation_valid(&native_operation);
 }
@@ -1368,7 +1401,7 @@ static int native_io_sharded_context_observe_impl(native_io_sharded_context *con
   limit = event_capacity < shard->completion_capacity ? event_capacity : shard->completion_capacity;
   status = native_io_backend_observe(&shard->backend, shard->completion_scratch, limit,
                                      timeout_ms, &count);
-  if (status != SALTS_OK) {
+  if (status != SALTS_OK && count == 0u) {
     shard->observe_active = 0;
     return status;
   }
@@ -1424,7 +1457,7 @@ static int native_io_sharded_context_observe_impl(native_io_sharded_context *con
   }
   shard->observe_active = 0;
   *out_count = count;
-  return SALTS_OK;
+  return count != 0u ? SALTS_OK : status;
 }
 
 int native_io_sharded_context_observe(native_io_sharded_context *context,

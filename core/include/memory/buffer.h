@@ -1,19 +1,19 @@
 #ifndef SALTS_MEM_H
 #define SALTS_MEM_H
 
-#ifdef __cplusplus
-  #include <atomic>
-  #define ATOMIC_SIZE_T std::atomic<size_t>
-  #define ATOMIC_UINT32_T std::atomic<uint32_t>
-#else
-  #include <atomic/atomic.h>
-  #define ATOMIC_SIZE_T _Atomic size_t
-  #define ATOMIC_UINT32_T _Atomic uint32_t
-#endif
 #include <core/api.h>
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#ifdef SALTS_CORE_BUILD
+  #include <atomic/atomic.h>
+  #define SALTS_MEM_ATOMIC_SIZE_T _Atomic size_t
+  #define SALTS_MEM_ATOMIC_UINT32_T _Atomic uint32_t
+#else
+  #define SALTS_MEM_ATOMIC_SIZE_T size_t
+  #define SALTS_MEM_ATOMIC_UINT32_T uint32_t
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,24 +41,25 @@ typedef struct mem_pool_s mem_pool_t;
 typedef struct mem_buffer_s mem_buffer_t;
 typedef struct mem_slice_s mem_slice_t;
 
+#define SALTS_MEM_ASSERT(x) assert(x)
 #ifndef MEM_ASSERT
-  #define MEM_ASSERT(x) assert(x)
+  #define MEM_ASSERT(x) SALTS_MEM_ASSERT(x)
 #endif
 
 struct mem_pool_s {
   void *slabs[9];
-  ATOMIC_SIZE_T total_allocated;
-  ATOMIC_SIZE_T total_used;
+  SALTS_MEM_ATOMIC_SIZE_T total_allocated;
+  SALTS_MEM_ATOMIC_SIZE_T total_used;
   void *oversize_head;
   mem_buffer_t *recycle_head; /* Private cache metadata; retained for ABI stability. */
-  ATOMIC_SIZE_T recycle_count; /* Private compatibility storage; use the query API. */
+  SALTS_MEM_ATOMIC_SIZE_T recycle_count; /* Private compatibility storage; use the query API. */
 };
 
 struct mem_buffer_s {
   char *data;
   size_t capacity;
   size_t used;
-  ATOMIC_UINT32_T ref_count;
+  SALTS_MEM_ATOMIC_UINT32_T ref_count;
   mem_pool_t *pool;
   struct mem_buffer_s *next;
   int is_external;
@@ -284,5 +285,8 @@ static inline char *mem_write_ptr(mem_buffer_t *buffer) {
 #ifdef __cplusplus
 }
 #endif
+
+#undef SALTS_MEM_ATOMIC_SIZE_T
+#undef SALTS_MEM_ATOMIC_UINT32_T
 
 #endif /* SALTS_MEM_H */

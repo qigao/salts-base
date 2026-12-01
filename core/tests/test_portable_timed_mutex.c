@@ -44,7 +44,7 @@ static int contending_worker(void *ignored) {
     }
     return 45;
 }
-static int saltscore_legacy_entry_test_portable_timed_mutex_c(void) {
+static int legacy_entry_test_portable_timed_mutex_c(void) {
     platform_thread *holder = NULL, *unlocker = NULL, *threads[N] = {0};
     int value, i, rc;
     uint32_t seen = 0, total = 0;
@@ -103,7 +103,7 @@ static int saltscore_legacy_entry_test_portable_timed_mutex_c(void) {
  * surface its exact nonzero result as one registered TinyTest failure. */
 spec("Portable timed mutex contention") {
   it("preserves the original native exit and lifetime contract") {
-    const int result = saltscore_legacy_entry_test_portable_timed_mutex_c();
+    const int result = legacy_entry_test_portable_timed_mutex_c();
     check(result == 0, "original native contract returned %d", result);
   }
 }
