@@ -4,6 +4,23 @@ import re
 import subprocess
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+
+
+def read_terminal(master):
+    chunks = []
+    while True:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            break
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8")
 
 
 class BenchmarkOutputTest(unittest.TestCase):
@@ -35,38 +52,29 @@ class BenchmarkOutputTest(unittest.TestCase):
         self.assertNotIn("│", output)
         self.assertNotIn("\x1b", output)
 
-    @unittest.skipUnless(os.name == "posix", "requires the POSIX PTY API")
-    def test_terminal_table_fits_available_columns(self):
+    def run_terminal_benchmark(self, columns):
         import fcntl
         import pty
         import struct
         import termios
 
+        reader = ThreadPoolExecutor(max_workers=1)
+        with ExitStack() as resources:
+            master, slave = pty.openpty()
+            resources.callback(os.close, master)
+            resources.enter_context(reader)
+            # Close the slave before joining the reader so it sees EOF.
+            resources.callback(os.close, slave)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, columns, 0, 0))
+            output = reader.submit(read_terminal, master)
+            self.run_benchmark("--no-color", stdout=slave, no_color="")
+        return output.result()
+
+    @unittest.skipUnless(os.name == "posix", "requires the POSIX PTY API")
+    def test_terminal_table_fits_available_columns(self):
         for columns, pairs in ((24, 0), (48, 1), (80, 2), (200, 3)):
             with self.subTest(columns=columns):
-                master, slave = pty.openpty()
-                try:
-                    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, columns, 0, 0))
-                    self.run_benchmark("--no-color", stdout=slave, no_color="")
-                    os.close(slave)
-                    slave = None
-                    chunks = []
-                    while True:
-                        try:
-                            chunk = os.read(master, 4096)
-                        except OSError as error:
-                            if error.errno != errno.EIO:
-                                raise
-                            break
-                        if not chunk:
-                            break
-                        chunks.append(chunk)
-                finally:
-                    if slave is not None:
-                        os.close(slave)
-                    os.close(master)
-
-                output = b"".join(chunks).decode("utf-8")
+                output = self.run_terminal_benchmark(columns)
                 self.assertNotIn("\x1b", output)
                 if pairs == 0:
                     self.assertIn("ops/sample=4", output)
@@ -75,7 +83,7 @@ class BenchmarkOutputTest(unittest.TestCase):
                     lines = re.findall(r"^ {4,}[^\r\n]+", output, re.MULTILINE)
                 else:
                     self.assertIn("Benchmark: io", output)
-                    self.assertIn("their columns", output)
+                    self.assertRegex(output, r"their\s+columns")
                     self.assertRegex(output, r"│ bytes/sample +│ +16 │")
                     lines = [
                         line for line in output.splitlines()

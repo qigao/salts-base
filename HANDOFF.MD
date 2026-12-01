@@ -22,6 +22,13 @@ console regression and `slate run --preset benchmark --target benchmark_native_i
 to check TinyTest's benchmark table and colors. Use a Slate binary linked
 against the updated SaltsBase SDK.
 
+The benchmark-output PTY test drains the master while the child writes to
+the slave. Waiting for child exit before reading can fill the macOS PTY
+buffer and time out. At 80 columns the title can wrap between words.
+The test accepts that whitespace and still checks the table widths and
+column counts. Run `slate test --preset tests --filter native.tinytest_benchmark_output`
+to check the renderer and its capture fixture.
+
 The Core SDK removes the public Zstd and regex adapters. Zstd callers must
 link a Zstandard implementation directly. Keeping the bounded regex engine
 in one parser-owned static archive preserves the JSONPath, YPath and XPath
