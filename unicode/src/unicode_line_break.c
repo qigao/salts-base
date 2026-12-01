@@ -1,5 +1,6 @@
 #include <unicode.h>
 #include "unicode_line_break_data.h"
+#include "unicode_utf8_internal.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -8,8 +9,6 @@ typedef struct unicode_lb_info {
   uint32_t scalar;
   unicode_line_break original;
   unicode_line_break cls;
-  size_t start;
-  size_t end;
   uint8_t ignored;
   uint8_t pi;
   uint8_t pf;
@@ -23,9 +22,8 @@ typedef struct unicode_lb_scan_state {
 } unicode_lb_scan_state;
 
 typedef struct unicode_lb_context {
-  unicode_lb_info left_any;
-  unicode_lb_info left_any_non_space;
-  unicode_lb_info right_any;
+  unicode_line_break raw_left;
+  unicode_line_break raw_left_non_space;
   unicode_lb_info left;
   unicode_lb_info left2;
   unicode_lb_info left_non_space;
@@ -33,17 +31,13 @@ typedef struct unicode_lb_context {
   unicode_lb_info right;
   unicode_lb_info right2;
   unicode_lb_info right3;
-  uint32_t trailing_ri;
+  uint8_t trailing_ri_odd;
   uint8_t suffix_nu_sy_is;
   uint8_t suffix_nu_sy_is_before_left;
-  uint8_t has_left_any;
-  uint8_t has_left_any_non_space;
-  uint8_t has_right_any;
   uint8_t has_left;
   uint8_t has_left2;
   uint8_t has_left_non_space;
   uint8_t has_before_left_non_space;
-  uint8_t has_right;
   uint8_t has_right2;
   uint8_t has_right3;
 } unicode_lb_context;
@@ -155,72 +149,46 @@ static int unicode_lb_is_lb9_barrier(unicode_line_break value) {
          value == SALTS_UNICODE_LINE_BREAK_ZW;
 }
 
-static unicode_status unicode_lb_scan_one(
-    vstr input, size_t *cursor, unicode_lb_scan_state *state,
-    unicode_lb_info *out) {
-  unicode_scalar scalar;
-  unicode_status status;
-  unicode_line_break resolved;
-  const size_t start = *cursor;
-
-  status = unicode_utf8_next(input, cursor, &scalar);
-  if (status != SALTS_UNICODE_OK) return status;
-
-  out->scalar = scalar.value;
-  out->start = start;
-  out->end = *cursor;
-  out->original = unicode_lb_original(scalar.value);
-  resolved = unicode_lb_resolve(out->original, scalar.value);
-  out->ignored = 0u;
-
+static unicode_lb_info unicode_lb_scan_one(
+    vstr input, size_t *cursor, unicode_lb_scan_state *state) {
+  const uint32_t scalar = unicode_utf8_read_next(input, cursor);
+  unicode_lb_info info = {0};
+  info.scalar = scalar;
+  info.original = unicode_lb_original(scalar);
+  const unicode_line_break resolved = unicode_lb_resolve(info.original, scalar);
   if (resolved == SALTS_UNICODE_LINE_BREAK_CM ||
       resolved == SALTS_UNICODE_LINE_BREAK_ZWJ) {
     if (state->inherited_valid) {
-      out->cls = state->inherited;
-      out->ignored = 1u;
+      info.cls = state->inherited;
+      info.ignored = 1u;
     } else {
-      /* LB10: remaining CM/ZWJ behave as AL. They do not become an LB9
-       * base retroactively for a following combining mark. */
-      out->cls = SALTS_UNICODE_LINE_BREAK_AL;
+      /* LB10 uses the properties of ASCII A for the remaining rules.
+       * The raw class still participates in LB4 through LB9. */
+      info.cls = SALTS_UNICODE_LINE_BREAK_AL;
     }
-  } else {
-    out->cls = resolved;
-    if (unicode_lb_is_lb9_barrier(resolved)) {
-      state->inherited_valid = 0u;
-    } else {
-      state->inherited = resolved;
-      state->inherited_valid = 1u;
-    }
+    return info;
   }
 
-  out->pi = (uint8_t)unicode_lb_is_pi(scalar.value);
-  out->pf = (uint8_t)unicode_lb_is_pf(scalar.value);
-  out->east_asian = (uint8_t)unicode_lb_is_east_asian(scalar.value);
-  out->potential_emoji =
-      (uint8_t)unicode_lb_is_potential_emoji(scalar.value);
-  return SALTS_UNICODE_OK;
-}
-
-static unicode_status unicode_lb_validate(vstr input,
-                                                      size_t target) {
-  size_t cursor = 0u;
-  int found = target == 0u;
-  unicode_scalar scalar;
-
-  if ((input.data == NULL && input.len != 0u) || target > input.len)
-    return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
-
-  while (cursor < input.len) {
-    unicode_status status =
-        unicode_utf8_next(input, &cursor, &scalar);
-    if (status != SALTS_UNICODE_OK) return status;
-    if (cursor == target) found = 1;
+  info.cls = resolved;
+  state->inherited = resolved;
+  state->inherited_valid = (uint8_t)!unicode_lb_is_lb9_barrier(resolved);
+  /* ASCII has none of these auxiliary properties. */
+  if (scalar >= 0x80u) {
+    info.pi = (uint8_t)unicode_lb_is_pi(scalar);
+    info.pf = (uint8_t)unicode_lb_is_pf(scalar);
+    info.east_asian = (uint8_t)unicode_lb_is_east_asian(scalar);
+    info.potential_emoji = (uint8_t)unicode_lb_is_potential_emoji(scalar);
   }
-  return found ? SALTS_UNICODE_OK : SALTS_UNICODE_ERR_INVALID_ARGUMENT;
+  return info;
 }
 
-static void unicode_lb_push_left_logical(
+static void unicode_lb_push_left(
     unicode_lb_context *ctx, const unicode_lb_info *info) {
+  ctx->raw_left = info->original;
+  if (info->original != SALTS_UNICODE_LINE_BREAK_SP)
+    ctx->raw_left_non_space = info->original;
+  if (info->ignored) return;
+
   ctx->suffix_nu_sy_is_before_left = ctx->suffix_nu_sy_is;
   if (ctx->has_left) {
     ctx->left2 = ctx->left;
@@ -239,11 +207,8 @@ static void unicode_lb_push_left_logical(
   ctx->left = *info;
   ctx->has_left = 1u;
 
-  if (info->cls == SALTS_UNICODE_LINE_BREAK_RI) {
-    ++ctx->trailing_ri;
-  } else {
-    ctx->trailing_ri = 0u;
-  }
+  ctx->trailing_ri_odd =
+      (uint8_t)(info->cls == SALTS_UNICODE_LINE_BREAK_RI && !ctx->trailing_ri_odd);
 
   if (info->cls == SALTS_UNICODE_LINE_BREAK_NU) {
     ctx->suffix_nu_sy_is = 1u;
@@ -256,53 +221,25 @@ static void unicode_lb_push_left_logical(
   }
 }
 
-static void unicode_lb_push_right_logical(
-    unicode_lb_context *ctx, const unicode_lb_info *info) {
-  if (!ctx->has_right) {
-    ctx->right = *info;
-    ctx->has_right = 1u;
-  } else if (!ctx->has_right2) {
-    ctx->right2 = *info;
-    ctx->has_right2 = 1u;
-  } else if (!ctx->has_right3) {
-    ctx->right3 = *info;
-    ctx->has_right3 = 1u;
-  }
-}
-
-static unicode_status unicode_lb_context_at(
-    vstr input, size_t offset, unicode_lb_context *ctx) {
-  size_t cursor = 0u;
-  unicode_lb_scan_state state = {SALTS_UNICODE_LINE_BREAK_AL, 0u};
-  *ctx = (unicode_lb_context){0};
-
+/* Only logical right neighbors need lookahead. Each ignored run is traversed
+ * by at most two of these lookaheads in addition to the main scan. */
+static void unicode_lb_look_ahead(
+    vstr input, size_t cursor, unicode_lb_scan_state state, unicode_lb_context *ctx) {
+  ctx->has_right2 = 0u;
+  ctx->has_right3 = 0u;
+  if (ctx->right.ignored) return;
   while (cursor < input.len) {
-    unicode_lb_info info;
-    unicode_status status =
-        unicode_lb_scan_one(input, &cursor, &state, &info);
-    if (status != SALTS_UNICODE_OK) return status;
-
-    if (info.end <= offset) {
-      ctx->left_any = info;
-      ctx->has_left_any = 1u;
-      if (info.original != SALTS_UNICODE_LINE_BREAK_SP) {
-        ctx->left_any_non_space = info;
-        ctx->has_left_any_non_space = 1u;
-      }
-      if (!info.ignored)
-        unicode_lb_push_left_logical(ctx, &info);
-    } else if (info.start >= offset) {
-      if (!ctx->has_right_any) {
-        ctx->right_any = info;
-        ctx->has_right_any = 1u;
-      }
-      if (!info.ignored)
-        unicode_lb_push_right_logical(ctx, &info);
+    const unicode_lb_info info = unicode_lb_scan_one(input, &cursor, &state);
+    if (info.ignored) continue;
+    if (!ctx->has_right2) {
+      ctx->right2 = info;
+      ctx->has_right2 = 1u;
     } else {
-      return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
+      ctx->right3 = info;
+      ctx->has_right3 = 1u;
+      return;
     }
   }
-  return SALTS_UNICODE_OK;
 }
 
 static int unicode_lb_is_hard(unicode_line_break value) {
@@ -368,298 +305,274 @@ static int unicode_lb_is_lb20a_prefix(unicode_line_break value) {
          value == SALTS_UNICODE_LINE_BREAK_GL;
 }
 
-static unicode_lb_decision unicode_lb_decide(
-    vstr input, size_t offset, unicode_status *out_status) {
-  unicode_lb_context ctx;
-  unicode_status status;
-
-  *out_status = SALTS_UNICODE_OK;
-  if (offset == 0u) return SALTS_UNICODE_LB_NO_BREAK;
-  if (offset == input.len) return SALTS_UNICODE_LB_MUST_BREAK;
-
-  status = unicode_lb_context_at(input, offset, &ctx);
-  if (status != SALTS_UNICODE_OK) {
-    *out_status = status;
-    return SALTS_UNICODE_LB_NO_BREAK;
-  }
-  if (!ctx.has_left_any || !ctx.has_right_any) {
-    *out_status = SALTS_UNICODE_ERR_INVALID_ARGUMENT;
-    return SALTS_UNICODE_LB_NO_BREAK;
-  }
-
+static unicode_lb_decision unicode_lb_decide(const unicode_lb_context *ctx) {
   /* LB4 / LB5. */
-  if (ctx.left_any.original == SALTS_UNICODE_LINE_BREAK_BK)
+  if (ctx->raw_left == SALTS_UNICODE_LINE_BREAK_BK)
     return SALTS_UNICODE_LB_MUST_BREAK;
-  if (ctx.left_any.original == SALTS_UNICODE_LINE_BREAK_CR &&
-      ctx.right_any.original == SALTS_UNICODE_LINE_BREAK_LF)
+  if (ctx->raw_left == SALTS_UNICODE_LINE_BREAK_CR &&
+      ctx->right.original == SALTS_UNICODE_LINE_BREAK_LF)
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (ctx.left_any.original == SALTS_UNICODE_LINE_BREAK_CR ||
-      ctx.left_any.original == SALTS_UNICODE_LINE_BREAK_LF ||
-      ctx.left_any.original == SALTS_UNICODE_LINE_BREAK_NL)
+  if (ctx->raw_left == SALTS_UNICODE_LINE_BREAK_CR ||
+      ctx->raw_left == SALTS_UNICODE_LINE_BREAK_LF ||
+      ctx->raw_left == SALTS_UNICODE_LINE_BREAK_NL)
     return SALTS_UNICODE_LB_MUST_BREAK;
 
   /* LB6 / LB7. */
-  if (unicode_lb_is_hard(ctx.right_any.original))
+  if (unicode_lb_is_hard(ctx->right.original))
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (ctx.right_any.original == SALTS_UNICODE_LINE_BREAK_SP ||
-      ctx.right_any.original == SALTS_UNICODE_LINE_BREAK_ZW)
+  if (ctx->right.original == SALTS_UNICODE_LINE_BREAK_SP ||
+      ctx->right.original == SALTS_UNICODE_LINE_BREAK_ZW)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB8. */
-  if (ctx.has_left_any_non_space &&
-      ctx.left_any_non_space.original == SALTS_UNICODE_LINE_BREAK_ZW)
+  if (ctx->raw_left_non_space == SALTS_UNICODE_LINE_BREAK_ZW)
     return SALTS_UNICODE_LB_ALLOW_BREAK;
 
   /* LB8a. */
-  if (ctx.left_any.original == SALTS_UNICODE_LINE_BREAK_ZWJ)
+  if (ctx->raw_left == SALTS_UNICODE_LINE_BREAK_ZWJ)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB9. */
-  if (ctx.right_any.ignored)
+  if (ctx->right.ignored)
     return SALTS_UNICODE_LB_NO_BREAK;
-
-  if (!ctx.has_left || !ctx.has_right) {
-    *out_status = SALTS_UNICODE_ERR_INVALID_ARGUMENT;
-    return SALTS_UNICODE_LB_NO_BREAK;
-  }
 
   /* LB11 / LB12 / LB12a. */
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_WJ ||
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_WJ)
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_WJ ||
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_WJ)
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_GL)
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_GL)
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_GL &&
-      ctx.left.cls != SALTS_UNICODE_LINE_BREAK_SP &&
-      ctx.left.cls != SALTS_UNICODE_LINE_BREAK_BA &&
-      ctx.left.cls != SALTS_UNICODE_LINE_BREAK_HY &&
-      ctx.left.cls != SALTS_UNICODE_LINE_BREAK_HH)
+  if (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_GL &&
+      ctx->left.cls != SALTS_UNICODE_LINE_BREAK_SP &&
+      ctx->left.cls != SALTS_UNICODE_LINE_BREAK_BA &&
+      ctx->left.cls != SALTS_UNICODE_LINE_BREAK_HY &&
+      ctx->left.cls != SALTS_UNICODE_LINE_BREAK_HH)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB13. */
-  if (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_CL ||
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_CP ||
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_EX ||
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_SY)
+  if (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_CL ||
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_CP ||
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_EX ||
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_SY)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB14. */
-  if (ctx.has_left_non_space &&
-      ctx.left_non_space.cls == SALTS_UNICODE_LINE_BREAK_OP)
+  if (ctx->has_left_non_space &&
+      ctx->left_non_space.cls == SALTS_UNICODE_LINE_BREAK_OP)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB15a. */
-  if (ctx.has_left_non_space &&
-      ctx.left_non_space.cls == SALTS_UNICODE_LINE_BREAK_QU &&
-      ctx.left_non_space.pi &&
-      (!ctx.has_before_left_non_space ||
+  if (ctx->has_left_non_space &&
+      ctx->left_non_space.cls == SALTS_UNICODE_LINE_BREAK_QU &&
+      ctx->left_non_space.pi &&
+      (!ctx->has_before_left_non_space ||
        unicode_lb_is_lb15a_prefix(
-           ctx.before_left_non_space.cls)))
+           ctx->before_left_non_space.cls)))
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB15b. */
-  if (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_QU && ctx.right.pf &&
-      (!ctx.has_right2 ||
-       unicode_lb_is_lb15b_follow(ctx.right2.cls)))
+  if (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_QU && ctx->right.pf &&
+      (!ctx->has_right2 ||
+       unicode_lb_is_lb15b_follow(ctx->right2.cls)))
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB15c / LB15d. */
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_SP &&
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_IS &&
-      ctx.has_right2 && ctx.right2.cls == SALTS_UNICODE_LINE_BREAK_NU)
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_SP &&
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_IS &&
+      ctx->has_right2 && ctx->right2.cls == SALTS_UNICODE_LINE_BREAK_NU)
     return SALTS_UNICODE_LB_ALLOW_BREAK;
-  if (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_IS)
+  if (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_IS)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB16 / LB17. */
-  if (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_NS &&
-      ctx.has_left_non_space &&
-      (ctx.left_non_space.cls == SALTS_UNICODE_LINE_BREAK_CL ||
-       ctx.left_non_space.cls == SALTS_UNICODE_LINE_BREAK_CP))
+  if (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_NS &&
+      ctx->has_left_non_space &&
+      (ctx->left_non_space.cls == SALTS_UNICODE_LINE_BREAK_CL ||
+       ctx->left_non_space.cls == SALTS_UNICODE_LINE_BREAK_CP))
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_B2 &&
-      ctx.has_left_non_space &&
-      ctx.left_non_space.cls == SALTS_UNICODE_LINE_BREAK_B2)
+  if (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_B2 &&
+      ctx->has_left_non_space &&
+      ctx->left_non_space.cls == SALTS_UNICODE_LINE_BREAK_B2)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB18. */
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_SP)
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_SP)
     return SALTS_UNICODE_LB_ALLOW_BREAK;
 
   /* LB19. */
-  if (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_QU && !ctx.right.pi)
+  if (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_QU && !ctx->right.pi)
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_QU && !ctx.left.pf)
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_QU && !ctx->left.pf)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB19a. */
-  if (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_QU) {
-    if (!ctx.left.east_asian)
+  if (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_QU) {
+    if (!ctx->left.east_asian)
       return SALTS_UNICODE_LB_NO_BREAK;
-    if (!ctx.has_right2 || !ctx.right2.east_asian)
+    if (!ctx->has_right2 || !ctx->right2.east_asian)
       return SALTS_UNICODE_LB_NO_BREAK;
   }
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_QU) {
-    if (!ctx.right.east_asian)
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_QU) {
+    if (!ctx->right.east_asian)
       return SALTS_UNICODE_LB_NO_BREAK;
-    if (!ctx.has_left2 || !ctx.left2.east_asian)
+    if (!ctx->has_left2 || !ctx->left2.east_asian)
       return SALTS_UNICODE_LB_NO_BREAK;
   }
 
   /* LB20. */
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_CB ||
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_CB)
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_CB ||
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_CB)
     return SALTS_UNICODE_LB_ALLOW_BREAK;
 
   /* LB20a. */
-  if ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_HY ||
-       ctx.left.cls == SALTS_UNICODE_LINE_BREAK_HH) &&
-      unicode_lb_is_alpha(ctx.right.cls) &&
-      (!ctx.has_left2 || unicode_lb_is_lb20a_prefix(ctx.left2.cls)))
+  if ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_HY ||
+       ctx->left.cls == SALTS_UNICODE_LINE_BREAK_HH) &&
+      unicode_lb_is_alpha(ctx->right.cls) &&
+      (!ctx->has_left2 || unicode_lb_is_lb20a_prefix(ctx->left2.cls)))
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB21 / LB21a / LB21b. */
-  if (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_BA ||
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_HH ||
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_HY ||
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_NS ||
-      ctx.left.cls == SALTS_UNICODE_LINE_BREAK_BB)
+  if (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_BA ||
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_HH ||
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_HY ||
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_NS ||
+      ctx->left.cls == SALTS_UNICODE_LINE_BREAK_BB)
     return SALTS_UNICODE_LB_NO_BREAK;
-  if ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_HY ||
-       ctx.left.cls == SALTS_UNICODE_LINE_BREAK_HH) &&
-      ctx.has_left2 && ctx.left2.cls == SALTS_UNICODE_LINE_BREAK_HL &&
-      ctx.right.cls != SALTS_UNICODE_LINE_BREAK_HL)
+  if ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_HY ||
+       ctx->left.cls == SALTS_UNICODE_LINE_BREAK_HH) &&
+      ctx->has_left2 && ctx->left2.cls == SALTS_UNICODE_LINE_BREAK_HL &&
+      ctx->right.cls != SALTS_UNICODE_LINE_BREAK_HL)
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_SY &&
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_HL)
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_SY &&
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_HL)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB22. */
-  if (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_IN)
+  if (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_IN)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB23 / LB23a / LB24. */
-  if ((unicode_lb_is_alpha(ctx.left.cls) &&
-       ctx.right.cls == SALTS_UNICODE_LINE_BREAK_NU) ||
-      (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_NU &&
-       unicode_lb_is_alpha(ctx.right.cls)))
+  if ((unicode_lb_is_alpha(ctx->left.cls) &&
+       ctx->right.cls == SALTS_UNICODE_LINE_BREAK_NU) ||
+      (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_NU &&
+       unicode_lb_is_alpha(ctx->right.cls)))
     return SALTS_UNICODE_LB_NO_BREAK;
-  if ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_PR &&
-       (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_ID ||
-        ctx.right.cls == SALTS_UNICODE_LINE_BREAK_EB ||
-        ctx.right.cls == SALTS_UNICODE_LINE_BREAK_EM)) ||
-      ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_ID ||
-        ctx.left.cls == SALTS_UNICODE_LINE_BREAK_EB ||
-        ctx.left.cls == SALTS_UNICODE_LINE_BREAK_EM) &&
-       ctx.right.cls == SALTS_UNICODE_LINE_BREAK_PO))
+  if ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_PR &&
+       (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_ID ||
+        ctx->right.cls == SALTS_UNICODE_LINE_BREAK_EB ||
+        ctx->right.cls == SALTS_UNICODE_LINE_BREAK_EM)) ||
+      ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_ID ||
+        ctx->left.cls == SALTS_UNICODE_LINE_BREAK_EB ||
+        ctx->left.cls == SALTS_UNICODE_LINE_BREAK_EM) &&
+       ctx->right.cls == SALTS_UNICODE_LINE_BREAK_PO))
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_PR ||
-        ctx.left.cls == SALTS_UNICODE_LINE_BREAK_PO) &&
-       unicode_lb_is_alpha(ctx.right.cls)) ||
-      (unicode_lb_is_alpha(ctx.left.cls) &&
-       (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_PR ||
-        ctx.right.cls == SALTS_UNICODE_LINE_BREAK_PO)))
+  if (((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_PR ||
+        ctx->left.cls == SALTS_UNICODE_LINE_BREAK_PO) &&
+       unicode_lb_is_alpha(ctx->right.cls)) ||
+      (unicode_lb_is_alpha(ctx->left.cls) &&
+       (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_PR ||
+        ctx->right.cls == SALTS_UNICODE_LINE_BREAK_PO)))
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB25. */
-  if ((ctx.right.cls == SALTS_UNICODE_LINE_BREAK_PO ||
-       ctx.right.cls == SALTS_UNICODE_LINE_BREAK_PR)) {
-    if ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_CL ||
-         ctx.left.cls == SALTS_UNICODE_LINE_BREAK_CP) &&
-        ctx.suffix_nu_sy_is_before_left)
+  if ((ctx->right.cls == SALTS_UNICODE_LINE_BREAK_PO ||
+       ctx->right.cls == SALTS_UNICODE_LINE_BREAK_PR)) {
+    if ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_CL ||
+         ctx->left.cls == SALTS_UNICODE_LINE_BREAK_CP) &&
+        ctx->suffix_nu_sy_is_before_left)
       return SALTS_UNICODE_LB_NO_BREAK;
-    if (ctx.suffix_nu_sy_is)
+    if (ctx->suffix_nu_sy_is)
       return SALTS_UNICODE_LB_NO_BREAK;
   }
-  if ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_PO ||
-       ctx.left.cls == SALTS_UNICODE_LINE_BREAK_PR) &&
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_OP &&
-      ctx.has_right2 &&
-      (ctx.right2.cls == SALTS_UNICODE_LINE_BREAK_NU ||
-       (ctx.right2.cls == SALTS_UNICODE_LINE_BREAK_IS &&
-        ctx.has_right3 &&
-        ctx.right3.cls == SALTS_UNICODE_LINE_BREAK_NU)))
+  if ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_PO ||
+       ctx->left.cls == SALTS_UNICODE_LINE_BREAK_PR) &&
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_OP &&
+      ctx->has_right2 &&
+      (ctx->right2.cls == SALTS_UNICODE_LINE_BREAK_NU ||
+       (ctx->right2.cls == SALTS_UNICODE_LINE_BREAK_IS &&
+        ctx->has_right3 &&
+        ctx->right3.cls == SALTS_UNICODE_LINE_BREAK_NU)))
     return SALTS_UNICODE_LB_NO_BREAK;
-  if ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_PO ||
-       ctx.left.cls == SALTS_UNICODE_LINE_BREAK_PR) &&
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_NU)
+  if ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_PO ||
+       ctx->left.cls == SALTS_UNICODE_LINE_BREAK_PR) &&
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_NU)
     return SALTS_UNICODE_LB_NO_BREAK;
-  if ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_HY ||
-       ctx.left.cls == SALTS_UNICODE_LINE_BREAK_IS) &&
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_NU)
+  if ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_HY ||
+       ctx->left.cls == SALTS_UNICODE_LINE_BREAK_IS) &&
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_NU)
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (ctx.suffix_nu_sy_is &&
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_NU)
+  if (ctx->suffix_nu_sy_is &&
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_NU)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB26 / LB27. */
-  if ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_JL &&
-       (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_JL ||
-        ctx.right.cls == SALTS_UNICODE_LINE_BREAK_JV ||
-        ctx.right.cls == SALTS_UNICODE_LINE_BREAK_H2 ||
-        ctx.right.cls == SALTS_UNICODE_LINE_BREAK_H3)) ||
-      ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_JV ||
-        ctx.left.cls == SALTS_UNICODE_LINE_BREAK_H2) &&
-       (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_JV ||
-        ctx.right.cls == SALTS_UNICODE_LINE_BREAK_JT)) ||
-      ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_JT ||
-        ctx.left.cls == SALTS_UNICODE_LINE_BREAK_H3) &&
-       ctx.right.cls == SALTS_UNICODE_LINE_BREAK_JT))
+  if ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_JL &&
+       (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_JL ||
+        ctx->right.cls == SALTS_UNICODE_LINE_BREAK_JV ||
+        ctx->right.cls == SALTS_UNICODE_LINE_BREAK_H2 ||
+        ctx->right.cls == SALTS_UNICODE_LINE_BREAK_H3)) ||
+      ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_JV ||
+        ctx->left.cls == SALTS_UNICODE_LINE_BREAK_H2) &&
+       (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_JV ||
+        ctx->right.cls == SALTS_UNICODE_LINE_BREAK_JT)) ||
+      ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_JT ||
+        ctx->left.cls == SALTS_UNICODE_LINE_BREAK_H3) &&
+       ctx->right.cls == SALTS_UNICODE_LINE_BREAK_JT))
     return SALTS_UNICODE_LB_NO_BREAK;
-  if ((unicode_lb_is_hangul(ctx.left.cls) &&
-       ctx.right.cls == SALTS_UNICODE_LINE_BREAK_PO) ||
-      (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_PR &&
-       unicode_lb_is_hangul(ctx.right.cls)))
+  if ((unicode_lb_is_hangul(ctx->left.cls) &&
+       ctx->right.cls == SALTS_UNICODE_LINE_BREAK_PO) ||
+      (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_PR &&
+       unicode_lb_is_hangul(ctx->right.cls)))
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB28. */
-  if (unicode_lb_is_alpha(ctx.left.cls) &&
-      unicode_lb_is_alpha(ctx.right.cls))
+  if (unicode_lb_is_alpha(ctx->left.cls) &&
+      unicode_lb_is_alpha(ctx->right.cls))
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB28a. */
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_AP &&
-      unicode_lb_is_aksara(&ctx.right))
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_AP &&
+      unicode_lb_is_aksara(&ctx->right))
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (unicode_lb_is_aksara(&ctx.left) &&
-      (ctx.right.cls == SALTS_UNICODE_LINE_BREAK_VF ||
-       ctx.right.cls == SALTS_UNICODE_LINE_BREAK_VI))
+  if (unicode_lb_is_aksara(&ctx->left) &&
+      (ctx->right.cls == SALTS_UNICODE_LINE_BREAK_VF ||
+       ctx->right.cls == SALTS_UNICODE_LINE_BREAK_VI))
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_VI &&
-      ctx.has_left2 && unicode_lb_is_aksara(&ctx.left2) &&
-      unicode_lb_is_ak_or_dotted(&ctx.right))
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_VI &&
+      ctx->has_left2 && unicode_lb_is_aksara(&ctx->left2) &&
+      unicode_lb_is_ak_or_dotted(&ctx->right))
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (unicode_lb_is_aksara(&ctx.left) &&
-      unicode_lb_is_aksara(&ctx.right) &&
-      ctx.has_right2 &&
-      ctx.right2.cls == SALTS_UNICODE_LINE_BREAK_VF)
+  if (unicode_lb_is_aksara(&ctx->left) &&
+      unicode_lb_is_aksara(&ctx->right) &&
+      ctx->has_right2 &&
+      ctx->right2.cls == SALTS_UNICODE_LINE_BREAK_VF)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB29. */
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_IS &&
-      unicode_lb_is_alpha(ctx.right.cls))
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_IS &&
+      unicode_lb_is_alpha(ctx->right.cls))
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB30. */
-  if ((unicode_lb_is_alpha(ctx.left.cls) ||
-       ctx.left.cls == SALTS_UNICODE_LINE_BREAK_NU) &&
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_OP &&
-      !ctx.right.east_asian)
+  if ((unicode_lb_is_alpha(ctx->left.cls) ||
+       ctx->left.cls == SALTS_UNICODE_LINE_BREAK_NU) &&
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_OP &&
+      !ctx->right.east_asian)
     return SALTS_UNICODE_LB_NO_BREAK;
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_CP &&
-      !ctx.left.east_asian &&
-      (unicode_lb_is_alpha(ctx.right.cls) ||
-       ctx.right.cls == SALTS_UNICODE_LINE_BREAK_NU))
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_CP &&
+      !ctx->left.east_asian &&
+      (unicode_lb_is_alpha(ctx->right.cls) ||
+       ctx->right.cls == SALTS_UNICODE_LINE_BREAK_NU))
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB30a / LB30b. */
-  if (ctx.left.cls == SALTS_UNICODE_LINE_BREAK_RI &&
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_RI &&
-      (ctx.trailing_ri & 1u) != 0u)
+  if (ctx->left.cls == SALTS_UNICODE_LINE_BREAK_RI &&
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_RI &&
+      ctx->trailing_ri_odd)
     return SALTS_UNICODE_LB_NO_BREAK;
-  if ((ctx.left.cls == SALTS_UNICODE_LINE_BREAK_EB ||
-       ctx.left.potential_emoji) &&
-      ctx.right.cls == SALTS_UNICODE_LINE_BREAK_EM)
+  if ((ctx->left.cls == SALTS_UNICODE_LINE_BREAK_EB ||
+       ctx->left.potential_emoji) &&
+      ctx->right.cls == SALTS_UNICODE_LINE_BREAK_EM)
     return SALTS_UNICODE_LB_NO_BREAK;
 
   /* LB31. */
@@ -678,45 +591,40 @@ unicode_status unicode_line_break_class(
 unicode_status unicode_line_break_next(
     vstr input, size_t *cursor, size_t *break_offset,
     unicode_line_break_opportunity *opportunity) {
-  unicode_status status;
-  size_t scan;
-
   if (cursor == NULL || break_offset == NULL || opportunity == NULL)
     return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
 
-  scan = *cursor;
-  status = unicode_lb_validate(input, scan);
+  const size_t start = *cursor;
+  const unicode_status status = unicode_utf8_validate_cursor(input, start);
   if (status != SALTS_UNICODE_OK) return status;
-  if (scan == input.len) return SALTS_UNICODE_END;
+  if (start == input.len) return SALTS_UNICODE_END;
 
-  /* Advance at least one scalar so an already-returned boundary is not
-   * reported twice. The full input was validated above. */
-  {
-    unicode_scalar scalar;
-    status = unicode_utf8_next(input, &scan, &scalar);
-    if (status != SALTS_UNICODE_OK) return status;
+  unicode_lb_scan_state state = {0};
+  unicode_lb_context context = {0};
+  size_t scan = 0u;
+  /* Keep the original left context and start at the first candidate strictly
+   * after the caller's cursor. */
+  do {
+    const unicode_lb_info info = unicode_lb_scan_one(input, &scan, &state);
+    unicode_lb_push_left(&context, &info);
+  } while (scan <= start);
+
+  unicode_lb_decision decision = SALTS_UNICODE_LB_NO_BREAK;
+  while (scan < input.len) {
+    size_t next = scan;
+    context.right = unicode_lb_scan_one(input, &next, &state);
+    unicode_lb_look_ahead(input, next, state, &context);
+    decision = unicode_lb_decide(&context);
+    if (decision != SALTS_UNICODE_LB_NO_BREAK) break;
+    unicode_lb_push_left(&context, &context.right);
+    scan = next;
   }
 
-  for (;;) {
-    unicode_status decision_status = SALTS_UNICODE_OK;
-    const unicode_lb_decision decision =
-        unicode_lb_decide(input, scan, &decision_status);
-    if (decision_status != SALTS_UNICODE_OK) return decision_status;
-    if (decision != SALTS_UNICODE_LB_NO_BREAK) {
-      *cursor = scan;
-      *break_offset = scan;
-      *opportunity =
-          decision == SALTS_UNICODE_LB_MUST_BREAK
-              ? SALTS_UNICODE_LINE_BREAK_MANDATORY
-              : SALTS_UNICODE_LINE_BREAK_ALLOWED;
-      return SALTS_UNICODE_OK;
-    }
-
-    if (scan == input.len) return SALTS_UNICODE_END;
-    {
-      unicode_scalar scalar;
-      status = unicode_utf8_next(input, &scan, &scalar);
-      if (status != SALTS_UNICODE_OK) return status;
-    }
-  }
+  *cursor = scan;
+  *break_offset = scan;
+  /* Reaching the end of the view is a mandatory break (LB3). */
+  *opportunity = decision == SALTS_UNICODE_LB_ALLOW_BREAK
+                     ? SALTS_UNICODE_LINE_BREAK_ALLOWED
+                     : SALTS_UNICODE_LINE_BREAK_MANDATORY;
+  return SALTS_UNICODE_OK;
 }

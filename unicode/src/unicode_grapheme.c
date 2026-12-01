@@ -1,29 +1,9 @@
 #include <unicode.h>
 #include "unicode_grapheme_data.h"
+#include "unicode_utf8_internal.h"
 
 #include <stddef.h>
 #include <stdint.h>
-
-typedef struct unicode_grapheme_props {
-  unicode_grapheme_break gcb;
-  uint8_t incb;
-  uint8_t extended_pictographic;
-} unicode_grapheme_props;
-
-typedef struct unicode_grapheme_state {
-  uint32_t regional_indicator_run;
-  uint8_t extended_pictographic_state;
-  uint8_t incb_state;
-} unicode_grapheme_state;
-
-enum {
-  SALTS_UNICODE_EP_NONE = 0,
-  SALTS_UNICODE_EP_EXTEND_CHAIN = 1,
-  SALTS_UNICODE_EP_ZWJ = 2,
-  SALTS_UNICODE_INCB_STATE_NONE = 0,
-  SALTS_UNICODE_INCB_STATE_CONSONANT = 1,
-  SALTS_UNICODE_INCB_STATE_LINKER = 2
-};
 
 static uint8_t unicode_lookup_range(
     const unicode_grapheme_range *ranges, size_t count,
@@ -63,16 +43,6 @@ static uint8_t unicode_lookup_extended_pictographic(uint32_t scalar) {
       SALTS_UNICODE_EXTENDED_PICTOGRAPHIC_RANGES_COUNT, scalar, 0u);
 }
 
-static unicode_grapheme_props
-unicode_grapheme_properties(uint32_t scalar) {
-  unicode_grapheme_props result;
-  result.gcb = unicode_lookup_gcb(scalar);
-  result.incb = unicode_lookup_incb(scalar);
-  result.extended_pictographic =
-      unicode_lookup_extended_pictographic(scalar);
-  return result;
-}
-
 unicode_status unicode_grapheme_break_class(
     uint32_t scalar, unicode_grapheme_break *out_class) {
   if (out_class == NULL || scalar > 0x10ffffu ||
@@ -98,53 +68,46 @@ static int unicode_is_control(unicode_grapheme_break value) {
          value == SALTS_UNICODE_GRAPHEME_LF;
 }
 
-static void unicode_grapheme_state_update(
-    unicode_grapheme_state *state,
-    const unicode_grapheme_props *props) {
-  if (props->gcb == SALTS_UNICODE_GRAPHEME_REGIONAL_INDICATOR) {
-    ++state->regional_indicator_run;
-  } else {
-    state->regional_indicator_run = 0u;
+static int unicode_grapheme_has_indic_prefix(vstr input, size_t cursor) {
+  int have_linker = 0;
+  while (cursor > 0u) {
+    const uint32_t scalar = unicode_utf8_read_prev(input, &cursor);
+    const uint8_t prop = unicode_lookup_incb(scalar);
+    if (prop == SALTS_UNICODE_INCB_CONSONANT) return have_linker;
+    if (prop == SALTS_UNICODE_INCB_LINKER) {
+      have_linker = 1;
+    } else if (prop != SALTS_UNICODE_INCB_EXTEND) {
+      return 0;
+    }
   }
-
-  if (props->extended_pictographic) {
-    state->extended_pictographic_state = SALTS_UNICODE_EP_EXTEND_CHAIN;
-  } else if (props->gcb == SALTS_UNICODE_GRAPHEME_EXTEND &&
-             state->extended_pictographic_state ==
-                 SALTS_UNICODE_EP_EXTEND_CHAIN) {
-    /* Extended_Pictographic Extend* */
-  } else if (props->gcb == SALTS_UNICODE_GRAPHEME_ZWJ &&
-             state->extended_pictographic_state ==
-                 SALTS_UNICODE_EP_EXTEND_CHAIN) {
-    state->extended_pictographic_state = SALTS_UNICODE_EP_ZWJ;
-  } else {
-    state->extended_pictographic_state = SALTS_UNICODE_EP_NONE;
-  }
-
-  if (props->incb == SALTS_UNICODE_INCB_CONSONANT) {
-    state->incb_state = SALTS_UNICODE_INCB_STATE_CONSONANT;
-  } else if (props->incb == SALTS_UNICODE_INCB_LINKER &&
-             state->incb_state != SALTS_UNICODE_INCB_STATE_NONE) {
-    state->incb_state = SALTS_UNICODE_INCB_STATE_LINKER;
-  } else if (props->incb == SALTS_UNICODE_INCB_EXTEND &&
-             state->incb_state != SALTS_UNICODE_INCB_STATE_NONE) {
-    /* Preserve whether a linker has already occurred. */
-  } else {
-    state->incb_state = SALTS_UNICODE_INCB_STATE_NONE;
-  }
+  return 0;
 }
 
-static int unicode_grapheme_break_before(
-    unicode_grapheme_break previous,
-    const unicode_grapheme_props *current,
-    const unicode_grapheme_state *state) {
-  const unicode_grapheme_break next = current->gcb;
+static int unicode_grapheme_has_emoji_prefix(vstr input, size_t cursor) {
+  while (cursor > 0u) {
+    const uint32_t scalar = unicode_utf8_read_prev(input, &cursor);
+    if (unicode_lookup_extended_pictographic(scalar)) return 1;
+    if (unicode_lookup_gcb(scalar) != SALTS_UNICODE_GRAPHEME_EXTEND) return 0;
+  }
+  return 0;
+}
 
-  /* GB3 */
-  if (previous == SALTS_UNICODE_GRAPHEME_CR &&
-      next == SALTS_UNICODE_GRAPHEME_LF)
-    return 0;
+/* Evaluate the boundary in the whole view, including any left context
+ * needed by GB9c, GB11 or the parity rules. */
+static int unicode_grapheme_break_at(vstr input, size_t offset) {
+  if (offset == 0u || offset == input.len) return 1;
 
+  size_t left_start = offset;
+  size_t right_end = offset;
+  const uint32_t left = unicode_utf8_read_prev(input, &left_start);
+  const uint32_t right = unicode_utf8_read_next(input, &right_end);
+
+  /* GB3 is the only rule that joins two ASCII scalars. */
+  if (left < 0x80u && right < 0x80u)
+    return left != '\r' || right != '\n';
+
+  const unicode_grapheme_break previous = unicode_lookup_gcb(left);
+  const unicode_grapheme_break next = unicode_lookup_gcb(right);
   /* GB4 / GB5 */
   if (unicode_is_control(previous) || unicode_is_control(next))
     return 1;
@@ -183,135 +146,70 @@ static int unicode_grapheme_break_before(
   if (previous == SALTS_UNICODE_GRAPHEME_PREPEND)
     return 0;
 
-  /* GB9c, Unicode 17 / UAX #29 revision 47. */
-  if (current->incb == SALTS_UNICODE_INCB_CONSONANT &&
-      state->incb_state == SALTS_UNICODE_INCB_STATE_LINKER)
+
+  /* GB9c. */
+  if (unicode_lookup_incb(right) == SALTS_UNICODE_INCB_CONSONANT &&
+      unicode_grapheme_has_indic_prefix(input, offset))
     return 0;
 
-  /* GB11 */
-  if (current->extended_pictographic &&
-      state->extended_pictographic_state == SALTS_UNICODE_EP_ZWJ)
+  /* GB11. The scan starts before the adjacent ZWJ. */
+  if (previous == SALTS_UNICODE_GRAPHEME_ZWJ &&
+      unicode_lookup_extended_pictographic(right) &&
+      unicode_grapheme_has_emoji_prefix(input, left_start))
     return 0;
 
-  /* GB12 / GB13 */
+  /* GB12 / GB13. */
   if (previous == SALTS_UNICODE_GRAPHEME_REGIONAL_INDICATOR &&
-      next == SALTS_UNICODE_GRAPHEME_REGIONAL_INDICATOR &&
-      (state->regional_indicator_run & 1u) != 0u)
-    return 0;
-
-  /* GB999 */
-  return 1;
-}
-
-static unicode_status unicode_validate_utf8_boundary(
-    vstr input, size_t target) {
-  size_t cursor = 0u;
-  int found = target == 0u;
-  unicode_scalar scalar;
-
-  if ((input.data == NULL && input.len != 0u) || target > input.len)
-    return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
-
-  while (cursor < input.len) {
-    const unicode_status status =
-        unicode_utf8_next(input, &cursor, &scalar);
-    if (status != SALTS_UNICODE_OK) return status;
-    if (cursor == target) found = 1;
+      next == SALTS_UNICODE_GRAPHEME_REGIONAL_INDICATOR) {
+    int odd = 1;
+    while (left_start > 0u &&
+           unicode_lookup_gcb(unicode_utf8_read_prev(input, &left_start)) ==
+               SALTS_UNICODE_GRAPHEME_REGIONAL_INDICATOR)
+      odd = !odd;
+    return !odd;
   }
 
-  return found ? SALTS_UNICODE_OK : SALTS_UNICODE_ERR_INVALID_ARGUMENT;
+  return 1; /* GB999. */
 }
 
-static unicode_status unicode_grapheme_next_unchecked(
-    vstr input, size_t *cursor, vstr *cluster) {
+unicode_status unicode_grapheme_next(vstr input, size_t *cursor, vstr *cluster) {
+  if (cursor == NULL || cluster == NULL)
+    return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
+
   const size_t start = *cursor;
-  size_t scan = start;
-  unicode_scalar scalar;
-  unicode_grapheme_props previous_props;
-  unicode_grapheme_state state = {0u, 0u, 0u};
-  unicode_status status;
-
+  const unicode_status status = unicode_utf8_validate_cursor(input, start);
+  if (status != SALTS_UNICODE_OK) return status;
   if (start == input.len) return SALTS_UNICODE_END;
+  if (!unicode_grapheme_break_at(input, start))
+    return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
 
-  status = unicode_utf8_next(input, &scan, &scalar);
-  if (status != SALTS_UNICODE_OK) return status;
-  previous_props = unicode_grapheme_properties(scalar.value);
-  unicode_grapheme_state_update(&state, &previous_props);
+  size_t end = start;
+  do {
+    (void)unicode_utf8_read_next(input, &end);
+  } while (!unicode_grapheme_break_at(input, end));
 
-  while (scan < input.len) {
-    size_t candidate = scan;
-    unicode_scalar current_scalar;
-    unicode_grapheme_props current_props;
-
-    status = unicode_utf8_next(input, &candidate, &current_scalar);
-    if (status != SALTS_UNICODE_OK) return status;
-    current_props = unicode_grapheme_properties(current_scalar.value);
-
-    if (unicode_grapheme_break_before(previous_props.gcb,
-                                             &current_props, &state))
-      break;
-
-    scan = candidate;
-    previous_props = current_props;
-    unicode_grapheme_state_update(&state, &current_props);
-  }
-
-  *cluster = vstr_from_buf(input.data + start, scan - start);
-  *cursor = scan;
+  *cluster = vstr_from_buf(input.data + start, end - start);
+  *cursor = end;
   return SALTS_UNICODE_OK;
 }
 
-unicode_status unicode_grapheme_next(
-    vstr input, size_t *cursor, vstr *cluster) {
-  unicode_status status;
-  size_t candidate;
-  vstr result;
-
+unicode_status unicode_grapheme_prev(vstr input, size_t *cursor, vstr *cluster) {
   if (cursor == NULL || cluster == NULL)
     return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
 
-  candidate = *cursor;
-  status = unicode_validate_utf8_boundary(input, candidate);
+  const size_t end = *cursor;
+  const unicode_status status = unicode_utf8_validate_cursor(input, end);
   if (status != SALTS_UNICODE_OK) return status;
-  if (candidate == input.len) return SALTS_UNICODE_END;
+  if (end == 0u) return SALTS_UNICODE_END;
+  if (!unicode_grapheme_break_at(input, end))
+    return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
 
-  result = (vstr){0};
-  status = unicode_grapheme_next_unchecked(input, &candidate, &result);
-  if (status != SALTS_UNICODE_OK) return status;
+  size_t start = end;
+  do {
+    (void)unicode_utf8_read_prev(input, &start);
+  } while (!unicode_grapheme_break_at(input, start));
 
-  *cluster = result;
-  *cursor = candidate;
+  *cluster = vstr_from_buf(input.data + start, end - start);
+  *cursor = start;
   return SALTS_UNICODE_OK;
-}
-
-unicode_status unicode_grapheme_prev(
-    vstr input, size_t *cursor, vstr *cluster) {
-  unicode_status status;
-  const size_t target = cursor == NULL ? 0u : *cursor;
-  size_t scan = 0u;
-
-  if (cursor == NULL || cluster == NULL)
-    return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
-
-  status = unicode_validate_utf8_boundary(input, target);
-  if (status != SALTS_UNICODE_OK) return status;
-  if (target == 0u) return SALTS_UNICODE_END;
-
-  while (scan < target) {
-    const size_t start = scan;
-    size_t next = scan;
-    vstr candidate = {0};
-
-    status = unicode_grapheme_next_unchecked(input, &next, &candidate);
-    if (status != SALTS_UNICODE_OK) return status;
-    if (next > target) return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
-    if (next == target) {
-      *cluster = candidate;
-      *cursor = start;
-      return SALTS_UNICODE_OK;
-    }
-    scan = next;
-  }
-
-  return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
 }

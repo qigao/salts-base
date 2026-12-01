@@ -81,6 +81,12 @@ LLVM-MinGW keeps the timestamp of an unchanged import library after relinking
 its DLL. The Ninja link rule uses `restat` so a stale timestamp on that import
 library alone does not trigger repeated links.
 
+Use a fresh Slate `--build-dir` for each benchmark variant copied into a
+Windows worktree. `Copy-Item` preserved the Unicode sources' timestamps, so
+the first scalar control for `unicode_ascii_benchmark` reused an older
+grapheme object. A clean build measured 23.8 us for the 64 KiB scalar control
+and the inlined SIMDe path measured 2.9 us on Windows x64 LLVM-MinGW.
+
 The Core manifest selects the Windows, Linux, Darwin, or Android sources.
 A targeted Android arm64 cross-build with NDK 28.2 at API 26 linked Core,
 Serial and the C11 thread suite using the restored `arm64-android` SDK.

@@ -1,5 +1,34 @@
 {
   "targets": {
+    "test_idna": {
+      "kind": "executable",
+      "sources": { "files": ["test_idna.c"] },
+      "private": { "deps": ["unicode", "tinytest"] },
+      "test": { "name": "native.test_idna", "timeout": 300 },
+      "preTasks": [
+        {
+          "name": "verify_idna_data",
+          "tool": "python",
+          "args": [
+            "$moduledir/../tools/generate_idna_data.py",
+            "--check",
+            "--data-dir",
+            "${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--stamp",
+            "$builddir/gen/unicode/test/idna_data.verified"
+          ],
+          "inputs": [
+            "../tools/generate_idna_data.py",
+            "../data/sources.lock.json",
+            "../src/idna_data.h",
+            "${envPath:SALTS_UNICODE_DATA_DIR}/IdnaMappingTable.txt",
+            "${envPath:SALTS_UNICODE_DATA_DIR}/DerivedJoiningType.txt",
+            "${envPath:SALTS_UNICODE_DATA_DIR}/Scripts.txt"
+          ],
+          "outputs": ["$builddir/gen/unicode/test/idna_data.verified"]
+        }
+      ]
+    },
     "test_unicode": {
       "kind": "executable",
       "sources": {
@@ -16,7 +45,29 @@
       "test": {
         "name": "native.test_unicode",
         "timeout": 300
-      }
+      },
+      "preTasks": [
+        {
+          "name": "verify_name_data",
+          "tool": "python",
+          "args": [
+            "$moduledir/../tools/generate_names.py",
+            "--check",
+            "--data-dir",
+            "${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--stamp",
+            "$builddir/gen/unicode/test/unicode_names_data.verified"
+          ],
+          "inputs": [
+            "../tools/generate_names.py",
+            "../data/sources.lock.json",
+            "../src/unicode_names_data.h",
+            "${envPath:SALTS_UNICODE_DATA_DIR}/DerivedName.txt",
+            "${envPath:SALTS_UNICODE_DATA_DIR}/NameAliases.txt"
+          ],
+          "outputs": ["$builddir/gen/unicode/test/unicode_names_data.verified"]
+        }
+      ]
     },
     "test_unicode_normalize": {
       "kind": "executable",

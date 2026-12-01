@@ -107,6 +107,20 @@ static int run_vector(char *payload, size_t line_number) {
 }
 
 spec("unicode Unicode 17 line-break conformance") {
+  it("applies all LB10 properties before evaluating the quote boundary") {
+    /* U+3099 is a wide combining mark. At the start LB10 assigns the
+     * properties of ASCII A, so LB19a must prohibit a break before U+00AB. */
+    const vstr input = vstr_from_cstr("\xe3\x82\x99\xc2\xab\xe4\xb8\x80");
+    size_t cursor = 0u, offset = 0u;
+    unicode_line_break_opportunity opportunity = SALTS_UNICODE_LINE_BREAK_ALLOWED;
+
+    check_equal(unicode_line_break_next(input, &cursor, &offset, &opportunity),
+                SALTS_UNICODE_OK);
+    check_equal(cursor, input.len);
+    check_equal(offset, input.len);
+    check_equal(opportunity, SALTS_UNICODE_LINE_BREAK_MANDATORY);
+  }
+
   it("passes every official LineBreakTest vector") {
     FILE *file = fopen(SALTS_UNICODE_LINE_BREAK_TEST_DATA, "rb");
     char line[TEST_LINE_CAPACITY];

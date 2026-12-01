@@ -101,3 +101,65 @@ suite("Unicode counted ASCII queries") {
     check_equal(result, 1);
   }
 }
+
+suite("Unicode ASCII segmentation") {
+  bench("first grapheme of a 64-KiB view") {
+    char *input = unicode_input + 1u;
+    const size_t length = 65536u;
+    memset(input, 'a', length);
+    const vstr view = vstr_from_buf(input, length);
+    size_t failures = 0u;
+
+    benchmark_bytes("validate and advance one grapheme", 32, length) {
+      size_t cursor = 0u;
+      vstr segment;
+      if (unicode_grapheme_next(view, &cursor, &segment) != SALTS_UNICODE_OK ||
+          cursor != 1u || segment.data != input || segment.len != 1u)
+        ++failures;
+    }
+    check_equal(failures, 0u);
+  }
+
+  bench("first break in a 4-KiB unbroken line") {
+    char *input = unicode_input + 1u;
+    const size_t length = 4096u;
+    memset(input, 'a', length);
+    const vstr view = vstr_from_buf(input, length);
+    size_t failures = 0u;
+
+    benchmark_batch("unbroken ASCII line search", 5) {
+      size_t cursor = 0u, offset = 0u;
+      unicode_line_break_opportunity kind;
+      if (unicode_line_break_next(view, &cursor, &offset, &kind) != SALTS_UNICODE_OK ||
+          cursor != length || offset != length ||
+          kind != SALTS_UNICODE_LINE_BREAK_MANDATORY)
+        ++failures;
+    }
+    check_equal(failures, 0u);
+  }
+
+  bench("reverse word segmentation of 512 bytes") {
+    char *input = unicode_input + 1u;
+    const size_t length = 512u;
+    for (size_t offset = 0u; offset < length; offset += 2u) {
+      input[offset] = 'a';
+      input[offset + 1u] = ' ';
+    }
+    const vstr view = vstr_from_buf(input, length);
+    size_t failures = 0u;
+
+    benchmark_batch("reverse ASCII word traversal", 5) {
+      size_t cursor = length;
+      for (size_t end = length; end > 0u; --end) {
+        vstr segment;
+        if (unicode_word_prev(view, &cursor, &segment) != SALTS_UNICODE_OK ||
+            cursor != end - 1u || segment.data != input + cursor ||
+            segment.len != 1u) {
+          ++failures;
+          break;
+        }
+      }
+    }
+    check_equal(failures, 0u);
+  }
+}

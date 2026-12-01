@@ -81,7 +81,7 @@
       "src"
     ],
     "deps": [
-      "simd"
+      "simde"
     ]
   },
   "variants": [

@@ -230,9 +230,11 @@ SALTS_UNICODE_API unicode_status unicode_is_extended_pictographic(
 /**
  * Advance one Unicode 17.0.0 extended grapheme cluster (UAX #29).
  *
+ * The input cursor must be 0, input.len, or an extended-grapheme boundary.
  * On success, *cursor advances to the exclusive end byte offset and *cluster
- * receives a borrowed subview of input. At end or on error both outputs remain
- * unchanged. Embedded NUL is ordinary text and no normalization is performed.
+ * receives a borrowed subview of input. The complete input is UTF-8 validated.
+ * At end or on error both outputs remain unchanged. Embedded NUL is ordinary
+ * text and no normalization is performed.
  */
 SALTS_UNICODE_API unicode_status unicode_grapheme_next(vstr input, size_t *cursor,
                                                  vstr *cluster);
@@ -242,7 +244,8 @@ SALTS_UNICODE_API unicode_status unicode_grapheme_next(vstr input, size_t *curso
  *
  * The input cursor must be 0, input.len, or an extended-grapheme boundary. On
  * success it moves to the cluster start and *cluster receives a borrowed view.
- * At start or on error both outputs remain unchanged.
+ * The complete input is UTF-8 validated. At start or on error both outputs
+ * remain unchanged.
  */
 SALTS_UNICODE_API unicode_status unicode_grapheme_prev(vstr input, size_t *cursor,
                                                  vstr *cluster);
@@ -258,11 +261,12 @@ SALTS_UNICODE_API unicode_status unicode_word_break_class(
 /**
  * Advance one Unicode 17.0.0 default word-boundary segment (UAX #29).
  *
- * This is boundary segmentation, not lexical tokenization: whitespace and
- * punctuation can be returned as segments. On success, *cursor advances to the
- * exclusive end byte offset and *segment receives a borrowed subview of input.
- * At end or on error both outputs remain unchanged. No locale tailoring,
- * normalization, allocation, or source-lifetime extension is performed.
+ * The input cursor must be 0, input.len, or a default word boundary.
+ * Whitespace and punctuation can be returned as segments. On success, *cursor
+ * advances to the exclusive end byte offset and *segment receives a borrowed
+ * subview of input. The complete input is UTF-8 validated. At end or on error
+ * both outputs remain unchanged. No locale tailoring, normalization, allocation,
+ * or source-lifetime extension is performed.
  */
 SALTS_UNICODE_API unicode_status unicode_word_next(vstr input, size_t *cursor,
                                              vstr *segment);
@@ -272,7 +276,8 @@ SALTS_UNICODE_API unicode_status unicode_word_next(vstr input, size_t *cursor,
  *
  * The input cursor must be 0, input.len, or a default word boundary. On success
  * it moves to the segment start and *segment receives a borrowed input view.
- * At start or on error both outputs remain unchanged.
+ * The complete input is UTF-8 validated. At start or on error both outputs
+ * remain unchanged.
  */
 SALTS_UNICODE_API unicode_status unicode_word_prev(vstr input, size_t *cursor,
                                              vstr *segment);

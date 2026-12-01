@@ -173,6 +173,26 @@ suite("unicode grapheme boundaries") {
     check_equal(cursor, 0u);
   }
 
+  it("rejects a cursor between the two regional indicators of a flag") {
+    const vstr input = vstr_from_cstr(
+        "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8\xf0\x9f\x87\xa8");
+    const vstr sentinel = vstr_from_cstr("sentinel");
+    vstr cluster = sentinel;
+    size_t cursor = 4u;
+
+    check_equal(unicode_grapheme_next(input, &cursor, &cluster),
+                SALTS_UNICODE_ERR_INVALID_ARGUMENT);
+    check_equal(cursor, 4u);
+    check(cluster.data == sentinel.data);
+    check_equal(cluster.len, sentinel.len);
+
+    cursor = 8u;
+    check_equal(unicode_grapheme_next(input, &cursor, &cluster), SALTS_UNICODE_OK);
+    check_equal(cursor, input.len);
+    check(cluster.data == input.data + 8u);
+    check_equal(cluster.len, 4u);
+  }
+
   it("fails atomically on malformed UTF-8 and non-boundary reverse cursors") {
     static const unsigned char malformed[] = {'A', 0xFFu};
     const vstr invalid = vstr_from_buf((const char *)malformed, sizeof(malformed));

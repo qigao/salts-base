@@ -2,6 +2,7 @@
 #include <unicode.h>
 #include "unicode_ascii_internal.h"
 #include "unicode_emoji.h"
+#include "unicode_utf8_internal.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -56,17 +57,6 @@ unicode_status unicode_is_punctuation_or_symbol(uint32_t scalar, int *out_result
     S { *out_result = 1; return SALTS_UNICODE_OK; }
     * { *out_result = 0; return SALTS_UNICODE_OK; }
   */
-}
-
-static uint32_t unicode_decode_scalar(const unsigned char *bytes, size_t length) {
-  if (length == 1u) return bytes[0];
-  if (length == 2u)
-    return ((uint32_t)(bytes[0] & 0x1fu) << 6u) | (uint32_t)(bytes[1] & 0x3fu);
-  if (length == 3u)
-    return ((uint32_t)(bytes[0] & 0x0fu) << 12u) | ((uint32_t)(bytes[1] & 0x3fu) << 6u) |
-           (uint32_t)(bytes[2] & 0x3fu);
-  return ((uint32_t)(bytes[0] & 0x07u) << 18u) | ((uint32_t)(bytes[1] & 0x3fu) << 12u) |
-         ((uint32_t)(bytes[2] & 0x3fu) << 6u) | (uint32_t)(bytes[3] & 0x3fu);
 }
 
 static unicode_status unicode_scan_scalar(vstr input, size_t offset,
@@ -143,6 +133,25 @@ unicode_status unicode_utf8_next(vstr input, size_t *cursor,
   return SALTS_UNICODE_OK;
 }
 
+unicode_status unicode_utf8_validate_cursor(vstr input, size_t cursor) {
+  if ((input.data == NULL && input.len != 0u) || cursor > input.len)
+    return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
+
+  size_t scan = 0u;
+  while (scan < input.len) {
+    if ((unsigned char)input.data[scan] < 0x80u) {
+      scan += unicode_ascii_prefix(input.data + scan, input.len - scan);
+    } else {
+      unicode_scalar scalar;
+      const unicode_status status = unicode_utf8_next(input, &scan, &scalar);
+      if (status != SALTS_UNICODE_OK) return status;
+    }
+  }
+  if (cursor < input.len && unicode_utf8_is_continuation((unsigned char)input.data[cursor]))
+    return SALTS_UNICODE_ERR_INVALID_ARGUMENT;
+  return SALTS_UNICODE_OK;
+}
+
 static size_t unicode_encode_scalar(uint32_t scalar, unsigned char output[4]) {
   if (scalar <= 0x7fu) {
     output[0] = (unsigned char)scalar;
@@ -199,9 +208,7 @@ unicode_status unicode_trim_whitespace(vstr input, vstr *output) {
 
   while (cursor < input.len) {
     if ((unsigned char)input.data[cursor] < 0x80u) {
-      size_t ascii;
-      status = unicode_ascii_prefix(input.data + cursor, input.len - cursor, &ascii);
-      if (status != SALTS_UNICODE_OK) return status;
+      const size_t ascii = unicode_ascii_prefix(input.data + cursor, input.len - cursor);
       size_t first = 0u;
       while (first < ascii &&
              unicode_ascii_whitespace((unsigned char)input.data[cursor + first])) ++first;
@@ -275,9 +282,7 @@ unicode_status unicode_is_xid(vstr input, int *result) {
 
   while (cursor < input.len) {
     if ((unsigned char)input.data[cursor] < 0x80u) {
-      size_t ascii;
-      status = unicode_ascii_prefix(input.data + cursor, input.len - cursor, &ascii);
-      if (status != SALTS_UNICODE_OK) return status;
+      const size_t ascii = unicode_ascii_prefix(input.data + cursor, input.len - cursor);
       for (size_t i = 0u; i < ascii; ++i) {
         const unsigned char byte = (unsigned char)input.data[cursor + i];
         if (!(scalar_index == 0u && i == 0u ? unicode_ascii_xid_start(byte) :

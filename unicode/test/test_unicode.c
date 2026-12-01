@@ -50,6 +50,25 @@ suite("unicode") {
       check_equal(scalar, cases[i].scalar);
     }
   }
+  it("matches counted terminal names without accepting incomplete paths") {
+    static const char name[] = "LATIN CAPITAL LETTER A WITH GRAVE";
+    const size_t prefix_length = sizeof("LATIN CAPITAL LETTER A") - 1u;
+    uint32_t scalar = UINT32_MAX;
+
+    check_equal(unicode_name_lookup(vstr_from_buf(name, prefix_length), &scalar),
+                SALTS_UNICODE_OK);
+    check_equal(scalar, 0x0041u);
+    check_equal(unicode_name_lookup(vstr_from_buf(name, sizeof(name) - 1u), &scalar),
+                SALTS_UNICODE_OK);
+    check_equal(scalar, 0x00c0u);
+
+    check_equal(unicode_name_lookup(vstr_from_buf(name, sizeof(name) - 2u), &scalar),
+                SALTS_UNICODE_NO_MATCH);
+    check_equal(scalar, 0x00c0u);
+    check_equal(unicode_name_lookup(vstr_from_cstr("LATIN CAPITAL LETTER A WITH GRAVE "), &scalar),
+                SALTS_UNICODE_NO_MATCH);
+    check_equal(scalar, 0x00c0u);
+  }
   it("rejects unknown names sequences and noncanonical spelling atomically") {
     static const char *names[] = {"", "UNKNOWN CHARACTER", "KEYCAP DIGIT ONE", "LATIN  CAPITAL LETTER A",
         "hangul syllable ga", "CJK UNIFIED IDEOGRAPH-4e00", "CJK UNIFIED IDEOGRAPH-110000",

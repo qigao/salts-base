@@ -196,4 +196,46 @@ suite("Unicode counted input at protected memory") {
       }
     }
   }
+
+  it("validates segmentation through the last byte before a protected page") {
+    char *end = mapping + page_size;
+    for (size_t length = 1u; length <= 80u; ++length) {
+      char *input = end - length;
+      memset(input, 'a', length);
+      const vstr view = vstr_from_buf(input, length);
+      size_t cursor = 0u, offset = 0u;
+      vstr segment = {0};
+      unicode_line_break_opportunity opportunity = SALTS_UNICODE_LINE_BREAK_ALLOWED;
+
+      check_equal(unicode_grapheme_next(view, &cursor, &segment), SALTS_UNICODE_OK);
+      check_equal(cursor, 1u);
+      cursor = length;
+      check_equal(unicode_word_prev(view, &cursor, &segment), SALTS_UNICODE_OK);
+      check_equal(cursor, 0u);
+      check_equal(segment.len, length);
+      check_equal(unicode_line_break_next(view, &cursor, &offset, &opportunity),
+                  SALTS_UNICODE_OK);
+      check_equal(cursor, length);
+      check_equal(offset, length);
+      check_equal(opportunity, SALTS_UNICODE_LINE_BREAK_MANDATORY);
+
+      end[-1] = (char)0xc3; /* Incomplete scalar at the end of the view. */
+      const vstr sentinel = vstr_from_cstr("sentinel");
+      segment = sentinel;
+      cursor = length;
+      check_equal(unicode_word_prev(view, &cursor, &segment),
+                  SALTS_UNICODE_ERR_INVALID_UTF8);
+      check_equal(cursor, length);
+      cursor = 0u;
+      check_equal(unicode_grapheme_next(view, &cursor, &segment),
+                  SALTS_UNICODE_ERR_INVALID_UTF8);
+      check_equal(unicode_line_break_next(view, &cursor, &offset, &opportunity),
+                  SALTS_UNICODE_ERR_INVALID_UTF8);
+      check_equal(cursor, 0u);
+      check_equal(offset, length);
+      check_equal(opportunity, SALTS_UNICODE_LINE_BREAK_MANDATORY);
+      check(segment.data == sentinel.data);
+      check_equal(segment.len, sentinel.len);
+    }
+  }
 }

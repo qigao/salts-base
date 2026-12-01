@@ -188,6 +188,14 @@ latest 解析并完成跨平台安装测试后再恢复。无法协调的外部�
 Unicode header/library 残留。不得覆写不可变包、添加 EXACT pin、静默 fallback，或以
 目标存在检查绕开双所有者冲突。
 
+### UTF-8 分段
+
+字素簇和词段迭代要求游标位于输入端点或相应分段的边界。每次调用都校验完整视图，
+通过项目锁定的 SIMDe 128 位原语批量检查 ASCII 字节。Unicode 分段规则按标量应用。
+输入在调用期间须保持有效且内容稳定，返回的子视图借用该缓冲区。断行在一次搜索中
+增量维护左侧上下文，反向分词从当前游标向左查询。单次调用最坏耗时为 O(n)，
+额外空间为 O(1)。
+
 ### 构建与测试
 
 Slate 的模块测试覆盖运行时 API、一致性数据和 C++ 公共头文件。SDK 由仓库根构建统一
@@ -220,14 +228,14 @@ output capacity、overflow。重排最坏复杂度为最长组合序列长度的
 `unicode_normalization_properties_of` 返回 Unicode 17 CCC 与 General_Category=Mark
 判定，包含 CCC=0 的 Mark，不执行规范化。
 
-独立的 [`Salts::IDNA`](../idna/README.md) 复用 NFC、scanner 和 Bidi_Class，提供
-固定版本的 UTS #46 nontransitional ToASCII，完整说明 profile、ContextJ/O、A-label、
-容量、错误和连接身份约束。它只依赖 Unicode/Core，不向基础 Unicode 引入 DNS、CNet、
-TLS、ICU 或 SaltsBase。公开头文件只包含已实现的接口，不包含占位 API。
+Unicode 库通过 [`<idna.h>`](include/idna.h) 提供固定版本的 UTS #46
+nontransitional ToASCII。该接口复用 NFC、scanner 和 Bidi_Class，
+头文件说明 profile、ContextJ/O、A-label、容量、错误和连接身份约束。
 
 正式 `test_unicode_normalize` 运行 Unicode 17 `NormalizationTest.txt` 全部
-20,034 条五列 NFC 不变量及 Part 1 未列出合法 scalar 的恒等性；现有安装测试同时
-覆盖 C11/C++17 的 NFC/IDNA 导出。数据和生成方法见 [data/README.md](data/README.md)。
+20,034 条五列 NFC 不变量及 Part 1 未列出合法 scalar 的恒等性。`test_idna`
+校验生成表并覆盖 DNS 尾点、Bidi、ContextJ/O 及失败时输出保持不变的行为。
+数据和生成方法见 [data/README.md](data/README.md)。
 平台与 sanitizer 验证以实际运行记录为准，不能将交叉编译当作设备运行结果。
 
 原 SaltsBase Unicode 所有权迁移的配对发布要求保持不变。当前只是提供可显式调用的

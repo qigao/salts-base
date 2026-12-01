@@ -73,10 +73,7 @@ unicode_status unicode_case_fold(
 
   while (cursor < input.len) {
     if ((unsigned char)input.data[cursor] < 0x80u) {
-      size_t ascii;
-      const unicode_status status = unicode_ascii_prefix(
-          input.data + cursor, input.len - cursor, &ascii);
-      if (status != SALTS_UNICODE_OK) return status;
+      const size_t ascii = unicode_ascii_prefix(input.data + cursor, input.len - cursor);
       if (ascii > SIZE_MAX - required) return SALTS_UNICODE_ERR_CAPACITY;
       required += ascii;
       cursor += ascii;
@@ -107,10 +104,7 @@ unicode_status unicode_case_fold(
   size_t written = 0u;
   while (cursor < input.len) {
     if ((unsigned char)input.data[cursor] < 0x80u) {
-      size_t ascii;
-      const unicode_status status = unicode_ascii_prefix(
-          input.data + cursor, input.len - cursor, &ascii);
-      if (status != SALTS_UNICODE_OK) return status;
+      const size_t ascii = unicode_ascii_prefix(input.data + cursor, input.len - cursor);
       for (size_t i = 0u; i < ascii; ++i) {
         const unsigned char byte = (unsigned char)input.data[cursor + i];
         output[written + i] = (char)(byte >= 'A' && byte <= 'Z' ?

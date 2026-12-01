@@ -46,17 +46,26 @@ slate build --target unicode_data --build-dir out/unicode-data
 python unicode/tools/generate_names.py --check
 python unicode/tools/generate_casefold_data.py --check
 python unicode/tools/generate_normalization_data.py --check
+python unicode/tools/generate_idna_data.py --check
 ```
 
 以上生成器省略 `--check` 时更新已提交的表；使用自定义缓存时传入 `--data-dir <目录>`。
+`test_idna` 的 Slate 构建任务会用锁定的 `IdnaMappingTable.txt`、`DerivedJoiningType.txt`
+和 `Scripts.txt` 核对已提交的 `idna_data.h`。
 `generate_case_data.py` 同样接受 `--data-dir`。其余生成器继续通过既有的
 `--word-break`、`--grapheme-break`、`--derived-core`、`--derived-bidi-class`、
 `--line-break`、`--unicode-data`、`--east-asian-width` 和 `--emoji-data` 参数指定缓存内
 输入文件，并用 `--output` 指定生成头。生成器不查询宿主 Python 的 Unicode 数据库。
-名称全量检查工具 `unicode/test/verify_names.py` 也接受 `--data-dir`。
+名称和别名生成到路径压缩 Trie。节点的连续子区间按边首字节排序，边尾部保存在共享字节池，
+每 128 个节点使用一个绝对偏移和逐节点的 16 位偏移差。查询沿输入字节匹配边，在终止节点
+读取码点。派生名称仍用 Unicode 规定的前缀和码点范围计算。
 
-名称查询契约保持不变：普通名称和别名 ASCII 大小写不敏感，但不折叠空白或忽略连字符；
-Hangul/CJK unified 名称大小写严格，只返回单个 scalar，不接受 named sequences。
+`test_unicode` 的 Slate 构建任务会用锁定的 `DerivedName.txt` 和 `NameAliases.txt`
+复核生成表。名称全量检查工具 `unicode/test/verify_names.py` 接受 `--data-dir`，
+使用与库 ABI 匹配的 Python 加载构建产物。
+
+普通名称和别名按 ASCII 大小写不敏感匹配，空白和连字符必须一致。Hangul 和 CJK unified
+名称要求大写。查询返回单个 scalar。
 
 Unicode License V3 完整保留在 [LICENSE.txt](LICENSE.txt)，随库安装到
 `share/licenses/SaltsCore/unicode/`。生成表和下载数据均遵循该许可。
