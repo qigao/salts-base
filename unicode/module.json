@@ -4,50 +4,6 @@
   "kind": "shared",
   "outputPrefix": "lib",
   "options": { "symbolVisibility": "hidden" },
-  "targets": {
-    "unicode_data": {
-      "kind": "header_only",
-      "toolchainRole": "host",
-      "preTasks": [
-        {
-          "name": "download",
-          "tool": "curl",
-          "args": [
-            "--output", "$builddir/downloads/UCD-17.0.0.zip",
-            "https://www.unicode.org/Public/17.0.0/ucd/UCD.zip"
-          ],
-          "outputs": ["$builddir/downloads/UCD-17.0.0.zip"]
-        },
-        {
-          "name": "verify_archive",
-          "tool": "python",
-          "args": [
-            "$moduledir/data/download.py",
-            "--verify-archive", "$builddir/downloads/UCD-17.0.0.zip",
-            "--stamp", "$builddir/downloads/UCD-17.0.0.verified"
-          ],
-          "inputs": ["$builddir/downloads/UCD-17.0.0.zip", "data/download.py", "data/sources.lock.json"],
-          "outputs": ["$builddir/downloads/UCD-17.0.0.verified"]
-        },
-        {
-          "name": "extract",
-          "tool": "python",
-          "args": [
-            "$moduledir/data/download.py",
-            "--extract-ucd", "$builddir/downloads/UCD-17.0.0.zip",
-            "--out-dir", "$builddir/unicode/17.0.0",
-            "--files", "UnicodeData.txt", "CaseFolding.txt"
-          ],
-          "inputs": [
-            "$builddir/downloads/UCD-17.0.0.zip",
-            "$builddir/downloads/UCD-17.0.0.verified",
-            "data/download.py"
-          ],
-          "outputs": ["$builddir/unicode/17.0.0/UnicodeData.txt", "$builddir/unicode/17.0.0/CaseFolding.txt"]
-        }
-      ]
-    }
-  },
   "sources": {
     "files": [
       "src/idna.c",
@@ -97,30 +53,32 @@
   "preTasks": [
     {
       "name": "verify_release",
-      "tool": "python",
+      "tool": "slate",
       "args": [
-        "$moduledir/data/verify_release.py",
-        "--re2c-root",
-        "${env:SALTS_BUILD_RE2C_ROOT}",
-        "--re2c-exe",
-        "${env:SALTS_BUILD_RE2C_ROOT}/bin/re2c${host:exe}",
-        "--stamp",
-        "$builddir/gen/unicode/release.verified"
+        "env",
+        "--set", "SALTS_BUILD_RE2C_ROOT=${envPath:SALTS_BUILD_RE2C_ROOT}",
+        "--set", "SALTS_UNICODE_RELEASE_DIR=$builddir/gen/unicode",
+        "--", "slate", "exec", "--root", "$root", "unicode-verify-release"
       ],
       "inputs": [
         "data/verify_release.py",
+        "data/release-17.0.0.sha256",
+        "data/tools.json",
         "src/unicode_casefold_data.h",
-        "${env:SALTS_BUILD_RE2C_ROOT}/bin/re2c${host:exe}",
-        "${env:SALTS_BUILD_RE2C_ROOT}/share/re2c/stdlib/unicode_properties.re",
-        "${env:SALTS_BUILD_RE2C_ROOT}/share/re2c/stdlib/unicode_categories.re"
+        "${envPath:SALTS_BUILD_RE2C_ROOT}/bin/re2c${host:exe}",
+        "${envPath:SALTS_BUILD_RE2C_ROOT}/share/re2c/stdlib/unicode_properties.re",
+        "${envPath:SALTS_BUILD_RE2C_ROOT}/share/re2c/stdlib/unicode_categories.re"
       ],
       "outputs": [
+        "$builddir/gen/unicode/release-inputs/unicode_properties.re",
+        "$builddir/gen/unicode/release-inputs/unicode_categories.re",
+        "$builddir/gen/unicode/release-inputs/unicode_casefold_data.h",
         "$builddir/gen/unicode/release.verified"
       ]
     },
     {
       "name": "lexer",
-      "program": "${env:SALTS_BUILD_RE2C_ROOT}/bin/re2c${host:exe}",
+      "program": "${envPath:SALTS_BUILD_RE2C_ROOT}/bin/re2c${host:exe}",
       "args": [
         "--lang",
         "c",
@@ -131,7 +89,7 @@
         "-W",
         "-Werror",
         "-I",
-        "${env:SALTS_BUILD_RE2C_ROOT}/share/re2c/stdlib",
+        "${envPath:SALTS_BUILD_RE2C_ROOT}/share/re2c/stdlib",
         "-o",
         "$builddir/gen/unicode/unicode_gen.c",
         "$moduledir/src/unicode.re"
@@ -139,8 +97,8 @@
       "inputs": [
         "$builddir/gen/unicode/release.verified",
         "src/unicode.re",
-        "${env:SALTS_BUILD_RE2C_ROOT}/share/re2c/stdlib/unicode_properties.re",
-        "${env:SALTS_BUILD_RE2C_ROOT}/share/re2c/stdlib/unicode_categories.re"
+        "${envPath:SALTS_BUILD_RE2C_ROOT}/share/re2c/stdlib/unicode_properties.re",
+        "${envPath:SALTS_BUILD_RE2C_ROOT}/share/re2c/stdlib/unicode_categories.re"
       ],
       "outputs": [
         "$builddir/gen/unicode/unicode_gen.c"

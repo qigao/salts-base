@@ -68,26 +68,29 @@ Set `SALTS_BUILD_RE2C_ROOT` and `SALTS_BUILD_LEMON_ROOT` to the roots from
 restoring the [locked host tools](slates/dependencies). The restore command
 for each package is in the [CI workflow](.github/workflows/native-ci.yml).
 Set `SALTS_UNICODE_DATA_DIR` to the [Unicode 17.0.0 cache](unicode/data/README.md)
-for conformance tests. Install the pinned [Markdown oracle requirements](parser/markdown/tests/oracle-requirements.txt)
+and run `slate exec unicode-sync` to prepare data for the conformance tests.
+Install the pinned [Markdown oracle requirements](parser/markdown/tests/oracle-requirements.txt)
 into the Python environment used by Slate (`python` on Windows and `python3`
 elsewhere).
 
 ### Upstream dependency versions
 
-Set `VCPKG_CACHE_VERSION` without a `v` prefix and use the matching
-`v${VCPKG_CACHE_VERSION}` checkout of vcpkg-cache. Set `VCPKG_TARGET_TRIPLET`
-for the selected compiler and platform. The resolver reads `GH_TOKEN` or
-`GITHUB_TOKEN` from the calling environment.
+Set `VCPKG_CACHE_VERSION` without a `v` prefix and point
+`VCPKG_CACHE_REPOSITORY_ROOT` to the matching vcpkg-cache tag checkout.
+Set `VCPKG_TARGET_TRIPLET` to the selected compiler and platform's descriptor name
+under `slates/dependencies/`, without `.lock.json`. Slate reads these values from
+`.env` or the process environment. Set `GH_TOKEN` or `GITHUB_TOKEN` in the
+calling environment for the release resolver.
 
 ```sh
-python "$VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py" resolve-release \
-  "slates/dependencies/$VCPKG_TARGET_TRIPLET.lock.json" \
-  --output-lock "build/dependencies/$VCPKG_TARGET_TRIPLET.lock.json"
-python "$VCPKG_CACHE_REPOSITORY_ROOT/scripts/restore-native-dependency.py" locked \
-  "build/dependencies/$VCPKG_TARGET_TRIPLET.lock.json" \
-  --destination "build/dependencies/$VCPKG_TARGET_TRIPLET-$VCPKG_CACHE_VERSION" \
-  --payload vcpkg_installed
+slate exec vcpkg-sync
 ```
+
+Slate checks the checkout tag and tracked changes, then invokes the shared
+restore CLI to resolve the published SHA-256 and install the locked SDK.
+An existing installation is reused when its receipt matches the resolved lock.
+Use the `root` from `build/dependencies/<triplet>-<version>/receipt.json` for
+the SDK environment variable selected by the build platform.
 
 ### Build on Windows x64
 

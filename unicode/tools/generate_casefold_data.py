@@ -14,7 +14,7 @@ def generated(data_dir: Path) -> str:
     raw = (data_dir / "CaseFolding.txt").read_text(encoding="utf-8")
     if not raw.startswith("# CaseFolding-17.0.0.txt\n"):
         raise ValueError("Expected Unicode 17.0.0 CaseFolding source")
-    # Same immutable Unicode 17 C/F bytes as data/sources.lock.json.
+    # Same immutable Unicode 17 C/F bytes as data/fixtures-17.0.0.sha256.
     # read_text() normalizes CRLF checkout data to LF.
     if hashlib.sha256(raw.encode("utf-8")).hexdigest() != (
         "ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183"

@@ -71,9 +71,18 @@ archiving the stage. The
 LLVM-MinGW thread benchmark imports WinPthreads. Its manifest stages the
 target architecture's `libwinpthread-1.dll` next to the executable so it can
 start without resolving a different architecture's DLL from `PATH`.
-Slate checks the pinned Unicode 17 data and validates the restored
-conformance fixtures against `unicode/data/sources.lock.json` before running
-the corresponding tests.
+Run `slate exec unicode-sync` to prepare the pinned Unicode 17 data and
+`slate exec unicode-verify` to verify the cache offline. CI uses both tools
+before publishing shared inputs. Slate 0.1.21 runs multi-step tools through
+`slate exec`, so fixture preparation tasks use `slate env` to pass the resolved
+cache directory, filename and stamp path to the checksum tool.
+The restored Windows re2c SDK has CRLF in its Unicode tables. The
+`unicode-verify-release` tool stages LF copies for the pinned SHA-256 check
+before accepting the re2c version and writing the lexer build stamp.
+
+`slate exec vcpkg-sync` checks the infrastructure checkout before calling the
+shared restore CLI. For a repeated sync, the CLI needs `--reuse` to accept the
+versioned destination after validating the existing receipt against the lock.
 
 XML links the private `salts_cxml` archive transitively in the Ninja graph.
 

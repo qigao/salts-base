@@ -1,9 +1,10 @@
 """Generate the compact name trie from pinned Unicode 17 data."""
 import argparse
 import hashlib
-import json
 from pathlib import Path
 import re
+
+from source_data import load_fixture_digests
 
 ROOT = Path(__file__).resolve().parents[1]
 UNICODE_VERSION = "17.0.0"
@@ -30,14 +31,10 @@ def records(path, digest):
 
 
 def name_records(data_dir):
-    manifest = json.loads((ROOT / "data/sources.lock.json").read_text(encoding="utf-8"))
-    if manifest["version"] != UNICODE_VERSION:
-        raise SystemExit(f"Expected the Unicode {UNICODE_VERSION} source lock")
-
+    digests = load_fixture_digests(UNICODE_VERSION)
     names, ranges = {}, []
     for filename in SOURCES:
-        digest = manifest["files"][filename]["sha256"]
-        for fields in records(data_dir / filename, digest):
+        for fields in records(data_dir / filename, digests[filename]):
             points, name = fields[:2]
             if not re.fullmatch(r"[A-Z0-9 -]+\*?", name):
                 raise ValueError(f"Unexpected name alphabet: {name}")

@@ -1,0 +1,78 @@
+{
+  "tools": {
+    "unicode-verify": {
+      "tool": "slate",
+      "description": "Verify the pinned Unicode data cache offline",
+      "args": ["fs", "sha256", "--check", "--dir", "${envPath:SALTS_UNICODE_DATA_DIR}", "$root/unicode/data/fixtures-17.0.0.sha256"]
+    },
+    "unicode-verify-fixture": {
+      "steps": [
+        { "tool": "slate", "args": ["fs", "sha256", "--check", "--dir", "${envPath:SALTS_UNICODE_DATA_DIR}", "--file", "${env:SALTS_UNICODE_FIXTURE}", "$root/unicode/data/fixtures-17.0.0.sha256"] },
+        { "tool": "slate", "args": ["fs", "touch", "${envPath:SALTS_UNICODE_FIXTURE_STAMP}"] }
+      ]
+    },
+    "unicode-verify-release": {
+      "steps": [
+        {
+          "tool": "python",
+          "args": [
+            "$root/unicode/data/verify_release.py",
+            "--re2c-root", "${envPath:SALTS_BUILD_RE2C_ROOT}",
+            "--normalize-to", "${envPath:SALTS_UNICODE_RELEASE_DIR}/release-inputs"
+          ]
+        },
+        {
+          "tool": "slate",
+          "args": [
+            "fs", "sha256", "--check",
+            "--dir", "${envPath:SALTS_UNICODE_RELEASE_DIR}/release-inputs",
+            "$root/unicode/data/release-17.0.0.sha256"
+          ]
+        },
+        {
+          "tool": "python",
+          "args": [
+            "$root/unicode/data/verify_release.py",
+            "--re2c-root", "${envPath:SALTS_BUILD_RE2C_ROOT}",
+            "--re2c-exe", "${envPath:SALTS_BUILD_RE2C_ROOT}/bin/re2c${host:exe}"
+          ]
+        },
+        { "tool": "slate", "args": ["fs", "touch", "${envPath:SALTS_UNICODE_RELEASE_DIR}/release.verified"] }
+      ]
+    },
+    "unicode-sync": {
+      "description": "Download, verify, unpack, and synchronize pinned Unicode 17.0.0 data",
+      "cwd": "${envPath:SALTS_UNICODE_DATA_DIR}.slate-sync",
+      "steps": [
+        { "tool": "slate", "cwd": "$root", "args": ["fs", "mkdir", "${envPath:SALTS_UNICODE_DATA_DIR}.slate-sync/files"] },
+        { "tool": "curl", "args": ["--output", "UCD-17.0.0.zip", "https://www.unicode.org/Public/17.0.0/ucd/UCD.zip"] },
+        { "tool": "slate", "args": ["fs", "sha256", "--check", "--dir", ".", "$root/unicode/data/UCD-17.0.0.sha256"] },
+        { "tool": "slate", "args": ["fs", "unpack", "UCD-17.0.0.zip", "ucd"] },
+        { "tool": "curl", "args": ["--output", "files/IdnaMappingTable.txt", "https://www.unicode.org/Public/17.0.0/idna/IdnaMappingTable.txt"] },
+        { "tool": "curl", "args": ["--output", "files/IdnaTestV2.txt", "https://www.unicode.org/Public/17.0.0/idna/IdnaTestV2.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/CaseFolding.txt", "files/CaseFolding.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/extracted/DerivedBidiClass.txt", "files/DerivedBidiClass.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/DerivedCoreProperties.txt", "files/DerivedCoreProperties.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/extracted/DerivedJoiningType.txt", "files/DerivedJoiningType.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/extracted/DerivedName.txt", "files/DerivedName.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/DerivedNormalizationProps.txt", "files/DerivedNormalizationProps.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/EastAsianWidth.txt", "files/EastAsianWidth.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/emoji/emoji-data.txt", "files/emoji-data.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/auxiliary/GraphemeBreakProperty.txt", "files/GraphemeBreakProperty.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/auxiliary/GraphemeBreakTest.txt", "files/GraphemeBreakTest.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/LineBreak.txt", "files/LineBreak.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/auxiliary/LineBreakTest.txt", "files/LineBreakTest.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/NameAliases.txt", "files/NameAliases.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/NormalizationTest.txt", "files/NormalizationTest.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/Scripts.txt", "files/Scripts.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/SpecialCasing.txt", "files/SpecialCasing.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/UnicodeData.txt", "files/UnicodeData.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/auxiliary/WordBreakProperty.txt", "files/WordBreakProperty.txt"] },
+        { "tool": "slate", "args": ["fs", "copy-if-different", "ucd/auxiliary/WordBreakTest.txt", "files/WordBreakTest.txt"] },
+        { "tool": "slate", "args": ["fs", "sha256", "--check", "--dir", "files", "$root/unicode/data/fixtures-17.0.0.sha256"] },
+        { "tool": "slate", "args": ["fs", "copy-dir", "files", "${envPath:SALTS_UNICODE_DATA_DIR}"] },
+        { "tool": "unicode-verify" }
+      ]
+    }
+  }
+}

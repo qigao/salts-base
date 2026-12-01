@@ -19,7 +19,8 @@
           ],
           "inputs": [
             "../tools/generate_idna_data.py",
-            "../data/sources.lock.json",
+            "../tools/source_data.py",
+            "../data/fixtures-17.0.0.sha256",
             "../src/idna_data.h",
             "${envPath:SALTS_UNICODE_DATA_DIR}/IdnaMappingTable.txt",
             "${envPath:SALTS_UNICODE_DATA_DIR}/DerivedJoiningType.txt",
@@ -60,7 +61,8 @@
           ],
           "inputs": [
             "../tools/generate_names.py",
-            "../data/sources.lock.json",
+            "../tools/source_data.py",
+            "../data/fixtures-17.0.0.sha256",
             "../src/unicode_names_data.h",
             "${envPath:SALTS_UNICODE_DATA_DIR}/DerivedName.txt",
             "${envPath:SALTS_UNICODE_DATA_DIR}/NameAliases.txt"
@@ -92,20 +94,18 @@
       "preTasks": [
         {
           "name": "verify_fixture",
-          "tool": "python",
+          "tool": "slate",
           "args": [
-            "$moduledir/../data/download.py",
-            "--data-dir",
-            "${envPath:SALTS_UNICODE_DATA_DIR}",
-            "--verify-fixture",
-            "NormalizationTest.txt",
-            "--stamp",
-            "$builddir/gen/unicode/test/NormalizationTest.txt.verified"
+            "env",
+            "--set", "SALTS_UNICODE_DATA_DIR=${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--set", "SALTS_UNICODE_FIXTURE=NormalizationTest.txt",
+            "--set", "SALTS_UNICODE_FIXTURE_STAMP=$builddir/gen/unicode/test/NormalizationTest.txt.verified",
+            "--", "slate", "exec", "--root", "$root", "unicode-verify-fixture"
           ],
           "inputs": [
             "${envPath:SALTS_UNICODE_DATA_DIR}/NormalizationTest.txt",
-            "../data/download.py",
-            "../data/sources.lock.json"
+            "../data/tools.json",
+            "../data/fixtures-17.0.0.sha256"
           ],
           "outputs": [
             "$builddir/gen/unicode/test/NormalizationTest.txt.verified"
@@ -136,20 +136,18 @@
       "preTasks": [
         {
           "name": "verify_fixture",
-          "tool": "python",
+          "tool": "slate",
           "args": [
-            "$moduledir/../data/download.py",
-            "--data-dir",
-            "${envPath:SALTS_UNICODE_DATA_DIR}",
-            "--verify-fixture",
-            "CaseFolding.txt",
-            "--stamp",
-            "$builddir/gen/unicode/test/CaseFolding.txt.verified"
+            "env",
+            "--set", "SALTS_UNICODE_DATA_DIR=${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--set", "SALTS_UNICODE_FIXTURE=CaseFolding.txt",
+            "--set", "SALTS_UNICODE_FIXTURE_STAMP=$builddir/gen/unicode/test/CaseFolding.txt.verified",
+            "--", "slate", "exec", "--root", "$root", "unicode-verify-fixture"
           ],
           "inputs": [
             "${envPath:SALTS_UNICODE_DATA_DIR}/CaseFolding.txt",
-            "../data/download.py",
-            "../data/sources.lock.json"
+            "../data/tools.json",
+            "../data/fixtures-17.0.0.sha256"
           ],
           "outputs": [
             "$builddir/gen/unicode/test/CaseFolding.txt.verified"
@@ -216,20 +214,18 @@
       "preTasks": [
         {
           "name": "verify_fixture",
-          "tool": "python",
+          "tool": "slate",
           "args": [
-            "$moduledir/../data/download.py",
-            "--data-dir",
-            "${envPath:SALTS_UNICODE_DATA_DIR}",
-            "--verify-fixture",
-            "UnicodeData.txt",
-            "--stamp",
-            "$builddir/gen/unicode/test/UnicodeData.txt.verified"
+            "env",
+            "--set", "SALTS_UNICODE_DATA_DIR=${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--set", "SALTS_UNICODE_FIXTURE=UnicodeData.txt",
+            "--set", "SALTS_UNICODE_FIXTURE_STAMP=$builddir/gen/unicode/test/UnicodeData.txt.verified",
+            "--", "slate", "exec", "--root", "$root", "unicode-verify-fixture"
           ],
           "inputs": [
             "${envPath:SALTS_UNICODE_DATA_DIR}/UnicodeData.txt",
-            "../data/download.py",
-            "../data/sources.lock.json"
+            "../data/tools.json",
+            "../data/fixtures-17.0.0.sha256"
           ],
           "outputs": [
             "$builddir/gen/unicode/test/UnicodeData.txt.verified"
@@ -278,20 +274,18 @@
       "preTasks": [
         {
           "name": "verify_fixture",
-          "tool": "python",
+          "tool": "slate",
           "args": [
-            "$moduledir/../data/download.py",
-            "--data-dir",
-            "${envPath:SALTS_UNICODE_DATA_DIR}",
-            "--verify-fixture",
-            "GraphemeBreakTest.txt",
-            "--stamp",
-            "$builddir/gen/unicode/test/GraphemeBreakTest.txt.verified"
+            "env",
+            "--set", "SALTS_UNICODE_DATA_DIR=${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--set", "SALTS_UNICODE_FIXTURE=GraphemeBreakTest.txt",
+            "--set", "SALTS_UNICODE_FIXTURE_STAMP=$builddir/gen/unicode/test/GraphemeBreakTest.txt.verified",
+            "--", "slate", "exec", "--root", "$root", "unicode-verify-fixture"
           ],
           "inputs": [
             "${envPath:SALTS_UNICODE_DATA_DIR}/GraphemeBreakTest.txt",
-            "../data/download.py",
-            "../data/sources.lock.json"
+            "../data/tools.json",
+            "../data/fixtures-17.0.0.sha256"
           ],
           "outputs": [
             "$builddir/gen/unicode/test/GraphemeBreakTest.txt.verified"
@@ -340,20 +334,18 @@
       "preTasks": [
         {
           "name": "verify_fixture",
-          "tool": "python",
+          "tool": "slate",
           "args": [
-            "$moduledir/../data/download.py",
-            "--data-dir",
-            "${envPath:SALTS_UNICODE_DATA_DIR}",
-            "--verify-fixture",
-            "WordBreakTest.txt",
-            "--stamp",
-            "$builddir/gen/unicode/test/WordBreakTest.txt.verified"
+            "env",
+            "--set", "SALTS_UNICODE_DATA_DIR=${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--set", "SALTS_UNICODE_FIXTURE=WordBreakTest.txt",
+            "--set", "SALTS_UNICODE_FIXTURE_STAMP=$builddir/gen/unicode/test/WordBreakTest.txt.verified",
+            "--", "slate", "exec", "--root", "$root", "unicode-verify-fixture"
           ],
           "inputs": [
             "${envPath:SALTS_UNICODE_DATA_DIR}/WordBreakTest.txt",
-            "../data/download.py",
-            "../data/sources.lock.json"
+            "../data/tools.json",
+            "../data/fixtures-17.0.0.sha256"
           ],
           "outputs": [
             "$builddir/gen/unicode/test/WordBreakTest.txt.verified"
@@ -384,20 +376,18 @@
       "preTasks": [
         {
           "name": "verify_fixture",
-          "tool": "python",
+          "tool": "slate",
           "args": [
-            "$moduledir/../data/download.py",
-            "--data-dir",
-            "${envPath:SALTS_UNICODE_DATA_DIR}",
-            "--verify-fixture",
-            "LineBreakTest.txt",
-            "--stamp",
-            "$builddir/gen/unicode/test/LineBreakTest.txt.verified"
+            "env",
+            "--set", "SALTS_UNICODE_DATA_DIR=${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--set", "SALTS_UNICODE_FIXTURE=LineBreakTest.txt",
+            "--set", "SALTS_UNICODE_FIXTURE_STAMP=$builddir/gen/unicode/test/LineBreakTest.txt.verified",
+            "--", "slate", "exec", "--root", "$root", "unicode-verify-fixture"
           ],
           "inputs": [
             "${envPath:SALTS_UNICODE_DATA_DIR}/LineBreakTest.txt",
-            "../data/download.py",
-            "../data/sources.lock.json"
+            "../data/tools.json",
+            "../data/fixtures-17.0.0.sha256"
           ],
           "outputs": [
             "$builddir/gen/unicode/test/LineBreakTest.txt.verified"
@@ -485,20 +475,18 @@
       "preTasks": [
         {
           "name": "verify_fixture",
-          "tool": "python",
+          "tool": "slate",
           "args": [
-            "$moduledir/../data/download.py",
-            "--data-dir",
-            "${envPath:SALTS_UNICODE_DATA_DIR}",
-            "--verify-fixture",
-            "emoji-data.txt",
-            "--stamp",
-            "$builddir/gen/unicode/test/emoji-data.txt.verified"
+            "env",
+            "--set", "SALTS_UNICODE_DATA_DIR=${envPath:SALTS_UNICODE_DATA_DIR}",
+            "--set", "SALTS_UNICODE_FIXTURE=emoji-data.txt",
+            "--set", "SALTS_UNICODE_FIXTURE_STAMP=$builddir/gen/unicode/test/emoji-data.txt.verified",
+            "--", "slate", "exec", "--root", "$root", "unicode-verify-fixture"
           ],
           "inputs": [
             "${envPath:SALTS_UNICODE_DATA_DIR}/emoji-data.txt",
-            "../data/download.py",
-            "../data/sources.lock.json"
+            "../data/tools.json",
+            "../data/fixtures-17.0.0.sha256"
           ],
           "outputs": [
             "$builddir/gen/unicode/test/emoji-data.txt.verified"

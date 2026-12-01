@@ -62,9 +62,9 @@ The generator enforces the source digest as well; `--check` compares its
 recomputed output against the committed table without rewriting it.
 A Unicode data upgrade requires separate qualification and new provenance.
 
-The source is the official Unicode 17.0.0 CaseFolding.txt download listed in
-[data/sources.lock.json](data/sources.lock.json); generated tables are
-immutable and have no runtime fallback. Measure/write uses caller-owned
+The source is the official Unicode 17.0.0 CaseFolding.txt pinned in
+[the data checksum lock](data/fixtures-17.0.0.sha256). Generated tables are
+immutable. Measure/write uses caller-owned
 counted UTF-8, validates first and preserves output on failure.
 
 **This is a joint ABI CI candidate, not a published Salts SDK.** Neither
@@ -124,12 +124,10 @@ trim/XID 整体操作按输入 bytes 为 O(n) 时间、O(1) 额外空间。
 
 ## 构建依赖与数据版本
 
-Unicode 17 的 build-time re2c 属性事实源固定为上游 re2c 4.6 的
-`unicode_properties.re` / `unicode_categories.re`。构建配置使用规范化 LF
-后的 SHA-256 验证两个数据文件（分别为 `56b5f16e…2aa21` 和
-`3d0a3198…5b0689`）。re2c 工具继续来自最新版构建工具包，不固定软件包
-版本；如果未来工具携带 Unicode 18 等不同分类表，将 **fail fast**，
-必须显式升级 Unicode 数据、ABI 版本和官方 conformance 测试，绝不静默漂移。
+Unicode 17 的构建使用 re2c 4.6 的 `unicode_properties.re` 和 `unicode_categories.re`。
+Slate 用 [release 校验锁](data/release-17.0.0.sha256) 验证两个表和已提交的
+`unicode_casefold_data.h`。构建先为校验生成 LF 副本，再检查 re2c 版本至少为 4.6，
+并确认可执行文件解析后的路径位于配置的工具根目录。校验通过后才生成 lexer。
 
 
 从 [主机工具锁](../slates/dependencies/re2c.lock.json) 恢复 re2c，并在

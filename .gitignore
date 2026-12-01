@@ -35,6 +35,9 @@ _ReSharper*
 *.gch
 *.pch
 
+# Python bytecode
+__pycache__/
+
 # Compiled Dynamic libraries
 *.so
 *.dylib

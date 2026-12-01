@@ -105,13 +105,14 @@ jobs:
         with:
           python-version: '3.12'
       - name: Reuse verified download blobs and Unicode data
+        id: inputs-cache
         uses: actions/cache@v4
         with:
           path: |
             build/ci-inputs/blobs
             build/ci-inputs/unicode-data
             build/ci-inputs/python-wheels
-          key: shared-inputs-v3-${{ env.VCPKG_CACHE_VERSION }}-${{ hashFiles('slates/dependencies/*.lock.json', 'unicode/data/sources.lock.json', 'parser/markdown/tests/oracle-requirements.txt', 'build/ci-infrastructure/vcpkg-cache/compiler-contracts/release-obfuscation.json') }}
+          key: shared-inputs-v3-${{ env.VCPKG_CACHE_VERSION }}-${{ hashFiles('slates/dependencies/*.lock.json', 'unicode/data/*.sha256', 'unicode/data/tools.json', 'parser/markdown/tests/oracle-requirements.txt', 'build/ci-infrastructure/vcpkg-cache/compiler-contracts/release-obfuscation.json') }}
           restore-keys: |
             shared-inputs-v3-
       - name: Download locked dependency archives and host-tool packages
@@ -157,10 +158,23 @@ jobs:
               --requirement parser/markdown/tests/oracle-requirements.txt
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - name: Download pinned Unicode inputs
+      - name: Install Slate CLI
+        uses: ./.github/actions/setup-slate
+        with:
+          version: ${{ env.SLATE_VERSION }}
+          rid: linux-x64
+      - name: Synchronize pinned Unicode inputs
+        if: steps.inputs-cache.outputs.cache-hit != 'true'
         run: |
-          $data = [IO.Path]::GetFullPath('build/ci-inputs/unicode-data/17.0.0')
-          & python unicode/data/download.py --download-all --data-dir $data
+          $env:SALTS_UNICODE_DATA_DIR = Join-Path $env:RUNNER_TEMP 'unicode-data/17.0.0'
+          & slate exec unicode-sync
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & slate fs copy-dir $env:SALTS_UNICODE_DATA_DIR build/ci-inputs/unicode-data/17.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify prepared Unicode inputs
+        run: |
+          $env:SALTS_UNICODE_DATA_DIR = [IO.Path]::GetFullPath('build/ci-inputs/unicode-data/17.0.0')
+          & slate exec unicode-verify
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Archive the same infrastructure sources for every runner
         run: |
@@ -344,7 +358,6 @@ jobs:
       VCPKG_TARGET_TRIPLET: ${{ matrix.triplet }}
       QIGAO_PREPARED_INPUTS: ${{ github.workspace }}/build/ci-inputs
       HOST_RID: ${{ matrix.host_rid }}
-      SLATE_RID: ${{ matrix.slate_rid }}
       SLATE_PLATFORM: ${{ matrix.slate_platform }}
       SLATE_COMPILER: ${{ matrix.slate_compiler }}
 
@@ -414,56 +427,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $pkgconfDirectory >> $env:GITHUB_PATH
 
-      - name: Install Slate CLI from qigao/slates-build
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ver = $env:SLATE_VERSION
-          if (-not $ver) { throw 'SLATE_VERSION is required' }
-          $slateRid = $env:SLATE_RID
-          $ext = if ($IsWindows) { 'zip' } else { 'tar.gz' }
-          $archiveName = "slate-$ver-$slateRid.$ext"
-          $baseUrl = "https://github.com/qigao/slates-build/releases/download/v$ver"
-          $downloadDir = (New-Item -ItemType Directory -Path 'build/tools/slate' -Force).FullName
-          $sumsPath = Join-Path $downloadDir 'SHA256SUMS'
-          $archivePath = Join-Path $downloadDir $archiveName
-
-          $curl = if ($IsWindows) { 'curl.exe' } else { 'curl' }
-          & $curl -fsSL "$baseUrl/SHA256SUMS" -o $sumsPath
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          & $curl -fsSL "$baseUrl/$archiveName" -o $archivePath
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $expectedHash = $null
-          foreach ($line in Get-Content -LiteralPath $sumsPath) {
-            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $archiveName) {
-              $expectedHash = $Matches[1].ToLowerInvariant()
-              break
-            }
-          }
-          if (-not $expectedHash) { throw "Missing checksum entry for $archiveName in SHA256SUMS" }
-          $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash.ToLowerInvariant()
-          if ($actualHash -ne $expectedHash) {
-            throw "SHA-256 mismatch for ${archiveName}: expected $expectedHash, got $actualHash"
-          }
-
-          Push-Location $downloadDir
-          try {
-            & tar -xf $archivePath
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
-          }
-
-          $slateBinDir = Join-Path $downloadDir "slate-$ver-$slateRid/bin"
-          $slateName = if ($IsWindows) { 'slate.exe' } else { 'slate' }
-          $slateExe = Join-Path $slateBinDir $slateName
-          if (-not (Test-Path -LiteralPath $slateExe -PathType Leaf)) {
-            throw "Extracted Slate binary not found at $slateExe"
-          }
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value $slateBinDir -Encoding utf8
-          & $slateExe --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install Slate CLI
+        uses: ./.github/actions/setup-slate
+        with:
+          version: ${{ env.SLATE_VERSION }}
+          rid: ${{ matrix.slate_rid }}
 
       - name: Select the released infrastructure helpers and Unicode data
         run: |
@@ -472,7 +440,8 @@ jobs:
           $archive = [IO.Path]::GetFullPath('build/ci-inputs/infrastructure.tar')
           & slate fs unpack $archive build/ci-infrastructure/vcpkg-cache
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item -LiteralPath build/ci-inputs/unicode-data -Destination build/unicode-data -Recurse
+          & slate fs copy-dir build/ci-inputs/unicode-data/17.0.0 build/unicode-data/17.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cacheSource = (Resolve-Path 'build/ci-infrastructure/vcpkg-cache').Path.Replace('\', '/')
           $unicodeDir = (Resolve-Path 'build/unicode-data/17.0.0').Path.Replace('\', '/')
           "VCPKG_CACHE_REPOSITORY_ROOT=$cacheSource" >> $env:GITHUB_ENV

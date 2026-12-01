@@ -2,8 +2,9 @@
 
 import argparse
 import hashlib
-import json
 from pathlib import Path
+
+from source_data import load_fixture_digests
 
 ROOT = Path(__file__).resolve().parents[1]
 UNICODE_VERSION = "17.0.0"
@@ -97,13 +98,11 @@ def main():
     if args.stamp is not None and not args.check:
         parser.error("--stamp requires --check")
 
-    manifest = json.loads((ROOT / "data/sources.lock.json").read_text(encoding="utf-8"))
-    if manifest["version"] != UNICODE_VERSION:
-        raise SystemExit(f"Expected the Unicode {UNICODE_VERSION} source lock")
+    expected = load_fixture_digests(UNICODE_VERSION)
     data = {}
     digests = {}
     for name in INPUTS:
-        digest = manifest["files"][name]["sha256"]
+        digest = expected[name]
         source = args.data_dir / name
         payload = source.read_bytes()
         if hashlib.sha256(payload).hexdigest() != digest:

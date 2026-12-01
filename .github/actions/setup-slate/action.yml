@@ -1,0 +1,66 @@
+name: Set up Slate
+description: Install and verify the selected Slate CLI release
+inputs:
+  version:
+    description: Slate release version without the v prefix
+    required: true
+  rid:
+    description: Slate release host platform and architecture
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Slate CLI from qigao/slates-build
+      shell: pwsh
+      env:
+        SALTS_SLATE_VERSION: ${{ inputs.version }}
+        SALTS_SLATE_RID: ${{ inputs.rid }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $ver = $env:SALTS_SLATE_VERSION
+        if (-not $ver) { throw 'SLATE_VERSION is required' }
+        $slateRid = $env:SALTS_SLATE_RID
+        $ext = if ($IsWindows) { 'zip' } else { 'tar.gz' }
+        $archiveName = "slate-$ver-$slateRid.$ext"
+        $baseUrl = "https://github.com/qigao/slates-build/releases/download/v$ver"
+        $downloadDir = (New-Item -ItemType Directory -Path 'build/tools/slate' -Force).FullName
+        $sumsPath = Join-Path $downloadDir 'SHA256SUMS'
+        $archivePath = Join-Path $downloadDir $archiveName
+
+        $curl = if ($IsWindows) { 'curl.exe' } else { 'curl' }
+        & $curl -fsSL "$baseUrl/SHA256SUMS" -o $sumsPath
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        & $curl -fsSL "$baseUrl/$archiveName" -o $archivePath
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        $expectedHash = $null
+        foreach ($line in Get-Content -LiteralPath $sumsPath) {
+          if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $archiveName) {
+            $expectedHash = $Matches[1].ToLowerInvariant()
+            break
+          }
+        }
+        if (-not $expectedHash) { throw "Missing checksum entry for $archiveName in SHA256SUMS" }
+        $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash.ToLowerInvariant()
+        if ($actualHash -ne $expectedHash) {
+          throw "SHA-256 mismatch for ${archiveName}: expected $expectedHash, got $actualHash"
+        }
+
+        Push-Location $downloadDir
+        try {
+          & tar -xf $archivePath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } finally {
+          Pop-Location
+        }
+
+        $slateBinDir = Join-Path $downloadDir "slate-$ver-$slateRid/bin"
+        $slateName = if ($IsWindows) { 'slate.exe' } else { 'slate' }
+        $slateExe = Join-Path $slateBinDir $slateName
+        if (-not (Test-Path -LiteralPath $slateExe -PathType Leaf)) {
+          throw "Extracted Slate binary not found at $slateExe"
+        }
+        Add-Content -LiteralPath $env:GITHUB_PATH -Value $slateBinDir -Encoding utf8
+        & $slateExe --version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

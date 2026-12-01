@@ -3,6 +3,7 @@
   "include": [
     "slates/Platforms.json",
     "slates/tools.json",
+    "unicode/data/tools.json",
     "slates/env.json",
     "slates/DefaultPreset.json"
   ],
