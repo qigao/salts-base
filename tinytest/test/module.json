@@ -19,7 +19,7 @@
           "deps": ["tinytest"]
         },
         "test": {
-          "namePrefix": "saltscore.native.",
+          "namePrefix": "native.",
           "timeout": 300
         }
       }

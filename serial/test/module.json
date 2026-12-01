@@ -95,7 +95,7 @@
       ],
       "testOnly": true
     },
-    "saltscore_test_serial": {
+    "test_serial": {
       "kind": "executable",
       "sources": {
         "files": [
@@ -109,11 +109,11 @@
         ]
       },
       "test": {
-        "name": "saltscore.serial_original_c11",
+        "name": "serial_original_c11",
         "timeout": 60
       }
     },
-    "saltscore_test_serial_public_abi": {
+    "test_serial_public_abi": {
       "kind": "executable",
       "sources": {
         "files": [
@@ -127,11 +127,11 @@
         ]
       },
       "test": {
-        "name": "saltscore.serial_public_abi",
+        "name": "serial_public_abi",
         "timeout": 60
       }
     },
-    "saltscore_test_fixes": {
+    "test_fixes": {
       "kind": "executable",
       "sources": {
         "files": [
@@ -145,11 +145,11 @@
         ]
       },
       "test": {
-        "name": "saltscore.serial_original_fixes",
+        "name": "serial_original_fixes",
         "timeout": 60
       }
     },
-    "saltscore_test_serial_mock": {
+    "test_serial_mock": {
       "kind": "executable",
       "sources": {
         "files": [
@@ -170,11 +170,11 @@
         }
       },
       "test": {
-        "name": "saltscore.serial_backend_contract",
+        "name": "serial_backend_contract",
         "timeout": 60
       }
     },
-    "saltscore_test_serial_storage": {
+    "test_serial_storage": {
       "kind": "executable",
       "sources": {
         "files": [
@@ -195,11 +195,11 @@
         }
       },
       "test": {
-        "name": "saltscore.serial_storage_ownership",
+        "name": "serial_storage_ownership",
         "timeout": 60
       }
     },
-    "saltscore_serial_pty": {
+    "serial_pty": {
       "kind": "executable",
       "when": {
         "os": [
@@ -225,7 +225,7 @@
         }
       },
       "test": {
-        "name": "saltscore.serial_posix_pty",
+        "name": "serial_posix_pty",
         "timeout": 30
       },
       "variants": [

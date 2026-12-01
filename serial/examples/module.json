@@ -9,7 +9,7 @@
         "port_info.c",
         "send_receive.c"
       ],
-      "namePrefix": "saltscore_serial_example_",
+      "namePrefix": "serial_example_",
       "target": {
         "kind": "executable",
         "testOnly": true,

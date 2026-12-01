@@ -127,7 +127,7 @@ static int scheduler_thread_isolation(void) {
   return first == 0 && second == 0 && coro_current_scheduler() == NULL ? 0 : -1;
 }
 
-static int saltscore_legacy_entry_test_coroutine_c(void) {
+static int legacy_entry_test_coroutine_c(void) {
   int steps = 0;
   coro_t *co = coro_create(manual_entry, &steps, NULL);
   if (co == NULL || !coro_alive(co) || steps != 0) return 1;
@@ -173,7 +173,7 @@ static int saltscore_legacy_entry_test_coroutine_c(void) {
  * surface its exact nonzero result as one registered TinyTest failure. */
 spec("Coroutine scheduler and cancellation") {
   it("preserves the original native exit and lifetime contract") {
-    const int result = saltscore_legacy_entry_test_coroutine_c();
+    const int result = legacy_entry_test_coroutine_c();
     check(result == 0, "original native contract returned %d", result);
   }
 }

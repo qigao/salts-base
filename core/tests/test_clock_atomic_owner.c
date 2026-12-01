@@ -19,7 +19,7 @@ static int worker(void *opaque) {
     }
     return 29;
 }
-static int saltscore_legacy_entry_test_clock_atomic_owner_c(void) {
+static int legacy_entry_test_clock_atomic_owner_c(void) {
     thrd_t threads[WORKERS] = {0};
     int i, result;
     for(i=0;i<WORKERS;i++)
@@ -36,7 +36,7 @@ static int saltscore_legacy_entry_test_clock_atomic_owner_c(void) {
  * surface its exact nonzero result as one registered TinyTest failure. */
 spec("Clock and atomic initialization") {
   it("preserves the original native exit and lifetime contract") {
-    const int result = saltscore_legacy_entry_test_clock_atomic_owner_c();
+    const int result = legacy_entry_test_clock_atomic_owner_c();
     check(result == 0, "original native contract returned %d", result);
   }
 }

@@ -273,16 +273,22 @@ slate test --preset tests --label core
 slate test --preset tests --filter test_ini_
 ```
 
-The benchmark preset registers Core, ASN.1, parser and Unicode benchmarks.
+The benchmark preset registers Core, NativeIO, ASN.1, parser and Unicode benchmarks.
 Use `benchmark-msvc` with `--compiler msvc` for MSVC.
 
 ```sh
 slate test --preset benchmark --label benchmark
 ```
 
+Use the registered test name with `slate test --filter` and the executable
+target with `slate run --target`. For NativeIO, run either command below.
+
+```sh
+slate test --preset benchmark --filter native_io_benchmark
+slate run --preset benchmark --target benchmark_native_io
+```
+
 Benchmark results depend on the compiler, CPU and workload.
-Build an existing standalone benchmark with
-`slate build --preset benchmark --target <name>`.
 
 ## Documentation
 

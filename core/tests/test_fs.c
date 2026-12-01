@@ -9,7 +9,7 @@
 #else
 #include <unistd.h>
 #endif
-static int saltscore_legacy_test_fs_c(void) {
+static int legacy_test_fs_c(void) {
   char tmp[1024] = {0}, path[1400] = {0}, name[120] = {0};
   const char body[] = "salts core fs native\n";
   fs_buf_t input = fs_buf_init((char *)body, sizeof(body) - 1u);
@@ -24,7 +24,7 @@ static int saltscore_legacy_test_fs_c(void) {
   unsigned long pid = (unsigned long)getpid();
 #endif
   if (fs_get_tmpdir(tmp, sizeof(tmp))) return 1;
-  if (snprintf(name, sizeof(name), "saltscore-fs-%lu", pid) < 0) return 2;
+  if (snprintf(name, sizeof(name), "core-fs-%lu", pid) < 0) return 2;
   if (fs_path_join(path, sizeof(path), tmp, name)) return 3;
   if (fs_write_file(path, &input)) return 4;
   if (fs_read_file(path, &output)) return 5;
@@ -53,7 +53,7 @@ static int saltscore_legacy_test_fs_c(void) {
     mmap_group_t group;
     const char *group_paths[1];
 
-    if (snprintf(utf8_name, sizeof(utf8_name), "saltscore-\xE6\xB5\x8B\xE8\xAF\x95-%lu.bin", pid) < 0)
+    if (snprintf(utf8_name, sizeof(utf8_name), "core-fs-\xE6\xB5\x8B\xE8\xAF\x95-%lu.bin", pid) < 0)
       return 14;
     if (fs_path_join(utf8_path, sizeof(utf8_path), tmp, utf8_name)) return 15;
     if (fs_write_file(utf8_path, &input)) return 16;
@@ -101,7 +101,7 @@ static int saltscore_legacy_test_fs_c(void) {
 
 spec("Core real FS root and path exclusion") {
   it("runs all original source assertions and preserves exit status") {
-    const int result = saltscore_legacy_test_fs_c();
+    const int result = legacy_test_fs_c();
     check(result == 0, "original native contract returned %d", result);
   }
 }

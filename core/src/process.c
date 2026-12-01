@@ -941,6 +941,15 @@ static int process_platform_spawn(process_t *process, const process_options_t *o
     if (rc != SALTS_OK) goto cleanup;
   }
 
+  /* Inherited console handles require the child to share the parent's console. */
+  for (size_t i = 0; i < sizeof(inherited_handles) / sizeof(inherited_handles[0]); ++i) {
+    DWORD mode;
+    if (GetConsoleMode(inherited_handles[i], &mode)) {
+      flags &= ~(DWORD)CREATE_NO_WINDOW;
+      break;
+    }
+  }
+
   startup.StartupInfo.hStdInput = inherited_handles[0];
   startup.StartupInfo.hStdOutput = inherited_handles[1];
   startup.StartupInfo.hStdError = inherited_handles[2];

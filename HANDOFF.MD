@@ -13,6 +13,15 @@ Slate 0.1.21 generates SDK metadata from library `install` records. The
 SaltsBase 0.1.13 release used it to stage and verify all 12 CI SDK profiles.
 Windows x64 LLVM-MinGW exported 29 SDK manifests and pkg-config files.
 
+On Windows, a Slate run that prints only its runner status in the terminal
+while redirected output contains TinyTest results points to console inheritance.
+Core's process launcher shares the parent console when a child inherits a
+console standard handle. In a Windows terminal, run
+`slate test --preset tests --filter process_spawn_reap` to exercise the
+console regression and `slate run --preset benchmark --target benchmark_native_io`
+to check TinyTest's benchmark table and colors. Use a Slate binary linked
+against the updated SaltsBase SDK.
+
 The Core SDK removes the public Zstd and regex adapters. Zstd callers must
 link a Zstandard implementation directly. Keeping the bounded regex engine
 in one parser-owned static archive preserves the JSONPath, YPath and XPath
@@ -175,7 +184,7 @@ dashboard and declared license files.
   1,915–2,267 ns/acquisition. [Repeat macOS log](https://github.com/qigao/salts-base/actions/runs/44277383560/job/134709247505).
 
 - For the Darwin timed mutex follow-up, compare the same
-  `saltscore.posix_threads_benchmark` on the old and new providers. The
+  `posix_threads_benchmark` on the old and new providers. The
   `Darwin mutex` rows rotate pthread, plain C11 and timed C11 across four
   repeats and sample acquisition latency. `hold=1` sleeps briefly inside
   every sixteenth critical section. `mixed=1` alternates ordinary and timed
@@ -229,7 +238,7 @@ and successive handoff experiments.
   must attempt ownership before checking the clock again. Otherwise the lock
   can remain free while a second waiter sleeps indefinitely. Exercise a timed
   and an untimed contender on the same held mutex in
-  `saltscore.c11_threads_facade`. The queue guard and user mutex use the same
+  `c11_threads_facade`. The queue guard and user mutex use the same
   acquisition protocol.
 
 ## Windows thread runtime verification on 8cb71f1
@@ -243,7 +252,7 @@ and successive handoff experiments.
   fails the shared restore CLI's absolute-root check.
 - Verification used the restored triplet SDK and selected Python interpreter.
   It ran the full non-benchmark suite and three runs of
-  `saltscore.win_threads_benchmark` for contention measurements.
+  `win_threads_benchmark` for contention measurements.
 - On this x64 host the final non-benchmark run passed 171/171. MSVC x64
   passed six thread tests five times each. Clang-cl x64 passed the same six
   with a temporary MSVC-compatible preset. The Windows ARM64 SDK was absent
