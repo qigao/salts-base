@@ -112,6 +112,7 @@
   "targets": {
     "json_cserde_adapter": {
       "kind": "static",
+      "install": {},
       "sources": {
         "files": [
           "src/json_cserde_reader.c",

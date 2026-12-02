@@ -192,14 +192,13 @@ exports `share/slate/salts/pkg.json` and `lib/pkgconfig/salts.pc`. Set
 
 Add `salts` to the consumer's `private.deps` or `public.deps`. Libraries with
 an `install` record export `share/slate/<target>/pkg.json`, including Unicode,
-Media, Serial, Coroutine, NativeIO, ASN.1, SIMD, URI and TinyTest. Static
-package manifests include their link dependencies. Rebuild
-applications that previously linked the Unicode or Media static archive and
-deploy the matching shared libraries with them. For libraries without a
-package manifest, use the staged headers and library files with the
-platform link dependencies listed in their module manifests. Use a matching
-compiler ABI and build configuration. Make required shared libraries
-available on the application's runtime search path.
+Media, Serial, Coroutine, NativeIO, ASN.1, SIMD, URI and TinyTest.
+Consumers can also import the `cyaml_json_adapter` and
+`json_cserde_adapter` SDK packages. Their static package manifests include
+their parser and serialization link dependencies. Rebuild applications that
+previously linked the Unicode or Media static archive and deploy the matching
+shared libraries with them. Use a matching compiler ABI and build configuration.
+Make required shared libraries available on the application's runtime search path.
 
 With the Slate migration, Core drops the Zstd adapter and the public
 `<core/re.h>` header and symbols. Applications that used the adapter can

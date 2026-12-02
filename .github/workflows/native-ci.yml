@@ -567,8 +567,11 @@ jobs:
           & slate install --preset '${{ matrix.preset_release }}' --platform $env:SLATE_PLATFORM --compiler $env:SLATE_COMPILER `
             --components runtime,dev --prefix $stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Test-Path -LiteralPath (Join-Path $stage 'share/slate/salts/pkg.json') -PathType Leaf)) {
-            throw "Slate $env:SLATE_VERSION did not export the Core SDK manifest."
+          foreach ($target in @('salts', 'cyaml_json_adapter', 'json_cserde_adapter')) {
+            $manifest = Join-Path $stage "share/slate/$target/pkg.json"
+            if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
+              throw "Slate $env:SLATE_VERSION did not export the $target SDK manifest."
+            }
           }
 
       - name: Verify installed Android ELF load alignment

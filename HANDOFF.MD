@@ -13,6 +13,13 @@ Slate 0.1.21 generates SDK metadata from library `install` records. The
 SaltsBase 0.1.13 release used it to stage and verify all 12 CI SDK profiles.
 Windows x64 LLVM-MinGW exported 29 SDK manifests and pkg-config files.
 
+Both parser adapters already installed their headers and archives. Each now
+declares `install` so Slate generates the matching SDK metadata and records
+the static link closure. The Windows LLVM-MinGW release build and
+`slate install --preset release --components runtime,dev` produced both
+manifests. The registered YAML adapter and JSON CSerde reader/writer suites
+passed using the `tests` preset.
+
 On Windows, a Slate run that prints only its runner status in the terminal
 while redirected output contains TinyTest results points to console inheritance.
 Core's process launcher shares the parent console when a child inherits a
