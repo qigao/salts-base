@@ -5,6 +5,7 @@
     "files": ["src/cmd_arger.c", "$builddir/gen/cmd/cmd_arger_gen.c"]
   },
   "install": {
+    "packageDeps": true,
     "headers": [{ "from": "include", "to": "include" }]
   },
   "public": {

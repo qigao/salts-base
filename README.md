@@ -52,7 +52,7 @@ their own headers.
 
 ## Quick start
 
-Build from the repository root with [Slate 0.1.21](https://github.com/qigao/slates-build/releases/tag/v0.1.21),
+Build from the repository root with [Slate 0.1.24](https://github.com/qigao/slates-build/releases/tag/v0.1.24),
 Ninja, Git, Python 3.12+, curl, pkgconf and the compiler for the target
 platform. Slate exports SDK metadata from each library's `install` record.
 For Linux Media system dependencies, see the package installation

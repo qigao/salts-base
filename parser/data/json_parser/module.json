@@ -12,6 +12,7 @@
     ]
   },
   "install": {
+    "packageDeps": true,
     "headers": [
       {
         "from": "include",
@@ -112,7 +113,7 @@
   "targets": {
     "json_cserde_adapter": {
       "kind": "static",
-      "install": {},
+      "install": { "packageDeps": true },
       "sources": {
         "files": [
           "src/json_cserde_reader.c",

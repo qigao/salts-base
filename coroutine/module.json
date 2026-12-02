@@ -10,6 +10,7 @@
     ]
   },
   "install": {
+    "packageDeps": true,
     "headers": [{ "from": "include", "to": "include" }],
     "assets": [{ "from": "$root/vendor/minicoro/LICENSE", "to": "share/licenses/SaltsCore/minicoro" }]
   },
