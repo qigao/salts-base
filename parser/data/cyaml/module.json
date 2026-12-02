@@ -89,6 +89,7 @@
   "targets": {
     "cyaml_json_adapter": {
       "kind": "static",
+      "install": {},
       "sources": {
         "files": [
           "adapter/cyaml_json_adapter.c"
