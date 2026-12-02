@@ -13,6 +13,7 @@
 #endif
 
 enum { PROCESS_TEST_CAPACITY = 32, PROCESS_TEST_TIMEOUT_MS = 6000 };
+enum { STDIN_RACE_WRITES_PER_PRODUCER = 16 };
 static const char *self_path;
 static process_async process;
 static unsigned char output[128], errors[128];
@@ -94,10 +95,14 @@ typedef struct stdin_race_state {
 static int stdin_race_producer(void *arg) {
   stdin_race_state *state = (stdin_race_state *)arg;
   static const unsigned char byte = 'x';
-  while (!atomic_load(&state->stop)) {
+  size_t submitted = 0u;
+  /* Close can succeed only when no write remains pending. Bound the work
+   * admitted by each producer so the owner can reach that state. */
+  while (!atomic_load(&state->stop) && submitted < STDIN_RACE_WRITES_PER_PRODUCER) {
     uint64_t id = 0u;
     const int status = process_async_write_stdin(&process, &byte, 1u, &id);
     if (status == SALTS_OK) {
+      ++submitted;
       atomic_fetch_add(&state->submitted, 1u);
     } else if (status == SALTS_ESHUTDOWN) {
       atomic_fetch_add(&state->shutdown_count, 1u);
@@ -251,7 +256,8 @@ spec("Native asynchronous process streams") {
     while (close_status == SALTS_EBUSY && monotonic_ms() < deadline) {
       size_t progressed = 0u;
       check_equal(process_async_run_ready(&process, 16u, &progressed), SALTS_OK);
-      if (atomic_load(&state.submitted) >= 16u)
+      /* A count above one producer's limit proves both submitted a write. */
+      if (atomic_load(&state.submitted) > STDIN_RACE_WRITES_PER_PRODUCER)
         close_status = process_async_close_stdin(&process);
       if (progressed == 0u && close_status == SALTS_EBUSY) thrd_yield();
     }

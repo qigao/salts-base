@@ -52,6 +52,13 @@ The owner waits for active matches before freeing the handle. The Windows
 LLVM-MinGW and MSVC builds both pass `slate test --filter parser.regex`
 with their native test presets.
 
+The NativeIO MPSC stdin close test could hit its six-second deadline with
+`SALTS_EBUSY` on Linux GCC ARM64 and Linux Clang TSAN. The owner can close
+stdin only after pending writes drain. Bound each producer's submissions
+and wait for writes from both producers before attempting close. The test
+still checks rejection after close. Run the registered
+`slate test --preset tests --filter process_async_test` to check the fixture.
+
 Unicode and Media now have their own shared libraries and SDK manifests.
 Keeping them separate from Core lets a Core-only consumer avoid loading
 Unicode data or native capture dependencies. Their existing public headers
