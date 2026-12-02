@@ -17,6 +17,7 @@
     ]
   },
   "install": {
+    "packageDeps": true,
     "headers": [{ "from": "include", "to": "include" }]
   },
   "public": {
@@ -89,7 +90,7 @@
   "targets": {
     "cyaml_json_adapter": {
       "kind": "static",
-      "install": {},
+      "install": { "packageDeps": true },
       "sources": {
         "files": [
           "adapter/cyaml_json_adapter.c"
