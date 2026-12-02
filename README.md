@@ -200,11 +200,37 @@ previously linked the Unicode or Media static archive and deploy the matching
 shared libraries with them. Use a matching compiler ABI and build configuration.
 Make required shared libraries available on the application's runtime search path.
 
-With the Slate migration, Core drops the Zstd adapter and the public
-`<core/re.h>` header and symbols. Applications that used the adapter can
-link Zstandard directly. JSONPath, YPath and XPath use the parser's internal
-regex engine. Link the staged `salts_parser_regex` archive when manually
-linking those parsers.
+Applications using Zstandard link it directly.
+
+### Bounded regular expressions
+
+JSONPath, YPath, XPath and other consumers share the `salts_parser_regex`
+static SDK. Import `share/slate/salts_parser_regex/pkg.json` from the installed
+Base prefix, depend on `salts_parser_regex` and include
+`<salts_parser/regex.h>`. Consumers migrating from Core's `<core/re.h>` use
+the explicit-length API from this header.
+
+`re_compile_n` copies the pattern and returns an owned, immutable handle.
+Matching borrows the text for the duration of the call and reports byte
+offsets and lengths. Multiple callers can match the same handle with separate
+outputs. The owner calls `re_destroy` after all matching calls return.
+Each call uses explicit limits or the defaults. Invalid patterns, exhausted
+budgets and a valid search with no match have distinct status codes.
+
+```c
+#include <salts_parser/regex.h>
+
+re_status_t find_tag(const char *text, size_t length, re_match_result_t *match) {
+    static const char expression[] = "[A-Z]+";
+    re_t pattern;
+    re_status_t status =
+        re_compile_n(expression, sizeof(expression) - 1, NULL, &pattern);
+    if (status != RE_STATUS_OK) return status;
+    status = re_matchn(pattern, text, length, NULL, match);
+    re_destroy(pattern);
+    return status;
+}
+```
 
 ### Strings and borrowed views
 

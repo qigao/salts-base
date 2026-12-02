@@ -2,7 +2,7 @@
  * parser and limits are shared by the query adapters.
  * The original 25 more detailed TinyTest cases remain in test_re.c.
  */
-#include "regex_internal.h"
+#include <salts_parser/regex.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,7 +16,6 @@ spec("Original bounded regex engine") {
     re_limits_t limits = re_limits_default();
     static const char binary[] = {'x', '\0', 'a', 'a', 'b', 'y'};
     static const char no_match[] = "xxxxxxxxxxxxxxxxxxxx";
-    int matched = -1;
 
     check(limits.struct_size == sizeof(limits));
     check(limits.max_pattern_bytes > 1u);
@@ -36,8 +35,9 @@ spec("Original bounded regex engine") {
     check(re_match_n("a+b", 3u, binary, sizeof(binary), NULL, &result)
             == RE_STATUS_OK);
     check(result.index == 2u && result.length == 3u);
-    check(re_match("(cat|dog)", "xxdogyy", &matched) == 2);
-    check(matched == 3);
+    check(re_match_n("(cat|dog)", 9u, "xxdogyy", 7u, NULL, &result)
+            == RE_STATUS_OK);
+    check(result.index == 2u && result.length == 3u);
 
     limits.max_text_bytes = 4u;
     check(re_match_n("a", 1u, no_match, sizeof(no_match) - 1u,
@@ -48,7 +48,7 @@ spec("Original bounded regex engine") {
 
     check(re_match_n("q", 1u, no_match, sizeof(no_match) - 1u,
                        NULL, &result) == RE_STATUS_NO_MATCH);
-    check(re_compile("*bad") == NULL);
+    check(re_compile_n("*bad", 4u, NULL, &compiled) == RE_STATUS_INVALID_PATTERN);
     check(re_compile_n(NULL, 1u, NULL, &compiled)
             == RE_STATUS_INVALID_ARGUMENT);
     check(compiled == NULL);

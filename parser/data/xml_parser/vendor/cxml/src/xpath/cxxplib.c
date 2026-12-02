@@ -4,7 +4,7 @@
  */
 
 #include "xpath/cxxplib.h"
-#include "regex_internal.h"
+#include <salts_parser/regex.h>
 #include <math.h>
 #include <string.h>
 

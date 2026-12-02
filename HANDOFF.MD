@@ -44,6 +44,14 @@ and its tests. The runtime and dev SDK components must be staged together
 to keep those static link dependencies available. Roll back with a
 matching, previously qualified SDK in a separate prefix.
 
+The parser target now installs the counted API in `<salts_parser/regex.h>`
+and exports `salts_parser_regex/pkg.json`. DataBind uses this package for
+pattern validation and matching. A compiled handle owns a copy of its
+pattern. Matching borrows its input and each call has independent budgets.
+The owner waits for active matches before freeing the handle. The Windows
+LLVM-MinGW and MSVC builds both pass `slate test --filter parser.regex`
+with their native test presets.
+
 Unicode and Media now have their own shared libraries and SDK manifests.
 Keeping them separate from Core lets a Core-only consumer avoid loading
 Unicode data or native capture dependencies. Their existing public headers
