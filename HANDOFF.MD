@@ -13,6 +13,13 @@ Slate 0.1.21 generates SDK metadata from library `install` records. The
 SaltsBase 0.1.13 release used it to stage and verify all 12 CI SDK profiles.
 Windows x64 LLVM-MinGW exported 29 SDK manifests and pkg-config files.
 
+Both parser adapters already installed their headers and archives. Each now
+declares `install` so Slate generates the matching SDK metadata and records
+the static link closure. The Windows LLVM-MinGW release build and
+`slate install --preset release --components runtime,dev` produced both
+manifests. The registered YAML adapter and JSON CSerde reader/writer suites
+passed using the `tests` preset.
+
 On Windows, a Slate run that prints only its runner status in the terminal
 while redirected output contains TinyTest results points to console inheritance.
 Core's process launcher shares the parent console when a child inherits a
@@ -40,6 +47,21 @@ paths. An archive per parser would duplicate the implementation and its
 tests. The runtime and dev SDK components must be staged together to keep
 `libsalts_parser_regex` and `pcre2` runtime libraries available. Roll back
 with a matching, previously qualified SDK in a separate prefix.
+
+The parser target now installs the counted API in `<salts_parser/regex.h>`
+and exports `salts_parser_regex/pkg.json`. DataBind uses this package for
+pattern validation and matching. A compiled handle owns a copy of its
+pattern. Matching borrows its input and each call has independent budgets.
+The owner waits for active matches before freeing the handle. The Windows
+LLVM-MinGW and MSVC builds both pass `slate test --filter parser.regex`
+with their native test presets.
+
+The NativeIO MPSC stdin close test could hit its six-second deadline with
+`SALTS_EBUSY` on Linux GCC ARM64 and Linux Clang TSAN. The owner can close
+stdin only after pending writes drain. Bound each producer's submissions
+and wait for writes from both producers before attempting close. The test
+still checks rejection after close. Run the registered
+`slate test --preset tests --filter process_async_test` to check the fixture.
 
 Unicode and Media now have their own shared libraries and SDK manifests.
 Keeping them separate from Core lets a Core-only consumer avoid loading

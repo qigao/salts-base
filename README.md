@@ -51,7 +51,7 @@ their own headers.
 
 ## Quick start
 
-Build from the repository root with [Slate 0.1.21](https://github.com/qigao/slates-build/releases/tag/v0.1.21),
+Build from the repository root with [Slate 0.1.24](https://github.com/qigao/slates-build/releases/tag/v0.1.24),
 Ninja, Git, Python 3.12+, curl, pkgconf and the compiler for the target
 platform. Slate exports SDK metadata from each library's `install` record.
 For Linux Media system dependencies, see the package installation
@@ -191,20 +191,45 @@ exports `share/slate/salts/pkg.json` and `lib/pkgconfig/salts.pc`. Set
 
 Add `salts` to the consumer's `private.deps` or `public.deps`. Libraries with
 an `install` record export `share/slate/<target>/pkg.json`, including Unicode,
-Media, Serial, Coroutine, NativeIO, ASN.1, SIMD, URI and TinyTest. Static
-package manifests include their link dependencies. Rebuild
-applications that previously linked the Unicode or Media static archive and
-deploy the matching shared libraries with them. For libraries without a
-package manifest, use the staged headers and library files with the
-platform link dependencies listed in their module manifests. Use a matching
-compiler ABI and build configuration. Make required shared libraries
-available on the application's runtime search path.
+Media, Serial, Coroutine, NativeIO, ASN.1, SIMD, URI and TinyTest.
+Consumers can also import the `cyaml_json_adapter` and
+`json_cserde_adapter` SDK packages. Their static package manifests include
+their parser and serialization link dependencies. Rebuild applications that
+previously linked the Unicode or Media static archive and deploy the matching
+shared libraries with them. Use a matching compiler ABI and build configuration.
+Make required shared libraries available on the application's runtime search path.
 
-With the Slate migration, Core drops the Zstd adapter and the public
-`<core/re.h>` header and symbols. Applications that used the adapter can
-link Zstandard directly. JSONPath, YPath and XPath use the parser's internal
-regex engine. Link the staged `salts_parser_regex` archive when manually
-linking those parsers.
+Applications using Zstandard link it directly.
+
+### Bounded regular expressions
+
+JSONPath, YPath, XPath and other consumers share the `salts_parser_regex`
+runtime library. Import `share/slate/salts_parser_regex/pkg.json` from the installed
+Base prefix, depend on `salts_parser_regex` and include
+`<salts_parser/regex.h>`. Consumers migrating from Core's `<core/re.h>` use
+the explicit-length API from this header.
+
+`re_compile_n` copies the pattern and returns an owned, immutable handle.
+Matching borrows the text for the duration of the call and reports byte
+offsets and lengths. Multiple callers can match the same handle with separate
+outputs. The owner calls `re_destroy` after all matching calls return.
+Each call uses explicit limits or the defaults. Invalid patterns, exhausted
+budgets and a valid search with no match have distinct status codes.
+
+```c
+#include <salts_parser/regex.h>
+
+re_status_t find_tag(const char *text, size_t length, re_match_result_t *match) {
+    static const char expression[] = "[A-Z]+";
+    re_t pattern;
+    re_status_t status =
+        re_compile_n(expression, sizeof(expression) - 1, NULL, &pattern);
+    if (status != RE_STATUS_OK) return status;
+    status = re_matchn(pattern, text, length, NULL, match);
+    re_destroy(pattern);
+    return status;
+}
+```
 
 ### Strings and borrowed views
 

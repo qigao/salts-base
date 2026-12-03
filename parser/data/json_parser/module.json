@@ -12,6 +12,7 @@
     ]
   },
   "install": {
+    "packageDeps": true,
     "headers": [
       {
         "from": "include/json_parser.h",
@@ -122,6 +123,7 @@
         ]
       },
       "install": {
+        "packageDeps": true,
         "headers": [
           {
             "from": "include/json_cserde_reader.h",

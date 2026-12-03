@@ -6,7 +6,7 @@
 
 #include <json_parser.h>
 #include "jsonpath_contains.h"
-#include "regex_internal.h"
+#include <salts_parser/regex.h>
 #include "tinytest.h"
 #include <core/scan.h>
 
@@ -64,8 +64,10 @@ suite("regex and contains benchmarks") {
     check_not_null(root);
     regex_program = json_path_compile("$.items[@.name ~ 'alpha'].name");
     contains_program = json_path_compile("$.items[contains(@.name, 'alpha')].name");
-    compiled_class = re_compile("[a-z]lpha");
-    compiled_literal = re_compile("alpha");
+    check_equal(re_compile_n("[a-z]lpha", sizeof("[a-z]lpha") - 1u,
+                             NULL, &compiled_class), RE_STATUS_OK);
+    check_equal(re_compile_n("alpha", sizeof("alpha") - 1u,
+                             NULL, &compiled_literal), RE_STATUS_OK);
     check_not_null(regex_program);
     check_not_null(contains_program);
     check_not_null(compiled_class);

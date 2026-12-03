@@ -13,7 +13,7 @@
 #include <core/scan.h>
 #include <query_vm.h>
 #include <threads/threads.h>
-#include "regex_internal.h"
+#include <salts_parser/regex.h>
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
