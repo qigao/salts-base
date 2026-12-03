@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One strict parser-owner CTest for the original immutable CommonMark/GFM gates.
+"""Strict Slate test for the parser's immutable CommonMark and GFM fixtures.
 
 Required test-only modules: cmarkgfm and mistune; missing packages fail fast.
 No runtime Python parser, no alternate production Markdown grammar.
