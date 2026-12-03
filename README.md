@@ -290,6 +290,19 @@ parsed document and expire when `ini_free()` releases it.
 When migrating from the earlier header layout or symbol names, update includes
 and rebuild consumers together with their dependencies.
 
+## Downstream SDK release notifications
+
+Downstream repositories call the [shared watcher](.github/workflows/check-upstream-sdk.yml)
+hourly. It uses the Blackout Secure Upstream Watcher action to look up the
+latest stable release and compares it with the version the caller records in
+`.env.example`. One release produces at most one Issue in that caller, using
+its GitHub Actions token.
+
+SaltsCNet watches SaltsBase, CMeta watches SaltsCNet, SaltsUtils watches CMeta,
+and CHttp and TurboDB watch SaltsUtils. TurboRaft watches both CHttp and TurboDB.
+An Issue links the upstream release and the current pin. The downstream
+repository's CI qualifies any proposed SDK version change.
+
 ## Testing
 
 List or select tests by name substring or exact label.
