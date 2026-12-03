@@ -25,6 +25,11 @@ static void capture_len_callback(const log_entry_t *entry, void *user_data) {
   callback_count++;
 }
 
+static log_sink_t *make_write_sink(sink_custom_write_fn cb, void *user_data) {
+  sink_custom_opts_t opts = {.write = cb, .user_data = user_data};
+  return sink_custom_create(&opts);
+}
+
 typedef struct {
   tlog_t *logger;
   int burst_count;
@@ -196,15 +201,15 @@ spec("TLog Tests") {
 
     tlog_add_sink(logger, sink_console_create(NULL));
 
-    tlog_set_level(logger, SALTS_LOG_LEVEL_WARN);
+    check_equal(tlog_set_level_ex(logger, SALTS_LOG_LEVEL_WARN), 0);
     check_equal(tlog_get_level(logger), SALTS_LOG_LEVEL_WARN);
     check_equal(tlog_set_level_ex(logger, SALTS_LOG_LEVEL_ERROR), 0);
     check_equal(tlog_get_level(logger), SALTS_LOG_LEVEL_ERROR);
     check_equal(tlog_set_level_ex(logger, (log_level_t)-1), -1);
     check_equal(tlog_get_level(logger), SALTS_LOG_LEVEL_ERROR);
-    tlog_set_level(logger, (log_level_t)(SALTS_LOG_LEVEL_FATAL + 1));
+    check_equal(tlog_set_level_ex(logger, (log_level_t)(SALTS_LOG_LEVEL_FATAL + 1)), -1);
     check_equal(tlog_get_level(logger), SALTS_LOG_LEVEL_ERROR);
-    tlog_set_level(logger, SALTS_LOG_LEVEL_WARN);
+    check_equal(tlog_set_level_ex(logger, SALTS_LOG_LEVEL_WARN), 0);
 
     SALTS_LOG_INFO(logger, "test", "Info (should not appear)");
     SALTS_LOG_WARN(logger, "test", "Warning (should appear)");
@@ -360,7 +365,7 @@ spec("TLog Tests") {
     tlog_t *logger = tlog_create(NULL);
     check_not_null(logger);
 
-    log_sink_t *cb_sink = sink_callback_create(blocking_callback, NULL);
+    log_sink_t *cb_sink = make_write_sink(blocking_callback, NULL);
     check_not_null(cb_sink);
     tlog_add_sink(logger, cb_sink);
 
@@ -383,7 +388,7 @@ spec("TLog Tests") {
     tlog_t *logger = tlog_create(NULL);
     check_not_null(logger);
 
-    log_sink_t *cb_sink = sink_callback_create(test_callback, NULL);
+    log_sink_t *cb_sink = make_write_sink(test_callback, NULL);
     check_not_null(cb_sink);
     tlog_add_sink(logger, cb_sink);
 
@@ -404,7 +409,7 @@ spec("TLog Tests") {
     tlog_t *logger = tlog_create(&config);
     check_not_null(logger);
 
-    log_sink_t *inner = sink_callback_create(count_only_callback, NULL);
+    log_sink_t *inner = make_write_sink(count_only_callback, NULL);
     check_not_null(inner);
     log_sink_t *metrics = sink_metrics_create(inner, SALTS_SINK_OWNED);
     check_not_null(metrics);
@@ -426,7 +431,7 @@ spec("TLog Tests") {
   }
 
   it("should reject metrics snapshots for non-metrics sinks") {
-    log_sink_t *sink = sink_callback_create(count_only_callback, NULL);
+    log_sink_t *sink = make_write_sink(count_only_callback, NULL);
     check_not_null(sink);
 
     sink_metrics_t stats = {0};
@@ -444,7 +449,7 @@ spec("TLog Tests") {
     tlog_t *logger = tlog_create(&config);
     check_not_null(logger);
 
-    log_sink_t *inner = sink_callback_create(count_only_callback, NULL);
+    log_sink_t *inner = make_write_sink(count_only_callback, NULL);
     check_not_null(inner);
     log_sink_t *metrics = sink_metrics_create(inner, SALTS_SINK_OWNED);
     check_not_null(metrics);
@@ -468,7 +473,7 @@ spec("TLog Tests") {
 
   it("should expose sink attributes through accessors") {
     int marker = 7;
-    log_sink_t *sink = sink_callback_create(count_only_callback, NULL);
+    log_sink_t *sink = make_write_sink(count_only_callback, NULL);
     check_not_null(sink);
 
     check_equal(sink_set_min_level(sink, SALTS_LOG_LEVEL_ERROR), 0);
@@ -512,7 +517,7 @@ spec("TLog Tests") {
     tlog_t *logger = tlog_create(&config);
     check_not_null(logger);
 
-    log_sink_t *inner = sink_callback_create(count_only_callback, NULL);
+    log_sink_t *inner = make_write_sink(count_only_callback, NULL);
     check_not_null(inner);
     sink_filter_opts_t opts = SALTS_SINK_FILTER_OPTS_DEFAULT;
     opts.min_level = SALTS_LOG_LEVEL_INFO;
@@ -543,7 +548,7 @@ spec("TLog Tests") {
     check_not_null(logger);
 
     int marker = 11;
-    log_sink_t *inner = sink_callback_create(capture_message_callback, &marker);
+    log_sink_t *inner = make_write_sink(capture_message_callback, &marker);
     check_not_null(inner);
     log_sink_t *format =
         sink_format_create(inner, SALTS_SINK_OWNED, "[{level}] {component}: {message}");
@@ -570,7 +575,7 @@ spec("TLog Tests") {
     };
     check_null(sink_console_create(&console_opts));
 
-    log_sink_t *inner = sink_callback_create(count_only_callback, NULL);
+    log_sink_t *inner = make_write_sink(count_only_callback, NULL);
     check_not_null(inner);
     log_sink_t *format =
         sink_format_create(inner, SALTS_SINK_OWNED, console_opts.pattern);
@@ -619,7 +624,7 @@ spec("TLog Tests") {
     tlog_t *logger = tlog_create(NULL);
     check_not_null(logger);
 
-    log_sink_t *cb_sink = sink_callback_create(source_callback, NULL);
+    log_sink_t *cb_sink = make_write_sink(source_callback, NULL);
     check_not_null(cb_sink);
     tlog_add_sink(logger, cb_sink);
 
@@ -692,6 +697,89 @@ spec("TLog Tests") {
     fs_unlink(rotated_path);
   }
 
+  it("should append without truncating existing file and preserve multi-file rotation") {
+    char base_path[256];
+    char rot1_path[300];
+    char rot2_path[300];
+    char *sep = "/";
+#ifdef _WIN32
+    sep = "\\";
+#endif
+    fs_get_tmpdir(base_path, sizeof(base_path) - 48);
+    strcat(base_path, sep);
+    strcat(base_path, "test_tlog_append_rot.log");
+    snprintf(rot1_path, sizeof(rot1_path), "%s.1", base_path);
+    snprintf(rot2_path, sizeof(rot2_path), "%s.2", base_path);
+
+    fs_unlink(base_path);
+    fs_unlink(rot1_path);
+    fs_unlink(rot2_path);
+
+    {
+      tlog_config_t config = {.min_level = SALTS_LOG_LEVEL_DEBUG};
+      tlog_t *logger = tlog_create(&config);
+      check_not_null(logger);
+      file_sink_opts_t opts = {
+          .path = base_path, .max_size = 0, .max_files = 0, .append = 0, .pattern = "{message}"};
+      log_sink_t *sink = sink_file_create(&opts);
+      check_not_null(sink);
+      tlog_add_sink(logger, sink);
+      SALTS_LOG_INFO(logger, "append", "first-session-line");
+      tlog_flush(logger);
+      tlog_destroy(logger);
+    }
+
+    {
+      tlog_config_t config = {.min_level = SALTS_LOG_LEVEL_DEBUG};
+      tlog_t *logger = tlog_create(&config);
+      check_not_null(logger);
+      file_sink_opts_t opts = {
+          .path = base_path, .max_size = 0, .max_files = 0, .append = 1, .pattern = "{message}"};
+      log_sink_t *sink = sink_file_create(&opts);
+      check_not_null(sink);
+      tlog_add_sink(logger, sink);
+      SALTS_LOG_INFO(logger, "append", "second-session-line");
+      tlog_flush(logger);
+      tlog_destroy(logger);
+    }
+
+    {
+      fs_buf_t content = {0};
+      check_equal(fs_read_file(base_path, &content), 0);
+      check_not_null(content.base);
+      check(strstr(content.base, "first-session-line") != NULL);
+      check(strstr(content.base, "second-session-line") != NULL);
+      fs_buf_free(&content);
+    }
+
+    {
+      tlog_config_t config = {.min_level = SALTS_LOG_LEVEL_DEBUG};
+      tlog_t *logger = tlog_create(&config);
+      check_not_null(logger);
+      file_sink_opts_t opts = {
+          .path = base_path, .max_size = 96, .max_files = 2, .append = 1, .pattern = "{message}"};
+      log_sink_t *sink = sink_file_create(&opts);
+      check_not_null(sink);
+      tlog_add_sink(logger, sink);
+      for (int i = 0; i < 16; i++) {
+        SALTS_LOG_INFOF(logger, "append", "rot2-entry-{:02d}-0123456789abcdef", i);
+      }
+      tlog_flush(logger);
+      tlog_destroy(logger);
+    }
+
+    fs_stat_t st_base = {0}, st_rot1 = {0}, st_rot2 = {0};
+    check_equal(fs_stat(base_path, &st_base), 0);
+    check_equal(fs_stat(rot1_path, &st_rot1), 0);
+    check_equal(fs_stat(rot2_path, &st_rot2), 0);
+    check_greater((size_t)st_rot1.size, 0);
+    check_greater((size_t)st_rot2.size, 0);
+
+    fs_unlink(base_path);
+    fs_unlink(rot1_path);
+    fs_unlink(rot2_path);
+  }
+
   it("should sustain high-volume async logging without pool exhaustion") {
     callback_count = 0;
 
@@ -703,7 +791,7 @@ spec("TLog Tests") {
     tlog_t *logger = tlog_create(&config);
     check_not_null(logger);
 
-    log_sink_t *cb_sink = sink_callback_create(count_only_callback, NULL);
+    log_sink_t *cb_sink = make_write_sink(count_only_callback, NULL);
     check_not_null(cb_sink);
     tlog_add_sink(logger, cb_sink);
 
@@ -740,14 +828,14 @@ spec("TLog Tests") {
 
     it("should log SaltsMQ simulated errors") {
       // Set level to DEBUG so we can see the output
-      tlog_set_level(tlog_get_default(), SALTS_LOG_LEVEL_DEBUG);
+      check_equal(tlog_set_level_ex(tlog_get_default(), SALTS_LOG_LEVEL_DEBUG), 0);
 
       saltsmq_error_t err = SALTSMQ_ERR_CONN_FAILED;
       TLOG_DEBUGF("Error set: {:s} ({:d})", saltsmq_strerror_internal(err),
                   (int)err);
 
       // Restoration
-      tlog_set_level(tlog_get_default(), SALTS_LOG_LEVEL_INFO);
+      check_equal(tlog_set_level_ex(tlog_get_default(), SALTS_LOG_LEVEL_INFO), 0);
     }
   }
 
@@ -758,7 +846,7 @@ spec("TLog Tests") {
     tlog_t *logger = tlog_create(NULL);
     check_not_null(logger);
 
-    log_sink_t *inner = sink_callback_create(capture_len_callback, NULL);
+    log_sink_t *inner = make_write_sink(capture_len_callback, NULL);
     check_not_null(inner);
     log_sink_t *format =
         sink_format_create(inner, SALTS_SINK_OWNED, "[{level}] {message} {time_ms}");
@@ -794,7 +882,7 @@ spec("TLog Tests") {
     check_not_null(logger);
 
     reentrant_sink_ctx_t ctx = {.logger = logger, .burst_count = 1200};
-    log_sink_t *cb_sink = sink_callback_create(reentrant_sink_callback, &ctx);
+    log_sink_t *cb_sink = make_write_sink(reentrant_sink_callback, &ctx);
     check_not_null(cb_sink);
     check_equal(tlog_add_sink(logger, cb_sink), 0);
 

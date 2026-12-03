@@ -23,6 +23,8 @@ cxml_string* new_alloc_cxml_string();
 
 cxml_string new_cxml_string_s(const char *raw);
 
+void cxml_string_reserve(cxml_string *str, unsigned int min_cap);
+
 void cxml_string_append(cxml_string *str, const char *raw, unsigned int len);
 
 void cxml_string_raw_append(cxml_string *str, const char *raw);

@@ -3,7 +3,7 @@
 
 #include <core/api.h>
 
-#include <queue/ring_buffer_spsc.h>
+#include <queue/spsc_ring.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -24,7 +24,7 @@ typedef enum {
 typedef size_t bucket_priority_spsc_value_t;
 
 typedef struct {
-  ring_spsc_t ring;
+  spsc_ring ring;
   uint8_t *storage;
   size_t storage_bytes;
   size_t capacity_entries;
@@ -45,7 +45,7 @@ typedef struct {
  * THREAD SAFETY:
  * - ONE producer thread calls push operations
  * - ONE consumer thread calls pop/peek operations
- * - Lock-free implementation using ring_buffer_spsc
+ * - Lock-free implementation using spsc_ring
  */
 SALTS_API bool bucket_priority_queue_spsc_init(bucket_priority_queue_spsc_t *queue,
                                                size_t capacity_per_bucket);

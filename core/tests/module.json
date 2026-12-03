@@ -379,6 +379,12 @@
       "sources": { "files": ["test_c11_atomics.c"] },
       "private": { "deps": ["salts", "tinytest"] },
       "test": { "name": "c11_atomics_test", "labels": ["core"], "timeout": 30 }
+    },
+    "coroutine_test": {
+      "kind": "executable",
+      "sources": { "files": ["test_coroutine.c"] },
+      "private": { "deps": ["salts", "tinytest"] },
+      "test": { "name": "coroutine", "labels": ["core"], "timeout": 30 }
     }
   }
 }

@@ -12,6 +12,12 @@
 extern "C" {
 #endif
 
+typedef enum {
+    CSV_LEXER_STATE_ROW_START   = 0,
+    CSV_LEXER_STATE_AFTER_FIELD = 1,
+    CSV_LEXER_STATE_AFTER_COMMA = 2,
+} csv_lexer_state_t;
+
 typedef struct {
     int         type;
     const char *value;
@@ -26,6 +32,7 @@ typedef struct {
     const char *marker;
     int         line;
     int         column;
+    int         state;
     char        error[256];
 } csv_lexer_t;
 

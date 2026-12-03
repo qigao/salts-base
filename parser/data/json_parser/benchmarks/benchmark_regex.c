@@ -44,13 +44,6 @@ static char *make_regex_doc(size_t items, size_t name_len, size_t *out_len) {
   return buf;
 }
 
-/* Raise the step budget so no-match scans complete instead of clipping. */
-static re_limits_t big_limits(void) {
-  re_limits_t limits = re_limits_default();
-  limits.max_steps = 100000000ull;
-  return limits;
-}
-
 suite("regex and contains benchmarks") {
   static char *buf;
   static char *doc;
@@ -58,6 +51,8 @@ suite("regex and contains benchmarks") {
   static json_value_t *root;
   static json_path_program_t *regex_program;
   static json_path_program_t *contains_program;
+  static re_t compiled_class;
+  static re_t compiled_literal;
   static const char absent[] = "zzzz";
 
   before_all() {
@@ -69,11 +64,17 @@ suite("regex and contains benchmarks") {
     check_not_null(root);
     regex_program = json_path_compile("$.items[@.name ~ 'alpha'].name");
     contains_program = json_path_compile("$.items[contains(@.name, 'alpha')].name");
+    compiled_class = re_compile("[a-z]lpha");
+    compiled_literal = re_compile("alpha");
     check_not_null(regex_program);
     check_not_null(contains_program);
+    check_not_null(compiled_class);
+    check_not_null(compiled_literal);
   }
 
   after_all() {
+    re_destroy(compiled_literal);
+    re_destroy(compiled_class);
     json_path_program_free(contains_program);
     json_path_program_free(regex_program);
     json_free(root);
@@ -91,15 +92,14 @@ suite("regex and contains benchmarks") {
   }
 
   bench("bounded regex no-match scan") {
-    const re_limits_t limits = big_limits();
-    benchmark_bytes("re ~ [a-z]lpha scalar-loop 64KiB", 200, SCAN_BYTES) {
+    benchmark_bytes("PCRE2 JIT [a-z]lpha 64KiB", 200, SCAN_BYTES) {
       re_match_result_t match = {0};
-      check_equal(re_match_n("[a-z]lpha", 8, buf, SCAN_BYTES, &limits, &match),
+      check_equal(re_matchn(compiled_class, buf, SCAN_BYTES, NULL, &match),
                    RE_STATUS_NO_MATCH);
     }
-    benchmark_bytes("re ~ alpha prefix-skip 64KiB", 200, SCAN_BYTES) {
+    benchmark_bytes("PCRE2 JIT alpha 64KiB", 200, SCAN_BYTES) {
       re_match_result_t match = {0};
-      check_equal(re_match_n("alpha", 5, buf, SCAN_BYTES, &limits, &match),
+      check_equal(re_matchn(compiled_literal, buf, SCAN_BYTES, NULL, &match),
                    RE_STATUS_NO_MATCH);
     }
   }

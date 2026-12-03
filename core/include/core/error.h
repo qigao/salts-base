@@ -103,10 +103,10 @@ typedef struct {
 } result_t;
 
 /** Return human-readable text for SALTS_*, negative errno, or negative Win32 error codes. */
-SALTS_C_API const char *error_code_string(int err);
+SALTS_API const char *error_code_string(int err);
 
 /** Return structured metadata for an error code. */
-SALTS_C_API error_info_t error_info(int err);
+SALTS_API error_info_t error_info(int err);
 
 /**
  * Register a custom error domain.
@@ -115,10 +115,10 @@ SALTS_C_API error_info_t error_info(int err);
  * error_unregister_domain() is called. Domain ids must be in
  * [SALTS_ERROR_CUSTOM_DOMAIN_MIN, SALTS_ERROR_CUSTOM_DOMAIN_MAX].
  */
-SALTS_C_API int error_register_domain(const error_domain_desc_t *domain);
+SALTS_API int error_register_domain(const error_domain_desc_t *domain);
 
 /** Remove a previously registered custom domain. */
-SALTS_C_API int error_unregister_domain(int domain);
+SALTS_API int error_unregister_domain(int domain);
 
 static inline result_t result_ok(void) {
   result_t r;

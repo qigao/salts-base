@@ -1,7 +1,7 @@
 // re2c $INPUT -o $OUTPUT
 /**
  * @file json_lexer.re
- * @brief JSON Lexer using re2c
+ * @brief JSON Lexer using re2c + SIMDe string/whitespace scanning
  *
  * Tokenizes JSON: { } [ ] : , string number true false null
  *
@@ -11,72 +11,198 @@
 #include "json_lexer.h"
 #include "json_grammar_gen.h"
 #include "json_lexer_whitespace.h"
+#include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdio.h>
 
-static inline const char *skip_whitespace(const char *p, const char *end) {
-    return json_skip_rfc_whitespace_simde(p, end);
-}
-
-static inline int has_escape(const char *p, size_t len) {
-    return memchr(p, '\\', len) != NULL;
-}
-
-static double parse_number(const char *start, const char *end) {
-    char buf[64];
-    size_t len = (size_t)(end - start);
-    if (len >= sizeof(buf)) len = sizeof(buf) - 1;
-    memcpy(buf, start, len);
-    buf[len] = '\0';
-    return strtod(buf, NULL);
-}
-
-static int decode_hex4(const char *s) {
-    int val = 0;
-    for (int i = 0; i < 4; i++) {
-        char c = s[i];
-        int d;
-        if (c >= '0' && c <= '9') d = c - '0';
-        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
-        else return -1;
-        val = (val << 4) | d;
+static void json_lexer_compute_location(const char *input, const char *pos,
+                                        int *out_line, int *out_col) {
+    int line = 1;
+    int col = 1;
+    if (input && pos && pos >= input) {
+        for (const char *p = input; p < pos; ++p) {
+            if (*p == '\n') {
+                ++line;
+                col = 1;
+            } else {
+                ++col;
+            }
+        }
     }
-    return val;
+    if (out_line) *out_line = line;
+    if (out_col) *out_col = col;
+}
+
+static void json_lexer_format_char_error(json_lexer_t *lexer, const char *pos,
+                                         const char *prefix) {
+    int line = 1;
+    int col = 1;
+    unsigned char ch = (unsigned char)*pos;
+    json_lexer_compute_location(lexer->input, pos, &line, &col);
+    lexer->line = line;
+    lexer->column = col;
+    if (ch >= 0x20U && ch < 0x7FU) {
+        snprintf(lexer->error, sizeof(lexer->error),
+                 "%s '%c' at line %d, column %d", prefix, (char)ch, line, col);
+    } else {
+        snprintf(lexer->error, sizeof(lexer->error),
+                 "%s 0x%02x at line %d, column %d", prefix, (unsigned int)ch, line, col);
+    }
+}
+
+static bool json_lexer_is_hex4(const char *s) {
+    for (int i = 0; i < 4; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+            return false;
+    }
+    return true;
+}
+
+static int parse_number(const char *start, const char *end, double *out, int *out_is_int) {
+    return json_parse_number_fast(start, (size_t)(end - start), out, out_is_int);
+}
+
+static int json_lexer_scan_string(json_lexer_t *lexer, const char *quote_pos,
+                                  const char *limit, json_token_t *token) {
+    const char *p = quote_pos + 1;
+    int has_escape = 0;
+
+    for (;;) {
+        p = json_scan_unescaped_string_simde(p, limit);
+        if (p >= limit) {
+            int line = 1, col = 1;
+            json_lexer_compute_location(lexer->input, quote_pos, &line, &col);
+            lexer->line = line;
+            lexer->column = col;
+            snprintf(lexer->error, sizeof(lexer->error),
+                     "Unterminated string starting at line %d, column %d", line, col);
+            token->type = 0;
+            lexer->cursor = limit;
+            return -1;
+        }
+        if (*p == '"') {
+            token->type = JSON_TOKEN_STRING;
+            token->value = quote_pos + 1;
+            token->length = (size_t)(p - token->value);
+            token->has_escape = has_escape;
+            lexer->cursor = p + 1;
+            return 1;
+        }
+        if (*p == '\\') {
+            has_escape = 1;
+            ++p;
+            if (p >= limit) {
+                int line = 1, col = 1;
+                json_lexer_compute_location(lexer->input, p - 1, &line, &col);
+                lexer->line = line;
+                lexer->column = col;
+                snprintf(lexer->error, sizeof(lexer->error),
+                         "Incomplete escape sequence at line %d, column %d", line, col);
+                token->type = 0;
+                lexer->cursor = limit;
+                return -1;
+            }
+            switch (*p) {
+                case '"':
+                case '\\':
+                case '/':
+                case 'b':
+                case 'f':
+                case 'n':
+                case 'r':
+                case 't':
+                    ++p;
+                    break;
+                case 'u':
+                    if ((size_t)(limit - p) < 5U || !json_lexer_is_hex4(p + 1)) {
+                        int line = 1, col = 1;
+                        json_lexer_compute_location(lexer->input, p - 1, &line, &col);
+                        lexer->line = line;
+                        lexer->column = col;
+                        snprintf(lexer->error, sizeof(lexer->error),
+                                 "Invalid unicode escape at line %d, column %d", line, col);
+                        token->type = 0;
+                        lexer->cursor = p;
+                        return -1;
+                    }
+                    p += 5;
+                    break;
+                default:
+                    json_lexer_format_char_error(lexer, p, "Invalid escape character");
+                    token->type = 0;
+                    lexer->cursor = p;
+                    return -1;
+            }
+        } else {
+            json_lexer_format_char_error(lexer, p, "Invalid control character in string");
+            token->type = 0;
+            lexer->cursor = p;
+            return -1;
+        }
+    }
 }
 
 int json_lexer_next(json_lexer_t *lexer, json_token_t *token) {
     if (!lexer || !token) return -1;
 
     const char *YYCURSOR = lexer->cursor;
-    const char *YYMARKER;
     const char *YYLIMIT = lexer->limit;
-    const char *token_start;
 
-    token->value = NULL;
-    token->length = 0;
-    token->num_value = 0.0;
-    token->has_escape = 0;
-
-lex_start:
-    YYCURSOR = skip_whitespace(YYCURSOR, YYLIMIT);
-    token_start = YYCURSOR;
-
-    if (YYCURSOR < YYLIMIT && *YYCURSOR == '"') {
-        const char *string_end = json_find_plain_ascii_string_end(YYCURSOR + 1, YYLIMIT);
-        if (string_end) {
-            token->type = JSON_TOKEN_STRING;
-            token->value = YYCURSOR + 1;
-            token->length = (size_t)(string_end - token->value);
-            token->has_escape = 0;
-            lexer->cursor = string_end + 1;
-            return 1;
-        }
+    if (YYCURSOR < YYLIMIT && (unsigned char)*YYCURSOR <= 0x20U) {
+        YYCURSOR = json_skip_rfc_whitespace_simde(YYCURSOR, YYLIMIT);
     }
 
+    if (YYCURSOR >= YYLIMIT) {
+        token->type = 0;
+        lexer->cursor = YYCURSOR;
+        return 0;
+    }
+
+    switch (*YYCURSOR) {
+        case '"':
+            return json_lexer_scan_string(lexer, YYCURSOR, YYLIMIT, token);
+        case '{':
+            token->type = JSON_TOKEN_LBRACE;
+            lexer->cursor = YYCURSOR + 1;
+            return 1;
+        case '}':
+            token->type = JSON_TOKEN_RBRACE;
+            lexer->cursor = YYCURSOR + 1;
+            return 1;
+        case '[':
+            token->type = JSON_TOKEN_LBRACKET;
+            lexer->cursor = YYCURSOR + 1;
+            return 1;
+        case ']':
+            token->type = JSON_TOKEN_RBRACKET;
+            lexer->cursor = YYCURSOR + 1;
+            return 1;
+        case ':':
+            token->type = JSON_TOKEN_COLON;
+            lexer->cursor = YYCURSOR + 1;
+            return 1;
+        case ',':
+            token->type = JSON_TOKEN_COMMA;
+            lexer->cursor = YYCURSOR + 1;
+            return 1;
+        default:
+            break;
+    }
+
+    const char *YYMARKER = YYCURSOR;
+    const char *token_start = YYCURSOR;
+
     /*!re2c
+        re2c:api = custom;
+        re2c:api:style = free-form;
         re2c:define:YYCTYPE = "unsigned char";
+        re2c:define:YYPEEK = "(YYCURSOR < YYLIMIT ? (unsigned char)*YYCURSOR : 0)";
+        re2c:define:YYSKIP = "++YYCURSOR;";
+        re2c:define:YYBACKUP = "YYMARKER = YYCURSOR;";
+        re2c:define:YYRESTORE = "YYCURSOR = YYMARKER;";
+        re2c:define:YYLESSTHAN = "YYLIMIT <= YYCURSOR";
         re2c:yyfill:enable = 0;
         re2c:eof = 0;
 
@@ -86,12 +212,6 @@ lex_start:
         frac    = "." digit+;
         exp     = [eE] [+-]? digit+;
         number  = int frac? exp?;
-
-        hex     = [0-9a-fA-F];
-        escape  = "\\" ["\\/bfnrt];
-        unicode = "\\u" hex{4};
-        char    = [^\x00-\x1f"\\] | escape | unicode;
-        string  = "\"" char* "\"";
 
         // End of input
         $ {
@@ -152,52 +272,40 @@ lex_start:
         // Keywords
         "true" {
             token->type = JSON_TOKEN_TRUE;
-            token->value = token_start;
-            token->length = 4;
             lexer->cursor = YYCURSOR;
             return 1;
         }
 
         "false" {
             token->type = JSON_TOKEN_FALSE;
-            token->value = token_start;
-            token->length = 5;
             lexer->cursor = YYCURSOR;
             return 1;
         }
 
         "null" {
             token->type = JSON_TOKEN_NULL;
-            token->value = token_start;
-            token->length = 4;
-            lexer->cursor = YYCURSOR;
-            return 1;
-        }
-
-        // String (excluding quotes from value)
-        string {
-            token->type = JSON_TOKEN_STRING;
-            token->value = token_start + 1;
-            token->length = (size_t)(YYCURSOR - token_start - 2);
-            token->has_escape = has_escape(token->value, token->length);
             lexer->cursor = YYCURSOR;
             return 1;
         }
 
         // Number
         number {
+            if (parse_number(token_start, YYCURSOR, &token->num_value, &token->has_escape) != 0) {
+                snprintf(lexer->error, sizeof(lexer->error), "Out of memory");
+                token->type = 0;
+                lexer->cursor = YYCURSOR;
+                return -1;
+            }
             token->type = JSON_TOKEN_NUMBER;
             token->value = token_start;
             token->length = (size_t)(YYCURSOR - token_start);
-            token->num_value = parse_number(token_start, YYCURSOR);
             lexer->cursor = YYCURSOR;
             return 1;
         }
 
         // Invalid character
         * {
-            snprintf(lexer->error, sizeof(lexer->error),
-                     "Unexpected character '%c' at line %d", *token_start, lexer->line);
+            json_lexer_format_char_error(lexer, token_start, "Unexpected character");
             token->type = 0;
             lexer->cursor = YYCURSOR;
             return -1;
@@ -209,7 +317,7 @@ void json_lexer_init(json_lexer_t *lexer, const char *input, size_t length) {
     if (!lexer) return;
     lexer->input = input;
     lexer->cursor = input;
-    lexer->limit = input + length;
+    lexer->limit = input ? input + length : NULL;
     lexer->line = 1;
     lexer->column = 1;
     lexer->error[0] = '\0';

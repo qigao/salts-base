@@ -5,8 +5,35 @@
 #include "re_scan.h"
 #include "tinytest.h"
 
+#include <threads/threads.h>
+
 #include <stdint.h>
 #include <string.h>
+
+typedef struct {
+  re_t compiled;
+  int failed;
+} concurrent_regex_ctx_t;
+
+static int concurrent_regex_worker(void *arg) {
+  concurrent_regex_ctx_t *ctx = (concurrent_regex_ctx_t *)arg;
+  int i;
+  for (i = 0; i < 500; ++i) {
+    re_match_result_t hit = {0};
+    re_match_result_t miss = {0};
+    if (re_matchn(ctx->compiled, "item-042", 8, NULL, &hit) != RE_STATUS_OK ||
+        hit.index != 0 || hit.length != 8) {
+      ctx->failed = 1;
+      return 1;
+    }
+    if (re_matchn(ctx->compiled, "item-942", 8, NULL, &miss) != RE_STATUS_NO_MATCH ||
+        miss.index != RE_NPOS) {
+      ctx->failed = 1;
+      return 1;
+    }
+  }
+  return 0;
+}
 
 static void check_match_at(const char *pattern, const char *text, int expected_idx,
                            int expected_len) {
@@ -114,7 +141,7 @@ suite("bounded regex") {
       re_limits_t limits = re_limits_default();
       re_match_result_t match = {0};
       limits.max_steps = 1;
-      check_equal(re_match_n("a", 1, "a", 1, &limits, &match), RE_STATUS_STEP_LIMIT);
+      check_equal(re_match_n("^(a+)+$", 7, "aaaaac", 6, &limits, &match), RE_STATUS_STEP_LIMIT);
       check_equal(match.index, RE_NPOS);
     }
 
@@ -219,13 +246,15 @@ suite("bounded regex") {
     it("keeps braces without a valid interval as literals") {
       check_match_at("a{b}", "a{b}", 0, 4);
       check_match_at("x{", "x{", 0, 2);
+      check_match_at("a{2", "a{2", 0, 3);
+      check_match_at("a{1,2,3}", "a{1,2,3}", 0, 8);
     }
 
-    it("rejects malformed interval quantifiers") {
+    it("rejects malformed quantifiers and character classes") {
       re_limits_t limits = re_limits_default();
       check_equal(re_validate_n("a{2,1}", 6, &limits), RE_STATUS_INVALID_PATTERN);
-      check_equal(re_validate_n("a{2", 3, &limits), RE_STATUS_INVALID_PATTERN);
-      check_equal(re_validate_n("a{1,2,3}", 8, &limits), RE_STATUS_INVALID_PATTERN);
+      check_equal(re_validate_n("[z-a]", 5, &limits), RE_STATUS_INVALID_PATTERN);
+      check_equal(re_validate_n("\\", 1, &limits), RE_STATUS_INVALID_PATTERN);
       check_null(re_compile("a{2,1}"));
     }
 
@@ -250,9 +279,33 @@ suite("bounded regex") {
       check_no_match("^(?![0-9])[a-z]+$", "1abc");
     }
 
-    it("rejects unsupported group prefixes") {
-      check_null(re_compile("(?i)"));
-      check_null(re_compile("(?<name>a)"));
+    it("supports PCRE2 inline flags and named groups while rejecting invalid group syntax") {
+      check_match_at("(?i)^alpha$", "AlPhA", 0, 5);
+      check_match_at("^(?<tag>[a-z]+)-\\k<tag>$", "foo-foo", 0, 7);
+      check_no_match("^(?<tag>[a-z]+)-\\k<tag>$", "foo-bar");
+      check_null(re_compile("(?Q)"));
+      check_null(re_compile("(?<1bad>a)"));
+    }
+
+    it("matches concurrently across threads sharing one compiled JIT handle") {
+      enum { THREAD_COUNT = 4 };
+      thrd_t threads[THREAD_COUNT];
+      concurrent_regex_ctx_t ctxs[THREAD_COUNT];
+      re_t compiled = re_compile("^item-0[0-9]{2}$");
+      int i;
+      check_not_null(compiled);
+      for (i = 0; i < THREAD_COUNT; ++i) {
+        ctxs[i].compiled = compiled;
+        ctxs[i].failed = 0;
+        check_equal(thrd_create(&threads[i], concurrent_regex_worker, &ctxs[i]), thrd_success);
+      }
+      for (i = 0; i < THREAD_COUNT; ++i) {
+        int res = 0;
+        check_equal(thrd_join(threads[i], &res), thrd_success);
+        check_equal(res, 0);
+        check_equal(ctxs[i].failed, 0);
+      }
+      re_destroy(compiled);
     }
   }
 }

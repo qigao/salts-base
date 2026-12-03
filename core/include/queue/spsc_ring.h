@@ -39,10 +39,10 @@ typedef struct spsc_ring {
   size_t mask;
   uint8_t *data;
   SALTS_SPSC_ALIGN64 SALTS_SPSC_ATOMIC_SIZE_T write_pos;
+  size_t pending_wrap_len;
   SALTS_SPSC_ALIGN64 SALTS_SPSC_ATOMIC_SIZE_T read_pos;
   SALTS_SPSC_ALIGN64 SALTS_SPSC_ATOMIC_SIZE_T wrap_pos;
   SALTS_SPSC_ATOMIC_SIZE_T wrap_len;
-  size_t pending_wrap_len;
 } spsc_ring;
 
 SALTS_API bool spsc_ring_init(spsc_ring *ring, uint8_t *storage, size_t size);

@@ -47,7 +47,8 @@
  * format for listing and delivery. */
 typedef enum {
     MF_NATIVE_UNKNOWN = 0,
-    MF_NATIVE_I420,  /* MFVideoFormat_I420 / IYUV / YV12 */
+    MF_NATIVE_I420,  /* MFVideoFormat_I420 / IYUV */
+    MF_NATIVE_YV12,  /* MFVideoFormat_YV12 (Y + V + U) */
     MF_NATIVE_NV12,
     MF_NATIVE_YUY2,
     MF_NATIVE_UYVY,
@@ -59,20 +60,6 @@ typedef enum {
 /* =============================================================================
  * Helper Macros for Media Foundation
  * ============================================================================= */
-
-static inline HRESULT MFSetAttributeSize(IMFAttributes *pAttributes,
-                                          REFGUID guidKey,
-                                          UINT32 unWidth, UINT32 unHeight) {
-    return IMFAttributes_SetUINT64(pAttributes, guidKey,
-                                    ((UINT64)unWidth << 32) | unHeight);
-}
-
-static inline HRESULT MFSetAttributeRatio(IMFAttributes *pAttributes,
-                                           REFGUID guidKey,
-                                           UINT32 unNumerator, UINT32 unDenominator) {
-    return IMFAttributes_SetUINT64(pAttributes, guidKey,
-                                    ((UINT64)unNumerator << 32) | unDenominator);
-}
 
 static inline HRESULT MFGetAttributeSizeLocal(IMFAttributes *pAttributes,
                                                REFGUID guidKey,
@@ -147,7 +134,10 @@ typedef struct {
 struct mf_source_reader_callback_s {
     IMFSourceReaderCallback iface;
     volatile LONG ref_count;
-    PVOID volatile capture;
+    SRWLOCK lock;
+    CONDITION_VARIABLE idle_cv;
+    LONG in_flight;
+    capture_t *capture;
 };
 
 /* =============================================================================
@@ -177,9 +167,11 @@ static int guid_equals(REFGUID lhs, REFGUID rhs) {
 
 static mf_native_format_t mf_subtype_to_native(REFGUID subtype) {
     if (guid_equals(subtype, &MFVideoFormat_I420) ||
-        guid_equals(subtype, &MFVideoFormat_IYUV) ||
-        guid_equals(subtype, &MFVideoFormat_YV12)) {
+        guid_equals(subtype, &MFVideoFormat_IYUV)) {
         return MF_NATIVE_I420;
+    }
+    if (guid_equals(subtype, &MFVideoFormat_YV12)) {
+        return MF_NATIVE_YV12;
     }
     if (guid_equals(subtype, &MFVideoFormat_NV12)) {
         return MF_NATIVE_NV12;
@@ -205,6 +197,7 @@ static mf_native_format_t mf_subtype_to_native(REFGUID subtype) {
 static int mf_native_to_format(mf_native_format_t native) {
     switch (native) {
     case MF_NATIVE_I420:
+    case MF_NATIVE_YV12:
     case MF_NATIVE_YUY2:
     case MF_NATIVE_UYVY:
         return SALTS_VIDEO_CAPTURE_FORMAT_I420;
@@ -311,6 +304,7 @@ static HRESULT mf_configure_video_output(mf_video_capture_ctx_t *ctx) {
     if (native_format == MF_NATIVE_UNKNOWN) return MF_E_INVALIDMEDIATYPE;
     if (ctx->format == SALTS_VIDEO_CAPTURE_FORMAT_I420) {
         if (native_format != MF_NATIVE_I420 &&
+            native_format != MF_NATIVE_YV12 &&
             native_format != MF_NATIVE_NV12 &&
             native_format != MF_NATIVE_YUY2 &&
             native_format != MF_NATIVE_UYVY) {
@@ -553,8 +547,9 @@ static int get_effective_crop(mf_video_capture_ctx_t *ctx, video_crop_t *crop) {
 
     if (crop->x < 0 || crop->y < 0 ||
         crop->width < 2 || crop->height < 2 ||
-        crop->x + crop->width > ctx->width ||
-        crop->y + crop->height > ctx->height) {
+        crop->x > ctx->width || crop->y > ctx->height ||
+        crop->width > ctx->width - crop->x ||
+        crop->height > ctx->height - crop->y) {
         return 0;
     }
 
@@ -685,17 +680,28 @@ static int deliver_video_frame(capture_t *capture,
 
     if (ctx->format != SALTS_VIDEO_CAPTURE_FORMAT_I420) {
         /* MJPEG / RGB24 / BGRA passthrough */
-        capture->video_cb(capture, data, data_len,
+        if (ctx->format == SALTS_VIDEO_CAPTURE_FORMAT_MJPEG) {
+            if (data_len == 0u) return -1;
+            capture->video_cb(capture, data, data_len,
+                              ctx->width, ctx->height,
+                              timestamp, capture->user_data);
+            return 0;
+        }
+        if ((size_t)ctx->width > SIZE_MAX / 4u ||
+            (size_t)ctx->height > (SIZE_MAX / 4u) / (size_t)ctx->width) {
+            return -1;
+        }
+        expected_size = (size_t)ctx->width * (size_t)ctx->height *
+                        (ctx->format == SALTS_VIDEO_CAPTURE_FORMAT_RGB24 ? 3u : 4u);
+        if (data_len < expected_size) return -1;
+        capture->video_cb(capture, data, expected_size,
                           ctx->width, ctx->height,
                           timestamp, capture->user_data);
         return 0;
     }
 
     if (ctx->native_source == MF_NATIVE_I420) {
-        capture->video_cb(capture, data, data_len,
-                          ctx->width, ctx->height,
-                          timestamp, capture->user_data);
-        return 0;
+        return deliver_i420_frame(capture, ctx, data, data_len, timestamp);
     }
 
     y_size = (size_t)ctx->width * (size_t)ctx->height;
@@ -707,6 +713,17 @@ static int deliver_video_frame(capture_t *capture,
     dst_v = dst_u + y_size / 4;
 
     switch (ctx->native_source) {
+    case MF_NATIVE_YV12:
+        expected_size = y_size + y_size / 2;
+        if (data_len < expected_size) return -1;
+        result = I420Copy(data, ctx->width,
+                          data + y_size + y_size / 4, ctx->width / 2,
+                          data + y_size, ctx->width / 2,
+                          dst_y, ctx->width,
+                          dst_u, ctx->width / 2,
+                          dst_v, ctx->width / 2,
+                          ctx->width, ctx->height);
+        break;
     case MF_NATIVE_NV12:
         expected_size = y_size + y_size / 2;
         if (data_len < expected_size) return -1;
@@ -807,15 +824,20 @@ static HRESULT STDMETHODCALLTYPE mf_reader_callback_on_read_sample(
     IMFSample *sample) {
     mf_source_reader_callback_t *callback = CONTAINING_RECORD(
         iface, mf_source_reader_callback_t, iface);
-    capture_t *capture = (capture_t *)InterlockedCompareExchangePointer(
-        &callback->capture, NULL, NULL);
+    capture_t *capture;
     mf_video_capture_ctx_t *ctx;
     HRESULT hr = S_OK;
     (void)stream_index;
 
-    if (!capture) return S_OK;
+    AcquireSRWLockExclusive(&callback->lock);
+    capture = callback->capture;
+    if (!capture || !capture->platform_ctx) {
+        ReleaseSRWLockExclusive(&callback->lock);
+        return S_OK;
+    }
     ctx = (mf_video_capture_ctx_t *)capture->platform_ctx;
-    if (!ctx) return S_OK;
+    callback->in_flight++;
+    ReleaseSRWLockExclusive(&callback->lock);
 
     InterlockedIncrement(&ctx->callbacks_in_flight);
     ResetEvent(ctx->callback_idle_event);
@@ -841,8 +863,8 @@ static HRESULT STDMETHODCALLTYPE mf_reader_callback_on_read_sample(
 
             hr = IMFMediaBuffer_Lock(buffer, &data, NULL, &data_len);
             if (SUCCEEDED(hr)) {
-                deliver_video_frame(capture, ctx, data, data_len,
-                                    (uint64_t)timestamp / 10u);
+                uint64_t ts_us = timestamp > 0 ? (uint64_t)timestamp / 10ULL : 0ULL;
+                deliver_video_frame(capture, ctx, data, data_len, ts_us);
                 IMFMediaBuffer_Unlock(buffer);
             }
             IMFMediaBuffer_Release(buffer);
@@ -867,6 +889,11 @@ done:
     if (InterlockedDecrement(&ctx->callbacks_in_flight) == 0) {
         SetEvent(ctx->callback_idle_event);
     }
+    AcquireSRWLockExclusive(&callback->lock);
+    if (--callback->in_flight == 0) {
+        WakeAllConditionVariable(&callback->idle_cv);
+    }
+    ReleaseSRWLockExclusive(&callback->lock);
     return S_OK;
 }
 
@@ -874,15 +901,15 @@ static HRESULT STDMETHODCALLTYPE mf_reader_callback_on_flush(
     IMFSourceReaderCallback *iface, DWORD stream_index) {
     mf_source_reader_callback_t *callback = CONTAINING_RECORD(
         iface, mf_source_reader_callback_t, iface);
-    capture_t *capture = (capture_t *)InterlockedCompareExchangePointer(
-        &callback->capture, NULL, NULL);
     (void)stream_index;
 
-    if (capture && capture->platform_ctx) {
+    AcquireSRWLockExclusive(&callback->lock);
+    if (callback->capture && callback->capture->platform_ctx) {
         mf_video_capture_ctx_t *ctx =
-            (mf_video_capture_ctx_t *)capture->platform_ctx;
+            (mf_video_capture_ctx_t *)callback->capture->platform_ctx;
         SetEvent(ctx->flush_event);
     }
+    ReleaseSRWLockExclusive(&callback->lock);
     return S_OK;
 }
 
@@ -913,6 +940,9 @@ static mf_source_reader_callback_t *mf_reader_callback_create(
 
     callback->iface.lpVtbl = &mf_reader_callback_vtable;
     callback->ref_count = 1;
+    InitializeSRWLock(&callback->lock);
+    InitializeConditionVariable(&callback->idle_cv);
+    callback->in_flight = 0;
     callback->capture = capture;
     return callback;
 }
@@ -974,12 +1004,16 @@ int capture_list_video_devices(capture_device_t *devices, int max_count) {
             CoTaskMemFree(link);
         }
 
-        IMFActivate_Release(device_list[i]);
         count++;
     }
 
 cleanup:
-    if (device_list) CoTaskMemFree(device_list);
+    if (device_list) {
+        for (UINT32 i = 0; i < device_count; ++i) {
+            IMFActivate_Release(device_list[i]);
+        }
+        CoTaskMemFree(device_list);
+    }
     if (attributes) IMFAttributes_Release(attributes);
     MFShutdown();
 
@@ -988,6 +1022,7 @@ cleanup:
 
 static int mf_video_device_list_modes(
     void *backend_ctx,
+    int standard_fps_only,
     video_native_mode_t *modes,
     size_t capacity,
     size_t *out_count) {
@@ -1079,7 +1114,8 @@ static int mf_video_device_list_modes(
 
             if (mf_media_type_to_native_mode(media_type, type_index, &mode) == 0 &&
                 mode.format >= SALTS_VIDEO_CAPTURE_FORMAT_I420 &&
-                mode.format <= SALTS_VIDEO_CAPTURE_FORMAT_MJPEG) {
+                mode.format <= SALTS_VIDEO_CAPTURE_FORMAT_MJPEG &&
+                (!standard_fps_only || video_mode_is_standard_fps(&mode))) {
                 modes[count++] = mode;
             }
             IMFMediaType_Release(media_type);
@@ -1367,7 +1403,7 @@ const video_backend_ops_t *video_platform_backend(void) {
 void video_capture_set_callback(capture_t *capture,
                                         video_capture_cb cb,
                                         void *user_data) {
-    if (!capture) return;
+    if (!capture || capture->type != SALTS_CAPTURE_TYPE_VIDEO) return;
     capture->video_cb = cb;
     capture->user_data = user_data;
 }
@@ -1648,8 +1684,9 @@ int video_capture_set_crop(capture_t *capture,
 
     if (normalized.x < 0 || normalized.y < 0 ||
         normalized.width < 2 || normalized.height < 2 ||
-        normalized.x + normalized.width > ctx->width ||
-        normalized.y + normalized.height > ctx->height) {
+        normalized.x > ctx->width || normalized.y > ctx->height ||
+        normalized.width > ctx->width - normalized.x ||
+        normalized.height > ctx->height - normalized.y) {
         return SALTS_CAPTURE_ERR_FORMAT;
     }
 
@@ -1750,7 +1787,14 @@ void mf_video_destroy(capture_t *capture) {
     mf_video_stop(capture);
 
     if (ctx->reader_callback) {
-        InterlockedExchangePointer(&ctx->reader_callback->capture, NULL);
+        AcquireSRWLockExclusive(&ctx->reader_callback->lock);
+        ctx->reader_callback->capture = NULL;
+        while (ctx->reader_callback->in_flight != 0) {
+            SleepConditionVariableSRW(&ctx->reader_callback->idle_cv,
+                                      &ctx->reader_callback->lock,
+                                      INFINITE, 0);
+        }
+        ReleaseSRWLockExclusive(&ctx->reader_callback->lock);
     }
     if (ctx->camera_control) IAMCameraControl_Release(ctx->camera_control);
     if (ctx->video_proc_amp) IAMVideoProcAmp_Release(ctx->video_proc_amp);

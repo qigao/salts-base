@@ -905,4 +905,50 @@ suite("bounded XML parser facade") {
         xml_node_list_destroy(&nodes);
         xml_document_destroy(&document);
     }
+
+    it("evaluates numeric XPath predicates, expanded-attribute uniqueness, and post-parse mutation") {
+        static const char xml[] =
+            "<catalog xmlns:a='urn:dup' xmlns:b='urn:dup'>"
+            "  <item id='first' price='9.5'>10</item>"
+            "  <item id='second' price='25.0'>42</item>"
+            "</catalog>";
+        static const char dup_expanded_xml[] =
+            "<r xmlns:a='urn:same' xmlns:b='urn:same' a:key='1' b:key='2'/>";
+        const size_t allocations_before = cxml_test_outstanding_allocations();
+        xml_document document = {0};
+        xml_diagnostic diagnostic = {0};
+        xml_node_list nodes = {0};
+        xml_node root;
+        xml_node added = {0};
+
+        check_equal(xml_parse(&document, dup_expanded_xml,
+                              sizeof(dup_expanded_xml) - 1u, NULL, &diagnostic),
+                    SALTS_XML_MALFORMED);
+        check_null(document.impl);
+        check_equal(cxml_test_outstanding_allocations(), allocations_before);
+
+        check_equal(xml_parse(&document, xml, sizeof(xml) - 1u, NULL, &diagnostic),
+                    SALTS_XML_OK);
+        check_equal(xml_document_xpath_query(
+                        &document, "/catalog/item[@price > 20]", &nodes, NULL, NULL),
+                    QVM_STATUS_OK);
+        check_equal(xml_node_list_size(&nodes), (size_t)1u);
+        check_view(xml_node_text_view(xml_node_list_at(&nodes, 0u)), "42");
+        xml_node_list_destroy(&nodes);
+
+        root = xml_document_root(&document);
+        check_equal(xml_node_child_count(root), (size_t)2u);
+        check_view(xml_attribute_qualified_name(
+                       xml_node_attribute_at(xml_node_child_at(root, 0u), 0u)),
+                   "id");
+        check_view(xml_attribute_qualified_name(
+                       xml_node_attribute_at(xml_node_child_at(root, 0u), 1u)),
+                   "price");
+        check_equal(xml_node_add_element(root, "item", &added), SALTS_XML_OK);
+        check_equal(xml_node_set_text(added, "99"), SALTS_XML_OK);
+        check_equal(xml_node_child_count(root), (size_t)3u);
+        check_view(xml_node_text_view(xml_node_child_at(root, 2u)), "99");
+        xml_document_destroy(&document);
+        check_equal(cxml_test_outstanding_allocations(), allocations_before);
+    }
 }

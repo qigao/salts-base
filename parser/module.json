@@ -1,5 +1,6 @@
 {
   "include": [
+    "asn1/module.json",
     "benchmarks/module.json",
     "binary/module.json",
     "data/module.json", 

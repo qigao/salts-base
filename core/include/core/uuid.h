@@ -45,7 +45,7 @@ typedef unsigned char uuid_t[SALTS_UUID_SIZE];
  * @param out Caller-owned array of SALTS_UUID_SIZE bytes
  * @return 0 on success, SALTS_EINVAL for NULL, negative error on failure
  */
-SALTS_C_API int uuid_v4_generate(uuid_t out);
+SALTS_API int uuid_v4_generate(uuid_t out);
 
 /**
  * Generate an RFC 9562 UUID version 7 using the current Unix millisecond
@@ -56,7 +56,7 @@ SALTS_C_API int uuid_v4_generate(uuid_t out);
  * @param out Caller-owned array of SALTS_UUID_SIZE bytes
  * @return 0 on success, SALTS_EINVAL for NULL, negative error on failure
  */
-SALTS_C_API int uuid_v7_generate(uuid_t out);
+SALTS_API int uuid_v7_generate(uuid_t out);
 
 /**
  * Parse a canonical lowercase or uppercase 8-4-4-4-12 UUID string.
@@ -67,7 +67,7 @@ SALTS_C_API int uuid_v7_generate(uuid_t out);
  * @param out Caller-owned array of SALTS_UUID_SIZE bytes
  * @return 0 on success, SALTS_EINVAL on invalid input
  */
-SALTS_C_API int uuid_parse_text(const char *text, uuid_t out);
+SALTS_API int uuid_parse_text(const char *text, uuid_t out);
 
 /**
  * Format a UUID as a lowercase canonical 8-4-4-4-12 string.
@@ -79,10 +79,10 @@ SALTS_C_API int uuid_parse_text(const char *text, uuid_t out);
  * @param out_size Destination capacity, at least SALTS_UUID_STRING_SIZE
  * @return 0 on success, SALTS_EINVAL or SALTS_ENOSPC on failure
  */
-SALTS_C_API int uuid_format(const uuid_t uuid, char *out, size_t out_size);
+SALTS_API int uuid_format(const uuid_t uuid, char *out, size_t out_size);
 
 /** Compare two borrowed 16-byte arrays; return false if either is NULL. */
-SALTS_C_API bool uuid_equal(const uuid_t left, const uuid_t right);
+SALTS_API bool uuid_equal(const uuid_t left, const uuid_t right);
 
 #ifdef __cplusplus
 }

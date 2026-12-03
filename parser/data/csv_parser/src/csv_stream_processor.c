@@ -59,7 +59,9 @@ typedef enum { COL_RAW = 0, COL_NUMBER, COL_STRING } col_type_t;
 
 typedef struct {
     char       *name;       /* stripped name (without _n/_s suffix) */
+    size_t      name_len;
     char       *raw_name;   /* original header name */
+    size_t      raw_name_len;
     col_type_t  type;
     size_t      index;
 } sp_col_t;
@@ -77,67 +79,34 @@ typedef struct {
     size_t      rhs_str_len;
 } filter_clause_t;
 
-/* ── Growing string store (arena-style, append-only) ──────────────── */
+static const char SP_EMPTY_STR[] = "";
 
-typedef struct str_entry_s {
-    char   *str;
-    struct str_entry_s *next;
-} str_entry_t;
+/* ── Growing columnar string vector ───────────────────────────────── */
 
 typedef struct {
-    mem_buffer_t *rows_buf;   /* rows[row_idx] → linked list of col entries */
-    size_t        row_count;
-    size_t        col_count;
-} str_store_t;
+    const char **data;
+    size_t       len;
+    size_t       cap;
+} svec_t;
 
-static void str_store_init(str_store_t *s, size_t col_count, mem_pool_t *arena) {
-    s->col_count = col_count;
-    s->row_count = 0;
-    s->rows_buf = mem_get_buffer(arena, 256 * sizeof(str_entry_t *));
-    if (s->rows_buf) mem_set_used(s->rows_buf, 0);
-}
-
-static void str_store_push_row(str_store_t *s, const char **fields, const size_t *field_lens,
-                                size_t field_count, bool *col_selected, sp_col_t *cols_meta,
-                                mem_pool_t *arena) {
-    if (!s->rows_buf) return;
-    if (s->rows_buf->used + sizeof(str_entry_t *) > s->rows_buf->capacity) {
-        size_t new_cap = s->rows_buf->capacity * 2;
-        mem_buffer_t *nb = mem_get_buffer(arena, new_cap);
-        if (!nb) return;
-        memcpy(nb->data, s->rows_buf->data, s->rows_buf->used);
-        mem_set_used(nb, s->rows_buf->used);
-        mem_unref(s->rows_buf);
-        s->rows_buf = nb;
+static void svec_push(svec_t *v, const char *s, size_t slen, mem_pool_t *arena) {
+    if (v->len >= v->cap) {
+        size_t new_cap = v->cap ? v->cap + v->cap / 2U : 4096U;
+        const char **nd = MEM_ALLOC_ARRAY(arena, const char *, new_cap);
+        if (!nd) return;
+        if (v->data) memcpy(nd, v->data, v->len * sizeof(const char *));
+        v->data = nd;
+        v->cap = new_cap;
     }
-
-    size_t cols = field_count < s->col_count ? field_count : s->col_count;
-    str_entry_t *entries = MEM_ALLOC_ARRAY(arena, str_entry_t, cols);
-    if (!entries) return;
-
-    for (size_t i = 0; i < cols; i++) {
-        if (!col_selected[i] || cols_meta[i].type != COL_STRING) {
-            entries[i].str = NULL;
-            entries[i].next = NULL;
-            continue;
-        }
-        char *str_ptr = MEM_ALLOC_ARRAY(arena, char, field_lens[i] + 1);
-        if (str_ptr) {
-            memcpy(str_ptr, fields[i], field_lens[i]);
-            str_ptr[field_lens[i]] = '\0';
-        }
-        entries[i].str = str_ptr;
-        entries[i].next = NULL;
+    if (slen == 0) {
+        v->data[v->len++] = SP_EMPTY_STR;
+        return;
     }
-
-    str_entry_t **row_ptr = (str_entry_t **)(s->rows_buf->data + s->rows_buf->used);
-    *row_ptr = entries;
-    mem_set_used(s->rows_buf, s->rows_buf->used + sizeof(str_entry_t *));
-    s->row_count++;
-}
-
-static void str_store_free(str_store_t *s) {
-    if (s->rows_buf) mem_unref(s->rows_buf);
+    char *copy = MEM_ALLOC_ARRAY(arena, char, slen + 1U);
+    if (!copy) return;
+    memcpy(copy, s, slen);
+    copy[slen] = '\0';
+    v->data[v->len++] = copy;
 }
 
 /* ── Growing double vector ────────────────────────────────────────── */
@@ -184,16 +153,19 @@ struct csv_stream_processor_s {
     filter_join_t   *filter_joins;
     size_t          filter_clause_count;
 
-    /* Column selection */
-    char  *select_cols_str;
-    bool  *col_selected;
-    bool   has_col_selection;
+    /* Column selection & active dispatch lists */
+    char   *select_cols_str;
+    bool   *col_selected;
+    bool    has_col_selection;
+    size_t  selected_num_cols[256];
+    size_t  selected_num_count;
+    size_t  selected_str_cols[256];
+    size_t  selected_str_count;
+    size_t  max_needed_col;
 
     /* Result vectors */
     dvec_t *num_vecs;
-
-    /* String store */
-    str_store_t str_store;
+    svec_t *str_vecs;
 
     /* Matched row count */
     size_t match_count;
@@ -402,10 +374,10 @@ static int cmp_bytes(const char *a, size_t alen, const char *b, size_t blen) {
 }
 
 static bool filter_op_eval_str(filter_op_t op, const char *lhs, size_t lhs_len, const char *rhs, size_t rhs_len) {
+    if (op == FILTER_OP_EQ) return lhs_len == rhs_len && (lhs_len == 0 || memcmp(lhs, rhs, lhs_len) == 0);
+    if (op == FILTER_OP_NE) return lhs_len != rhs_len || (lhs_len > 0 && memcmp(lhs, rhs, lhs_len) != 0);
     int c = cmp_bytes(lhs, lhs_len, rhs, rhs_len);
     switch (op) {
-        case FILTER_OP_EQ: return c == 0;
-        case FILTER_OP_NE: return c != 0;
         case FILTER_OP_GT: return c > 0;
         case FILTER_OP_GE: return c >= 0;
         case FILTER_OP_LT: return c < 0;
@@ -416,16 +388,39 @@ static bool filter_op_eval_str(filter_op_t op, const char *lhs, size_t lhs_len, 
 
 static int find_filter_column(const csv_stream_processor_t *p, const char *name, size_t len) {
     for (size_t i = 0; i < p->col_count; i++) {
-        if (p->cols[i].name && strlen(p->cols[i].name) == len &&
+        if (p->cols[i].name && p->cols[i].name_len == len &&
             memcmp(p->cols[i].name, name, len) == 0) {
             return (int)i;
         }
-        if (p->cols[i].raw_name && strlen(p->cols[i].raw_name) == len &&
+        if (p->cols[i].raw_name && p->cols[i].raw_name_len == len &&
             memcmp(p->cols[i].raw_name, name, len) == 0) {
             return (int)i;
         }
     }
     return -1;
+}
+
+static void refresh_active_columns(csv_stream_processor_t *p) {
+    p->selected_num_count = 0;
+    p->selected_str_count = 0;
+    p->max_needed_col = 0;
+    for (size_t i = 0; i < p->col_count && i < 256U; i++) {
+        if (p->col_selected && p->col_selected[i]) {
+            if (p->cols[i].type == COL_NUMBER) {
+                p->selected_num_cols[p->selected_num_count++] = i;
+                p->max_needed_col = i;
+            } else if (p->cols[i].type == COL_STRING) {
+                p->selected_str_cols[p->selected_str_count++] = i;
+                p->max_needed_col = i;
+            }
+        }
+    }
+    if (p->filter_compiled) {
+        for (size_t i = 0; i < p->filter_clause_count; i++) {
+            if (p->filter_clauses[i].col_idx > p->max_needed_col)
+                p->max_needed_col = p->filter_clauses[i].col_idx;
+        }
+    }
 }
 
 static bool compile_filter_plan(csv_stream_processor_t *p) {
@@ -540,6 +535,7 @@ static bool compile_filter_plan(csv_stream_processor_t *p) {
     }
 
     p->filter_compiled = true;
+    refresh_active_columns(p);
     set_error(p, NULL);
     return true;
 }
@@ -549,6 +545,11 @@ static bool eval_filter_plan(const csv_stream_processor_t *p, const char **field
 
     bool result = false;
     for (size_t i = 0; i < p->filter_clause_count; i++) {
+        if (i > 0) {
+            filter_join_t join = p->filter_joins[i - 1];
+            if (join == FILTER_JOIN_AND && !result) continue;
+            if (join == FILTER_JOIN_OR && result) continue;
+        }
         const filter_clause_t *c = &p->filter_clauses[i];
         bool clause_ok;
         if (c->rhs_is_string) {
@@ -559,24 +560,18 @@ static bool eval_filter_plan(const csv_stream_processor_t *p, const char **field
             double lhs = fast_atof(field_ptrs[c->col_idx], field_lens[c->col_idx]);
             clause_ok = filter_op_eval_num(c->op, lhs, c->rhs_num);
         }
-
-        if (i == 0) {
-            result = clause_ok;
-        } else if (p->filter_joins[i - 1] == FILTER_JOIN_AND) {
-            result = result && clause_ok;
-        } else {
-            result = result || clause_ok;
-        }
+        result = clause_ok;
     }
 
     return result;
 }
 
-/* ── Field splitting (simple, no multiline quoted fields) ─────────── */
+/* ── Field splitting (zero-copy spans with escape flag) ──────────── */
 
 typedef struct {
     const char *start;
     size_t      len;
+    bool        has_escapes;
 } field_span_t;
 
 static size_t split_csv_line(const char *line, size_t line_len, char delim, char quote,
@@ -586,33 +581,33 @@ static size_t split_csv_line(const char *line, size_t line_len, char delim, char
     const char *end = line + line_len;
     bool trailing_delim = false;
 
-    if (line_len == 0) return 0;
+    if (line_len == 0 || max_fields == 0) return 0;
 
     while (p < end && count < max_fields) {
         const char *field_start;
         size_t field_len;
+        bool has_esc = false;
         trailing_delim = false;
 
         if (*p == quote) {
-            /* Quoted field */
             p++; /* skip opening quote */
             field_start = p;
             while (p < end) {
                 if (*p == quote) {
                     if (p + 1 < end && *(p + 1) == quote) {
-                        p += 2; /* escaped quote */
+                        has_esc = true;
+                        p += 2;
                     } else {
-                        break; /* closing quote */
+                        break;
                     }
                 } else {
                     p++;
                 }
             }
             field_len = (size_t)(p - field_start);
-            if (p < end && *p == quote) p++; /* skip closing quote */
+            if (p < end && *p == quote) p++;
             if (p < end && *p == delim) { p++; trailing_delim = true; }
         } else {
-            /* Unquoted field */
             field_start = p;
             while (p < end && *p != delim) p++;
             field_len = (size_t)(p - field_start);
@@ -621,13 +616,14 @@ static size_t split_csv_line(const char *line, size_t line_len, char delim, char
 
         out[count].start = field_start;
         out[count].len = field_len;
+        out[count].has_escapes = has_esc;
         count++;
     }
 
-    /* Trailing delimiter → one more empty field */
     if (trailing_delim && count < max_fields) {
-        out[count].start = p;
+        out[count].start = SP_EMPTY_STR;
         out[count].len = 0;
+        out[count].has_escapes = false;
         count++;
     }
 
@@ -661,39 +657,42 @@ static void parse_header(csv_stream_processor_t *p, const char *line, size_t len
     p->num_vecs = MEM_ALLOC_ARRAY(&p->arena, dvec_t, n);
     if (!p->cols || !p->num_vecs) { set_error(p, "OOM in parse_header"); return; }
 
-    /* Note: dvec_t starts zero-initialized due to arena/calloc nature, or we memset */
     memset(p->cols, 0, sizeof(sp_col_t) * n);
     memset(p->num_vecs, 0, sizeof(dvec_t) * n);
 
     for (size_t i = 0; i < n; i++) {
         char *tmp = MEM_ALLOC_ARRAY(&p->arena, char, spans[i].len + 1);
         if (!tmp) { set_error(p, "OOM in parse_header"); return; }
-        size_t flen = unescape_field(spans[i].start, spans[i].len, p->opts.quote, tmp);
+        size_t flen = spans[i].has_escapes
+                          ? unescape_field(spans[i].start, spans[i].len, p->opts.quote, tmp)
+                          : (memcpy(tmp, spans[i].start, spans[i].len),
+                             tmp[spans[i].len] = '\0', spans[i].len);
 
-        /* Trim whitespace */
         char *s = tmp;
         while (flen > 0 && isspace((unsigned char)*s)) { s++; flen--; }
         while (flen > 0 && isspace((unsigned char)s[flen - 1])) flen--;
 
         p->cols[i].raw_name = strndup_c(s, flen);
+        p->cols[i].raw_name_len = flen;
         p->cols[i].index = i;
 
         if (flen >= 2 && ends_with_ci(s, flen, "_n", 2)) {
             p->cols[i].type = COL_NUMBER;
             p->cols[i].name = strndup_c(s, flen - 2);
+            p->cols[i].name_len = flen - 2;
         } else if (flen >= 2 && ends_with_ci(s, flen, "_s", 2)) {
             p->cols[i].type = COL_STRING;
             p->cols[i].name = strndup_c(s, flen - 2);
+            p->cols[i].name_len = flen - 2;
         } else {
             p->cols[i].type = COL_RAW;
             p->cols[i].name = strndup_c(s, flen);
+            p->cols[i].name_len = flen;
         }
     }
 
-    /* Resolve column selection */
     p->col_selected = (bool *)calloc(n, sizeof(bool));
     if (p->has_col_selection && p->select_cols_str) {
-        /* Parse comma-separated names, match against stripped col names */
         char *sel_str = strndup_c(p->select_cols_str, strlen(p->select_cols_str));
         char *tok = sel_str;
         while (tok && *tok) {
@@ -702,17 +701,16 @@ static void parse_header(csv_stream_processor_t *p, const char *line, size_t len
             if (comma) { tok_len = (size_t)(comma - tok); *comma = '\0'; }
             else tok_len = strlen(tok);
 
-            /* Trim whitespace */
             while (tok_len > 0 && *tok == ' ') { tok++; tok_len--; }
             while (tok_len > 0 && tok[tok_len - 1] == ' ') tok_len--;
 
             for (size_t i = 0; i < n; i++) {
-                if (p->cols[i].name && strlen(p->cols[i].name) == tok_len &&
+                if (p->cols[i].name && p->cols[i].name_len == tok_len &&
                     memcmp(p->cols[i].name, tok, tok_len) == 0) {
                     p->col_selected[i] = true;
                     break;
                 }
-                if (p->cols[i].raw_name && strlen(p->cols[i].raw_name) == tok_len &&
+                if (p->cols[i].raw_name && p->cols[i].raw_name_len == tok_len &&
                     memcmp(p->cols[i].raw_name, tok, tok_len) == 0) {
                     p->col_selected[i] = true;
                     break;
@@ -723,21 +721,19 @@ static void parse_header(csv_stream_processor_t *p, const char *line, size_t len
         }
         free(sel_str);
     } else {
-        /* No selection — store all columns */
         for (size_t i = 0; i < n; i++) p->col_selected[i] = true;
     }
-
-    /* Only allocate string store if there are selected string-typed columns */
-    bool has_string_cols = false;
-    for (size_t i = 0; i < n; i++) {
-        if (p->col_selected[i] && p->cols[i].type == COL_STRING) { has_string_cols = true; break; }
-    }
-    str_store_init(&p->str_store, has_string_cols ? n : 0, &p->arena);
 
     if (p->has_filter && p->filter_expr_str) {
         if (!compile_filter_plan(p)) {
             p->filter_compiled = false;
         }
+    }
+    refresh_active_columns(p);
+
+    if (p->selected_str_count > 0) {
+        p->str_vecs = MEM_ALLOC_ARRAY(&p->arena, svec_t, n);
+        if (p->str_vecs) memset(p->str_vecs, 0, sizeof(svec_t) * n);
     }
 
     p->header_parsed = true;
@@ -746,89 +742,84 @@ static void parse_header(csv_stream_processor_t *p, const char *line, size_t len
 /* ── Process one data row ─────────────────────────────────────────── */
 
 static void process_row(csv_stream_processor_t *p, const char *line, size_t len) {
+    if (p->col_count == 0) return;
+
     field_span_t spans[256];
-    size_t n = split_csv_line(line, len, p->opts.delimiter, p->opts.quote, spans, 256);
+    size_t split_limit = p->max_needed_col + 1U;
+    if (split_limit > p->col_count) split_limit = p->col_count;
+    if (split_limit > 256U) split_limit = 256U;
+
+    size_t n = split_csv_line(line, len, p->opts.delimiter, p->opts.quote, spans, split_limit);
     if (n == 0) return;
-
-    size_t cols = n < p->col_count ? n : p->col_count;
-
-    /* Stack buffer — tick/market data rows are always < 2KB.
-     * If this isn't enough, the upstream data is broken. */
-    char buf[2048];
-    size_t total_need = 0;
-    for (size_t i = 0; i < cols; i++) total_need += spans[i].len + 1;
-    for (size_t i = cols; i < p->col_count; i++) total_need += 1;
-    if (total_need > sizeof(buf)) {
-        set_error(p, "row too wide (>2KB) — check upstream data");
-        return;
-    }
 
     const char *field_ptrs[256];
     size_t field_lens[256];
-    size_t offset = 0;
+    char esc_buf[2048];
+    size_t esc_offset = 0;
 
-    for (size_t i = 0; i < cols; i++) {
-        field_lens[i] = unescape_field(spans[i].start, spans[i].len, p->opts.quote, buf + offset);
-        field_ptrs[i] = buf + offset;
-        offset += field_lens[i] + 1;
+    for (size_t i = 0; i < n; i++) {
+        if (!spans[i].has_escapes) {
+            field_ptrs[i] = spans[i].start;
+            field_lens[i] = spans[i].len;
+        } else {
+            if (esc_offset + spans[i].len + 1U > sizeof(esc_buf)) {
+                set_error(p, "row too wide (>2KB) — check upstream data");
+                return;
+            }
+            field_lens[i] = unescape_field(spans[i].start, spans[i].len, p->opts.quote,
+                                           esc_buf + esc_offset);
+            field_ptrs[i] = esc_buf + esc_offset;
+            esc_offset += field_lens[i] + 1U;
+        }
     }
-    for (size_t i = cols; i < p->col_count; i++) {
-        buf[offset] = '\0';
-        field_ptrs[i] = buf + offset;
+    for (size_t i = n; i < split_limit; i++) {
+        field_ptrs[i] = SP_EMPTY_STR;
         field_lens[i] = 0;
-        offset += 1;
     }
 
     if (p->filter_compiled && !eval_filter_plan(p, field_ptrs, field_lens)) {
         return;
     }
 
-    /* Accumulate only selected columns. */
-    for (size_t i = 0; i < p->col_count; i++) {
-        if (!p->col_selected[i]) continue;
-        if (p->cols[i].type == COL_NUMBER) {
-            double val = fast_atof(field_ptrs[i], field_lens[i]);
-            dvec_push(&p->num_vecs[i], val, &p->arena);
-        }
+    for (size_t k = 0; k < p->selected_num_count; k++) {
+        size_t col = p->selected_num_cols[k];
+        double val = fast_atof(field_ptrs[col], field_lens[col]);
+        dvec_push(&p->num_vecs[col], val, &p->arena);
     }
 
-    /* Store strings only for selected string-typed columns */
-    if (p->str_store.col_count > 0)
-        str_store_push_row(&p->str_store, field_ptrs, field_lens, p->col_count, p->col_selected, p->cols, &p->arena);
+    if (p->str_vecs) {
+        for (size_t k = 0; k < p->selected_str_count; k++) {
+            size_t col = p->selected_str_cols[k];
+            svec_push(&p->str_vecs[col], field_ptrs[col], field_lens[col], &p->arena);
+        }
+    }
 
     p->match_count++;
 }
 
-/* ── Process buffered lines ───────────────────────────────────────── */
-
-static void flush_lines(csv_stream_processor_t *p) {
-    while (p->line_len > 0) {
-        /* Find next newline */
-        char *nl = (char *)memchr(p->line_buf, '\n', p->line_len);
-        if (!nl) break;
-
-        size_t row_len = (size_t)(nl - p->line_buf);
-
-        /* Strip \r if present */
-        size_t effective_len = row_len;
-        if (effective_len > 0 && p->line_buf[effective_len - 1] == '\r')
-            effective_len--;
-
-        /* Skip empty lines */
-        if (effective_len > 0) {
-            if (!p->header_parsed) {
-                parse_header(p, p->line_buf, effective_len);
-            } else {
-                process_row(p, p->line_buf, effective_len);
-            }
+static inline void dispatch_line(csv_stream_processor_t *p, const char *line, size_t row_len) {
+    if (row_len > 0 && line[row_len - 1U] == '\r') row_len--;
+    if (row_len > 0) {
+        if (!p->header_parsed) {
+            parse_header(p, line, row_len);
+        } else {
+            process_row(p, line, row_len);
         }
-
-        /* Consume the line + newline */
-        size_t consumed = row_len + 1;
-        p->line_len -= consumed;
-        if (p->line_len > 0)
-            memmove(p->line_buf, p->line_buf + consumed, p->line_len);
     }
+}
+
+static bool ensure_line_buf(csv_stream_processor_t *p, size_t need) {
+    if (need <= p->line_cap) return true;
+    size_t new_cap = p->line_cap ? p->line_cap : 1024U;
+    while (new_cap < need) new_cap *= 2U;
+    char *nb = (char *)realloc(p->line_buf, new_cap);
+    if (!nb) {
+        set_error(p, "OOM in feed");
+        return false;
+    }
+    p->line_buf = nb;
+    p->line_cap = new_cap;
+    return true;
 }
 
 /* ── Public API ───────────────────────────────────────────────────── */
@@ -847,8 +838,8 @@ csv_stream_processor_t *csv_stream_processor_create(const csv_options_t *opts) {
         p->opts = (csv_options_t){ true, ',', '"', true };
     }
 
-    p->line_cap = 65536;
-    p->line_buf = (char *)malloc(p->line_cap); // keep line_buf as simple malloc since we feed chunks dynamically.
+    p->line_cap = 1024U;
+    p->line_buf = (char *)malloc(p->line_cap);
     if (!p->line_buf) { mem_destroy(&p->arena); free(p); return NULL; }
     p->line_len = 0;
 
@@ -865,7 +856,6 @@ void csv_stream_processor_destroy(csv_stream_processor_t *p) {
     free_filter_plan(p);
     free_column_names(p);
 
-    str_store_free(&p->str_store);
     mem_destroy(&p->arena);
     free(p);
 }
@@ -883,7 +873,9 @@ bool csv_stream_processor_set_filter(csv_stream_processor_t *p, const char *expr
     }
 
     if (p->header_parsed) {
-        return compile_filter_plan(p);
+        bool ok = compile_filter_plan(p);
+        refresh_active_columns(p);
+        return ok;
     }
     return true;
 }
@@ -899,39 +891,48 @@ void csv_stream_processor_feed(const char *data, size_t len, void *user_data) {
     csv_stream_processor_t *p = (csv_stream_processor_t *)user_data;
     if (!p || !data || len == 0) return;
 
-    /* Grow line buffer if needed */
-    size_t need = p->line_len + len;
-    if (need > p->line_cap) {
-        size_t new_cap = p->line_cap;
-        while (new_cap < need) new_cap *= 2;
-        char *nb = (char *)realloc(p->line_buf, new_cap);
-        if (!nb) { set_error(p, "OOM in feed"); return; }
-        p->line_buf = nb;
-        p->line_cap = new_cap;
+    /* 1. If a partial line is buffered from the previous chunk, finish it first. */
+    if (p->line_len > 0) {
+        const char *nl = (const char *)memchr(data, '\n', len);
+        if (!nl) {
+            if (!ensure_line_buf(p, p->line_len + len)) return;
+            memcpy(p->line_buf + p->line_len, data, len);
+            p->line_len += len;
+            return;
+        }
+        size_t prefix_len = (size_t)(nl - data);
+        if (!ensure_line_buf(p, p->line_len + prefix_len)) return;
+        if (prefix_len > 0) memcpy(p->line_buf + p->line_len, data, prefix_len);
+        dispatch_line(p, p->line_buf, p->line_len + prefix_len);
+        p->line_len = 0;
+        data += prefix_len + 1U;
+        len -= prefix_len + 1U;
     }
 
-    memcpy(p->line_buf + p->line_len, data, len);
-    p->line_len += len;
+    /* 2. Scan all complete lines zero-copy directly from data. */
+    while (len > 0) {
+        const char *nl = (const char *)memchr(data, '\n', len);
+        if (!nl) break;
+        size_t row_len = (size_t)(nl - data);
+        dispatch_line(p, data, row_len);
+        size_t consumed = row_len + 1U;
+        data += consumed;
+        len -= consumed;
+    }
 
-    flush_lines(p);
+    /* 3. Buffer only the incomplete trailing line fragment (if any). */
+    if (len > 0) {
+        if (!ensure_line_buf(p, len)) return;
+        memcpy(p->line_buf, data, len);
+        p->line_len = len;
+    }
 }
 
 void csv_stream_processor_finish(csv_stream_processor_t *p) {
     if (!p) return;
 
-    /* Process any remaining data without trailing newline */
     if (p->line_len > 0) {
-        size_t effective_len = p->line_len;
-        if (effective_len > 0 && p->line_buf[effective_len - 1] == '\r')
-            effective_len--;
-
-        if (effective_len > 0) {
-            if (!p->header_parsed) {
-                parse_header(p, p->line_buf, effective_len);
-            } else {
-                process_row(p, p->line_buf, effective_len);
-            }
-        }
+        dispatch_line(p, p->line_buf, p->line_len);
         p->line_len = 0;
     }
 }
@@ -953,12 +954,10 @@ size_t csv_stream_processor_col_index(const csv_stream_processor_t *p, const cha
     if (!p || !name) return (size_t)-1;
     size_t name_len = strlen(name);
     for (size_t i = 0; i < p->col_count; i++) {
-        /* Match against stripped name (without _n/_s) */
-        if (p->cols[i].name && strlen(p->cols[i].name) == name_len &&
+        if (p->cols[i].name && p->cols[i].name_len == name_len &&
             memcmp(p->cols[i].name, name, name_len) == 0)
             return i;
-        /* Also match against raw name */
-        if (p->cols[i].raw_name && strlen(p->cols[i].raw_name) == name_len &&
+        if (p->cols[i].raw_name && p->cols[i].raw_name_len == name_len &&
             memcmp(p->cols[i].raw_name, name, name_len) == 0)
             return i;
     }
@@ -977,16 +976,9 @@ const double *csv_stream_processor_col_data(const csv_stream_processor_t *p,
 
 const char *csv_stream_processor_get_str(const csv_stream_processor_t *p,
                                           size_t row, size_t col) {
-    if (!p || row >= p->str_store.row_count || col >= p->str_store.col_count || !p->str_store.rows_buf)
+    if (!p || col >= p->col_count || !p->str_vecs || row >= p->str_vecs[col].len)
         return NULL;
-
-    str_entry_t **rows = (str_entry_t **)p->str_store.rows_buf->data;
-    if (!rows) return NULL;
-
-    str_entry_t *entries = rows[row];
-    if (!entries) return NULL;
-
-    return entries[col].str;
+    return p->str_vecs[col].data[row];
 }
 
 const char *csv_stream_processor_error(const csv_stream_processor_t *p) {

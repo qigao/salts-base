@@ -147,14 +147,17 @@ int fs_watch_publish(fs_watch_impl *impl,
         return SALTS_ESHUTDOWN;
     }
     if (impl->awaiting_rescan || impl->count == impl->capacity) {
+        bool rescan_notify = false;
         ++impl->suppressed;
         if (!impl->awaiting_rescan) {
             impl->awaiting_rescan = true;
             impl->rescan_pending = true;
             impl->rescan_delivered = false;
             ++impl->rescan_required;
+            rescan_notify = fs_watch_prepare_notify_locked(impl);
         }
         sync_mutex_unlock(&impl->gate);
+        fs_watch_notify_prepared(impl, rescan_notify);
         return SALTS_ENOBUFS;
     }
     slot = &impl->slots[impl->tail];

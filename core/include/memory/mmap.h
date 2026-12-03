@@ -70,7 +70,7 @@ typedef struct {
  * @brief Initialize a mmap handle to empty state
  * @param mmap Handle to initialize
  */
-SALTS_C_API void mmap_init(mmap_t *mmap);
+SALTS_API void mmap_init(mmap_t *mmap);
 
 /**
  * @brief Map an entire file into memory
@@ -82,7 +82,7 @@ SALTS_C_API void mmap_init(mmap_t *mmap);
  *
  * @note File must exist. For write access, file must not be empty.
  */
-SALTS_C_API int mmap_open(mmap_t *mmap, const char *path, int access);
+SALTS_API int mmap_open(mmap_t *mmap, const char *path, int access);
 
 /**
  * @brief Map a portion of a file into memory
@@ -97,7 +97,7 @@ SALTS_C_API int mmap_open(mmap_t *mmap, const char *path, int access);
  * @note Offset is automatically aligned to system page boundary.
  *       The returned data pointer accounts for this alignment.
  */
-SALTS_C_API int mmap_open_range(mmap_t *mmap, const char *path,
+SALTS_API int mmap_open_range(mmap_t *mmap, const char *path,
                                     int64_t offset, size_t length, int access);
 
 /**
@@ -112,7 +112,7 @@ SALTS_C_API int mmap_open_range(mmap_t *mmap, const char *path,
  *
  * @note Does NOT take ownership of fd/handle - caller must close it.
  */
-SALTS_C_API int mmap_from_fd(mmap_t *mmap, intptr_t fd,
+SALTS_API int mmap_from_fd(mmap_t *mmap, intptr_t fd,
                                   int64_t offset, size_t length, int access);
 
 /**
@@ -122,7 +122,7 @@ SALTS_C_API int mmap_from_fd(mmap_t *mmap, intptr_t fd,
  * @param async If true, return immediately (async flush)
  * @return 0 on success, negative error code on failure
  */
-SALTS_C_API int mmap_sync(mmap_t *mmap, bool async);
+SALTS_API int mmap_sync(mmap_t *mmap, bool async);
 
 /**
  * @brief Sync a specific range to disk
@@ -133,7 +133,7 @@ SALTS_C_API int mmap_sync(mmap_t *mmap, bool async);
  * @param async If true, return immediately
  * @return 0 on success, negative error code on failure
  */
-SALTS_C_API int mmap_sync_range(mmap_t *mmap, size_t offset,
+SALTS_API int mmap_sync_range(mmap_t *mmap, size_t offset,
                                      size_t length, bool async);
 
 /**
@@ -144,7 +144,7 @@ SALTS_C_API int mmap_sync_range(mmap_t *mmap, size_t offset,
  * @note Safe to call on already-unmapped or uninitialized handle.
  *       Does NOT sync - call mmap_sync() first if needed.
  */
-SALTS_C_API void mmap_unmap(mmap_t *mmap);
+SALTS_API void mmap_unmap(mmap_t *mmap);
 
 /**
  * @brief Close the mapping and release all resources
@@ -153,7 +153,7 @@ SALTS_C_API void mmap_unmap(mmap_t *mmap);
  *
  * @note Calls unmap internally. Safe to call multiple times.
  */
-SALTS_C_API void mmap_close(mmap_t *mmap);
+SALTS_API void mmap_close(mmap_t *mmap);
 
 // =============================================================================
 // Accessors
@@ -192,21 +192,21 @@ static inline void mmap_set(mmap_t *mmap, size_t offset, uint8_t value) {
  * @brief Get system page size
  * @return Page size in bytes
  */
-SALTS_C_API size_t mmap_page_size(void);
+SALTS_API size_t mmap_page_size(void);
 
 /**
  * @brief Calculate number of pages needed for a given size
  * @param size Size in bytes
  * @return Number of pages (rounded up)
  */
-SALTS_C_API size_t mmap_page_count(size_t size);
+SALTS_API size_t mmap_page_count(size_t size);
 
 /**
  * @brief Get number of pages for a mapped region
  * @param mmap Mapping handle
  * @return Number of pages, or 0 if not mapped
  */
-SALTS_C_API size_t mmap_pages(const mmap_t *mmap);
+SALTS_API size_t mmap_pages(const mmap_t *mmap);
 
 /**
  * @brief Advise kernel about access pattern
@@ -217,7 +217,7 @@ SALTS_C_API size_t mmap_pages(const mmap_t *mmap);
  *
  * @note This is a hint only - kernel may ignore it.
  */
-SALTS_C_API int mmap_advise(mmap_t *mmap, mmap_advice_t advice);
+SALTS_API int mmap_advise(mmap_t *mmap, mmap_advice_t advice);
 
 /**
  * @brief Lock mapped pages in physical memory (prevent swapping)
@@ -227,7 +227,7 @@ SALTS_C_API int mmap_advise(mmap_t *mmap, mmap_advice_t advice);
  *
  * @note Requires appropriate privileges on most systems.
  */
-SALTS_C_API int mmap_lock(mmap_t *mmap);
+SALTS_API int mmap_lock(mmap_t *mmap);
 
 /**
  * @brief Unlock mapped pages (allow swapping)
@@ -235,7 +235,7 @@ SALTS_C_API int mmap_lock(mmap_t *mmap);
  * @param mmap Mapping to unlock
  * @return 0 on success, negative error code on failure
  */
-SALTS_C_API int mmap_unlock(mmap_t *mmap);
+SALTS_API int mmap_unlock(mmap_t *mmap);
 
 // =============================================================================
 // Group Mapping (Map multiple files into one contiguous address space)
@@ -254,7 +254,7 @@ typedef struct {
 /**
  * @brief Initialize a group handle
  */
-SALTS_C_API void mmap_group_init(mmap_group_t *group);
+SALTS_API void mmap_group_init(mmap_group_t *group);
 
 /**
  * @brief Map several files into one contiguous block of virtual memory
@@ -268,13 +268,13 @@ SALTS_C_API void mmap_group_init(mmap_group_t *group);
  * @note This is highly efficient for segmented logs or datasets.
  *       The resulting 'group->data' can be treated as one huge array.
  */
-SALTS_C_API int mmap_group_open(mmap_group_t *group, const char **paths,
+SALTS_API int mmap_group_open(mmap_group_t *group, const char **paths,
                                      size_t count, int access);
 
 /**
  * @brief Close all mappings in the group and release the address space
  */
-SALTS_C_API void mmap_group_close(mmap_group_t *group);
+SALTS_API void mmap_group_close(mmap_group_t *group);
 
 // =============================================================================
 // Error codes (negative values)
@@ -295,7 +295,7 @@ SALTS_C_API void mmap_group_close(mmap_group_t *group);
  * @param err Error code
  * @return Human-readable error message
  */
-SALTS_C_API const char *mmap_strerror(int err);
+SALTS_API const char *mmap_strerror(int err);
 
 #ifdef __cplusplus
 }

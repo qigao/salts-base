@@ -3,7 +3,7 @@
  */
 
 #include "serial_internal.h"
-#include <queue/ring_buffer_spsc.h>
+#include <queue/spsc_ring.h>
 #include <core/tstr.h>
 #include <threads/threads.h>
 
@@ -12,6 +12,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 typedef struct serial_base {
   serial_config_t config;
@@ -68,8 +71,8 @@ struct serial_t {
   const serial_backend_ops_t *ops;
   serial_base_t base;
   serial_native_handle_t *handle;
-  ring_spsc_t rx_ring;
-  ring_spsc_t tx_ring;
+  spsc_ring rx_ring;
+  spsc_ring tx_ring;
   uint8_t *rx_storage;
   uint8_t *tx_storage;
   serial_async_t async;
@@ -105,35 +108,48 @@ static serial_result_t publish_size_result(serial_size_result_t result,
   return result.code;
 }
 
-static serial_size_result_t write_ring(ring_spsc_t *ring, const void *buf, size_t count) {
+static uint8_t *acquire_write_chunk(spsc_ring *ring, size_t *count) {
+  size_t chunk = min_size(*count, ring->size - 1);
+  uint8_t *dst = spsc_ring_write_acquire(ring, chunk);
+
+  if (!dst) {
+    const size_t available = spsc_ring_write_available(ring);
+    if (available == 0) return NULL;
+    if (chunk > available) {
+      chunk = available;
+      dst = spsc_ring_write_acquire(ring, chunk);
+    }
+    if (!dst) {
+      /* A one-byte claim stays at the producer's cursor. Use its offset to
+       * bound the whole tail, then replace the probe without publishing data. */
+      dst = spsc_ring_write_acquire(ring, 1);
+      if (!dst) return NULL;
+      const size_t tail = ring->size - (size_t)(dst - ring->data);
+      chunk = min_size(chunk, tail);
+      if (chunk > 1) {
+        spsc_ring_write_release(ring, 0);
+        dst = spsc_ring_write_acquire(ring, chunk);
+      }
+    }
+  }
+
+  *count = chunk;
+  return dst;
+}
+
+static serial_size_result_t write_ring(spsc_ring *ring, const void *buf, size_t count) {
   const uint8_t *src = (const uint8_t *)buf;
   size_t total = 0;
 
   if (!ring || (!buf && count != 0)) return make_size_result(SALTS_SERIAL_INVALID_VALUE, 0);
 
   while (total < count) {
-    size_t chunk = min_size(count - total, ring->size - 1);
-    uint8_t *dst = NULL;
-
-    if (chunk == 0) break;
-
-    dst = ring_spsc_write_acquire(ring, chunk);
-    if (!dst) {
-      const size_t available = ring_spsc_write_available(ring);
-      if (available == 0) break;
-
-      chunk = min_size(chunk, available);
-      dst = ring_spsc_write_acquire(ring, chunk);
-      if (!dst) {
-        chunk = 1;
-        dst = ring_spsc_write_acquire(ring, chunk);
-      }
-    }
-
+    size_t chunk = count - total;
+    uint8_t *dst = acquire_write_chunk(ring, &chunk);
     if (!dst) break;
 
     memcpy(dst, src + total, chunk);
-    ring_spsc_write_release(ring, chunk);
+    spsc_ring_write_release(ring, chunk);
     total += chunk;
   }
 
@@ -141,7 +157,7 @@ static serial_size_result_t write_ring(ring_spsc_t *ring, const void *buf, size_
                           total);
 }
 
-static serial_size_result_t read_ring(ring_spsc_t *ring, void *buf, size_t count) {
+static serial_size_result_t read_ring(spsc_ring *ring, void *buf, size_t count) {
   uint8_t *dst = (uint8_t *)buf;
   size_t total = 0;
 
@@ -149,14 +165,14 @@ static serial_size_result_t read_ring(ring_spsc_t *ring, void *buf, size_t count
 
   while (total < count) {
     size_t available = 0;
-    uint8_t *src = ring_spsc_read_acquire(ring, &available);
+    uint8_t *src = spsc_ring_read_acquire(ring, &available);
     size_t chunk = 0;
 
     if (!src || available == 0) break;
 
     chunk = min_size(count - total, available);
     memcpy(dst + total, src, chunk);
-    ring_spsc_read_release(ring, chunk);
+    spsc_ring_read_release(ring, chunk);
     total += chunk;
   }
 
@@ -180,7 +196,6 @@ static void wake_worker(serial_t *serial) {
 }
 
 static int pump_rx_once(serial_t *serial) {
-  size_t write_available;
   size_t chunk;
   uint8_t *dst;
   serial_result_t res;
@@ -188,16 +203,9 @@ static int pump_rx_once(serial_t *serial) {
 
   if (!serial || !serial->handle) return 0;
 
-  write_available = ring_spsc_write_available(&serial->rx_ring);
-  if (write_available == 0) return 0;
-
-  chunk = min_size(write_available, serial->base.config.io_chunk_size);
-  dst = ring_spsc_write_acquire(&serial->rx_ring, chunk);
-  if (!dst) {
-    chunk = 1;
-    dst = ring_spsc_write_acquire(&serial->rx_ring, chunk);
-    if (!dst) return 0;
-  }
+  chunk = serial->base.config.io_chunk_size;
+  dst = acquire_write_chunk(&serial->rx_ring, &chunk);
+  if (!dst) return 0;
 
   res = serial->ops->nonblocking_read(serial->handle, dst, chunk, &bytes_read);
   if (res != SALTS_SERIAL_OK) {
@@ -206,7 +214,7 @@ static int pump_rx_once(serial_t *serial) {
   }
   if (bytes_read == 0) return 0;
 
-  ring_spsc_write_release(&serial->rx_ring, bytes_read);
+  spsc_ring_write_release(&serial->rx_ring, bytes_read);
   return 1;
 }
 
@@ -219,7 +227,7 @@ static int pump_tx_once(serial_t *serial) {
 
   if (!serial || !serial->handle) return 0;
 
-  src = ring_spsc_read_acquire(&serial->tx_ring, &available);
+  src = spsc_ring_read_acquire(&serial->tx_ring, &available);
   if (!src || available == 0) return 0;
 
   chunk = min_size(available, serial->base.config.io_chunk_size);
@@ -230,7 +238,7 @@ static int pump_tx_once(serial_t *serial) {
   }
   if (bytes_written == 0) return 0;
 
-  ring_spsc_read_release(&serial->tx_ring, bytes_written);
+  spsc_ring_read_release(&serial->tx_ring, bytes_written);
   return 1;
 }
 
@@ -424,8 +432,17 @@ serial_result_t serial_create(serial_t **serial,
     }
   }
 
-  instance = (serial_t *)calloc(1, sizeof(*instance));
+  /* The embedded SPSC cursors require the alignment of the full handle. */
+#ifdef _WIN32
+  instance = _aligned_malloc(sizeof(*instance), _Alignof(serial_t));
   if (!instance) return SALTS_SERIAL_NO_MEMORY;
+#else
+  void *storage = NULL;
+  if (posix_memalign(&storage, _Alignof(serial_t), sizeof(*instance)) != 0)
+    return SALTS_SERIAL_NO_MEMORY;
+  instance = storage;
+#endif
+  memset(instance, 0, sizeof(*instance));
 
   instance->ops = default_backend_ops();
   sync_mutex_init(&instance->async.worker_mutex);
@@ -441,9 +458,9 @@ serial_result_t serial_create(serial_t **serial,
     goto cleanup;
   }
 
-  if (!ring_spsc_init(&instance->rx_ring, instance->rx_storage,
+  if (!spsc_ring_init(&instance->rx_ring, instance->rx_storage,
                       actual.rx_buffer_size) ||
-      !ring_spsc_init(&instance->tx_ring, instance->tx_storage,
+      !spsc_ring_init(&instance->tx_ring, instance->tx_storage,
                       actual.tx_buffer_size)) {
     result = SALTS_SERIAL_INVALID_VALUE;
     goto cleanup;
@@ -466,7 +483,11 @@ void serial_destroy(serial_t *serial) {
   sync_mutex_destroy(&serial->async.worker_mutex);
   free(serial->rx_storage);
   free(serial->tx_storage);
+#ifdef _WIN32
+  _aligned_free(serial);
+#else
   free(serial);
+#endif
 }
 
 serial_result_t serial_open(serial_t *serial, const char *port_name,
@@ -632,12 +653,12 @@ serial_result_t serial_event_wait_ex(serial_event_set_t *event_set,
 
 size_t serial_rx_available(const serial_t *serial) {
   if (!serial) return 0;
-  return ring_spsc_read_available(&serial->rx_ring);
+  return spsc_ring_read_available(&serial->rx_ring);
 }
 
 size_t serial_tx_available(const serial_t *serial) {
   if (!serial) return 0;
-  return ring_spsc_read_available(&serial->tx_ring);
+  return spsc_ring_read_available(&serial->tx_ring);
 }
 
 size_t serial_rx_capacity(const serial_t *serial) {

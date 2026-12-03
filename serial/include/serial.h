@@ -173,7 +173,10 @@ SALTS_SERIAL_API serial_result_t serial_create(serial_t **serial,
 /* Stop async I/O if needed, close the port, and release the handle. */
 SALTS_SERIAL_API void serial_destroy(serial_t *serial);
 
-/* Open a named serial port and apply the handle configuration. */
+/* Open a named serial port and apply the handle configuration.
+ * The POSIX backend returns SALTS_SERIAL_INVALID_VALUE if it has no mapping
+ * for the requested baud rate. A configuration failure closes the port.
+ */
 SALTS_SERIAL_API serial_result_t serial_open(serial_t *serial,
                                                         const char *port_name,
                                                         serial_mode_t mode);

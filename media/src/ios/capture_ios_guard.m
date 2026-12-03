@@ -1,68 +1,81 @@
 #import "capture_ios_guard.h"
 
 @implementation SaltsCaptureGuard {
-    NSLock *_lock;
-    void *_capture;
-    ios_capture_finalizer _finalizer;
-    NSUInteger _references;
-    BOOL _acceptingCallbacks;
+    NSCondition *_condition;
+    capture_t *_capture;
+    BOOL _accepting;
+    BOOL _inFlight;
 }
 
-- (instancetype)initWithCapture:(void *)capture
-                       finalizer:(ios_capture_finalizer)finalizer {
+- (instancetype)initWithCapture:(capture_t *)capture {
     self = [super init];
     if (self) {
-        _lock = [[NSLock alloc] init];
+        _condition = [[NSCondition alloc] init];
+        if (!_condition) return nil;
         _capture = capture;
-        _finalizer = finalizer;
-        _references = 1;
-        _acceptingCallbacks = YES;
     }
     return self;
 }
 
-- (void *)acquireCapture {
-    void *capture = NULL;
-    [_lock lock];
-    if (_acceptingCallbacks) {
-        ++_references;
+- (capture_t *)acquireCapture {
+    [_condition lock];
+    capture_t *capture = NULL;
+    if (_accepting && !_inFlight) {
+        _inFlight = YES;
         capture = _capture;
     }
-    [_lock unlock];
+    [_condition unlock];
     return capture;
 }
 
 - (void)releaseCapture {
-    void *capture = NULL;
-    ios_capture_finalizer finalizer = NULL;
-
-    [_lock lock];
-    if (_references > 0 && --_references == 0) {
-        capture = _capture;
-        _capture = NULL;
-        finalizer = _finalizer;
-    }
-    [_lock unlock];
-
-    if (capture && finalizer) finalizer(capture);
+    [_condition lock];
+    _inFlight = NO;
+    [_condition signal];
+    [_condition unlock];
 }
 
-- (void)detachOwner {
-    void *capture = NULL;
-    ios_capture_finalizer finalizer = NULL;
+- (void)resumeCallbacks {
+    [_condition lock];
+    _accepting = YES;
+    [_condition unlock];
+}
 
-    [_lock lock];
-    if (_acceptingCallbacks) {
-        _acceptingCallbacks = NO;
-        if (_references > 0 && --_references == 0) {
-            capture = _capture;
-            _capture = NULL;
-            finalizer = _finalizer;
-        }
-    }
-    [_lock unlock];
+- (void)pauseCallbacks {
+    [_condition lock];
+    _accepting = NO;
+    while (_inFlight) [_condition wait];
+    [_condition unlock];
+}
 
-    if (capture && finalizer) finalizer(capture);
+- (void)setAudioCallback:(audio_capture_cb)callback context:(void *)context {
+    [_condition lock];
+    _capture->audio_cb = callback;
+    _capture->user_data = context;
+    [_condition unlock];
+}
+
+- (void)setVideoCallback:(video_capture_cb)callback context:(void *)context {
+    [_condition lock];
+    _capture->video_cb = callback;
+    _capture->user_data = context;
+    [_condition unlock];
+}
+
+- (audio_capture_cb)audioCallbackWithContext:(void **)context {
+    [_condition lock];
+    audio_capture_cb callback = _capture->audio_cb;
+    *context = _capture->user_data;
+    [_condition unlock];
+    return callback;
+}
+
+- (video_capture_cb)videoCallbackWithContext:(void **)context {
+    [_condition lock];
+    video_capture_cb callback = _capture->video_cb;
+    *context = _capture->user_data;
+    [_condition unlock];
+    return callback;
 }
 
 @end

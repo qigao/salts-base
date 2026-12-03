@@ -45,6 +45,11 @@ void cxml_elem_node_init(cxml_elem_node *elem) {
     elem->parent = NULL;
     elem->pos = 0;
     elem->source = empty_source_location();
+    elem->index_children = NULL;
+    elem->index_attrs = NULL;
+    elem->index_child_count = 0u;
+    elem->index_attr_count = 0u;
+    elem->index_valid = false;
 }
 
 void cxml_root_node_init(cxml_root_node* root_node){
@@ -58,6 +63,7 @@ void cxml_root_node_init(cxml_root_node* root_node){
     root_node->pos = 0;
     root_node->source = empty_source_location();
     root_node->is_well_formed = 0;
+    root_node->has_external_allocs = false;
 }
 
 void cxml_pi_node_init(cxml_pi_node* pi){
@@ -85,6 +91,7 @@ void cxml_text_node_init(cxml_text_node *text) {
     cxml_number_init(&text->number_value);
     text->parent = NULL;
     text->is_cdata = 0;
+    text->ws_cache = 0u;
     text->pos = 0;
     text->source = empty_source_location();
 }

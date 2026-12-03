@@ -10,10 +10,14 @@
 #include "jsonpath_types.h"
 #include "jsonpath_contains.h"
 #include "jsonpath_utf8.h"
+#include <core/scan.h>
 #include <query_vm.h>
+#include <threads/threads.h>
 #include "regex_internal.h"
 #include <ctype.h>
+#include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +29,7 @@
 #define JSONPATH_MAX_REGEXES 4096U
 #define JSONPATH_MAX_INSTRUCTIONS (1024U * 1024U)
 #define JSONPATH_MAX_CONSTANT_BYTES (64U * 1024U * 1024U)
+#define JSONPATH_MAX_RECURSION_DEPTH 1024U
 #define JSONPATH_STREAM_MAX_SEGMENTS 64U
 #define JSONPATH_STREAM_MAX_ALTERNATIVES 64U
 #define JSONPATH_STREAM_MAX_DEPTH 256U
@@ -35,6 +40,7 @@ typedef struct jsonpath_instruction_s {
   int num2;
   int num3;
   uint32_t slice_mask;
+  uint32_t has_exact_int;
   uint32_t is_selector;
   uint32_t expr_vm_offset;
   uint32_t expr_vm_len;
@@ -134,11 +140,8 @@ struct json_path_stream_s {
   unsigned long long pending_filter_bits;
   unsigned long long pending_filter_pass;
   bool pending_filter_valid;
-  json_type_t pending_filter_type;
   int pending_filter_held_kind;   /* JSON_NULL/BOOL/NUMBER/STRING */
   bool pending_filter_held_bool;
-  char pending_filter_held_number[64];
-  size_t pending_filter_held_number_len;
   char pending_filter_held_string[64];
   char *pending_filter_held_string_dyn;
   size_t pending_filter_held_string_len;
@@ -148,7 +151,7 @@ struct json_path_stream_s {
   char error[JSONPATH_ERROR_LEN];
 };
 
-static char g_jsonpath_error[JSONPATH_ERROR_LEN] = {0};
+static SALTS_THREAD_LOCAL char g_jsonpath_error[JSONPATH_ERROR_LEN] = {0};
 
 void *JsonPathParseAlloc(void *(*mallocProc)(size_t));
 void JsonPathParseFree(void *parser, void (*freeProc)(void *));
@@ -156,9 +159,10 @@ void JsonPathParse(void *parser, int tokenType, jsonpath_opcode_t *token,
                    jsonpath_parse_ctx_t *ctx);
 
 static char *jsonpath_strdup_len(const char *str, size_t len) {
-  char *out = (char *)malloc(len + 1);
+  if (len == SIZE_MAX) return NULL;
+  char *out = (char *)malloc(len + 1U);
   if (!out) return NULL;
-  memcpy(out, str, len);
+  if (len > 0U) memcpy(out, str, len);
   out[len] = '\0';
   return out;
 }
@@ -175,9 +179,9 @@ jsonpath_opcode_t *jsonpath_append_op(jsonpath_opcode_t *a, jsonpath_opcode_t *b
   return a;
 }
 
-jsonpath_opcode_t *jsonpath_alloc_op(jsonpath_parse_ctx_t *ctx, int type, int num, double number,
-                                     const char *str, ...) {
-  jsonpath_opcode_t *child;
+jsonpath_opcode_t *jsonpath_alloc_op_len(jsonpath_parse_ctx_t *ctx, int type, int num,
+                                         uint32_t has_exact_int, double number,
+                                         const char *str, size_t str_len) {
   jsonpath_opcode_t *op = (jsonpath_opcode_t *)calloc(1, sizeof(*op));
   if (!op) {
     if (ctx) ctx->error_code = -2;
@@ -186,16 +190,30 @@ jsonpath_opcode_t *jsonpath_alloc_op(jsonpath_parse_ctx_t *ctx, int type, int nu
 
   op->type = type;
   op->num = num;
+  op->has_exact_int = has_exact_int;
   op->number = number;
 
   if (str) {
-    op->str = jsonpath_strdup_len(str, strlen(str));
+    op->str = jsonpath_strdup_len(str, str_len);
     if (!op->str) {
       free(op);
       if (ctx) ctx->error_code = -2;
       return NULL;
     }
+    op->str_len = str_len;
   }
+
+  op->next = ctx->pool;
+  ctx->pool = op;
+  return op;
+}
+
+jsonpath_opcode_t *jsonpath_alloc_op(jsonpath_parse_ctx_t *ctx, int type, int num, double number,
+                                     const char *str, ...) {
+  jsonpath_opcode_t *child;
+  jsonpath_opcode_t *op =
+      jsonpath_alloc_op_len(ctx, type, num, 0U, number, str, str ? strlen(str) : 0U);
+  if (!op) return NULL;
 
   va_list ap;
   va_start(ap, str);
@@ -205,8 +223,6 @@ jsonpath_opcode_t *jsonpath_alloc_op(jsonpath_parse_ctx_t *ctx, int type, int nu
   }
   va_end(ap);
 
-  op->next = ctx->pool;
-  ctx->pool = op;
   return op;
 }
 
@@ -222,7 +238,7 @@ static void jsonpath_free_ctx(jsonpath_parse_ctx_t *ctx) {
 }
 
 static int jsonpath_append_utf8(char *out, size_t *pos, int code) {
-  if (code <= 0) return 0;
+  if (code < 0) return 0;
   if (code <= 0x7F) {
     out[(*pos)++] = (char)code;
   } else if (code <= 0x7FF) {
@@ -242,35 +258,40 @@ static int jsonpath_append_utf8(char *out, size_t *pos, int code) {
 }
 
 static int jsonpath_parse_string(const char *buf, char quote, char **out_str,
-                                 jsonpath_parse_ctx_t *ctx) {
-  size_t cap = strlen(buf) + 1;
-  size_t input_len = cap - 1;
+                                 size_t *out_len, jsonpath_parse_ctx_t *ctx) {
+  size_t input_len = strlen(buf);
+  size_t cap = input_len + 1U;
   char *out = (char *)malloc(cap);
   size_t pos = 0;
   size_t i = 1;
 
   if (!out) return -2;
 
-  while (buf[i]) {
+  while (i < input_len) {
+    const char *stop = scan_to_any2(buf + i, buf + input_len, quote, '\\');
+    size_t plain = (size_t)(stop - (buf + i));
+    if (plain > 0U) {
+      memcpy(out + pos, buf + i, plain);
+      pos += plain;
+      i += plain;
+    }
+    if (i >= input_len) break;
+
     unsigned char c = (unsigned char)buf[i++];
 
     if (c == (unsigned char)quote) {
       out[pos] = '\0';
       *out_str = out;
+      if (out_len) *out_len = pos;
       return (int)i;
     }
 
-    if (c != '\\') {
-      out[pos++] = (char)c;
-      continue;
-    }
-
-    size_t escape = i - 1;
-    c = (unsigned char)buf[i++];
-    if (!c) {
+    size_t escape = i - 1U;
+    if (i >= input_len) {
       free(out);
       return -1;
     }
+    c = (unsigned char)buf[i++];
 
     switch (c) {
     case '"':
@@ -307,15 +328,20 @@ static int jsonpath_parse_string(const char *buf, char quote, char **out_str,
       break;
     }
     case 'x': {
+      if (i + 1U >= input_len) {
+        free(out);
+        ctx->error_pos = ctx->off + (int)i;
+        return -3;
+      }
       int h0 = json_unicode_hex(buf[i]);
-      int h1 = json_unicode_hex(buf[i + 1]);
+      int h1 = json_unicode_hex(buf[i + 1U]);
       if (h0 < 0 || h1 < 0) {
         free(out);
         ctx->error_pos = ctx->off + (int)i;
         return -3;
       }
       jsonpath_append_utf8(out, &pos, (h0 << 4) | h1);
-      i += 2;
+      i += 2U;
       break;
     }
     default:
@@ -331,10 +357,79 @@ static int jsonpath_parse_string(const char *buf, char quote, char **out_str,
   return -1;
 }
 
-static int jsonpath_lex(const char *input, jsonpath_parse_ctx_t *ctx, jsonpath_opcode_t **out_op) {
+static int jsonpath_lex_number(const char *input, jsonpath_parse_ctx_t *ctx,
+                               jsonpath_opcode_t **out_op) {
+  const char *p = input;
+  bool negative = false;
+  bool is_integer_token = true;
+
+  if (*p == '-') {
+    negative = true;
+    ++p;
+  }
+  if (!isdigit((unsigned char)*p)) return -3;
+  while (isdigit((unsigned char)*p)) ++p;
+
+  if (*p == '.') {
+    is_integer_token = false;
+    ++p;
+    if (!isdigit((unsigned char)*p)) return -3;
+    while (isdigit((unsigned char)*p)) ++p;
+  }
+  if (*p == 'e' || *p == 'E') {
+    is_integer_token = false;
+    ++p;
+    if (*p == '+' || *p == '-') ++p;
+    if (!isdigit((unsigned char)*p)) return -3;
+    while (isdigit((unsigned char)*p)) ++p;
+  }
+
+  size_t len = (size_t)(p - input);
+  if (len > (size_t)INT_MAX) return -3;
+
+  char stack_buf[128];
+  char *buf = stack_buf;
+  if (len >= sizeof(stack_buf)) {
+    buf = (char *)malloc(len + 1U);
+    if (!buf) return -2;
+  }
+  memcpy(buf, input, len);
+  buf[len] = '\0';
+  double number = strtod(buf, NULL);
+  if (buf != stack_buf) free(buf);
+
+  int exact_num = 0;
+  uint32_t has_exact_int = 0U;
+  if (is_integer_token) {
+    const uint64_t limit = negative ? ((uint64_t)INT_MAX + 1U) : (uint64_t)INT_MAX;
+    uint64_t mag = 0U;
+    bool fits = true;
+    for (const char *d = negative ? input + 1 : input; d < p; ++d) {
+      uint64_t digit = (uint64_t)((unsigned char)*d - (unsigned char)'0');
+      if (mag > (limit - digit) / 10U) {
+        fits = false;
+        break;
+      }
+      mag = mag * 10U + digit;
+    }
+    if (fits) {
+      has_exact_int = 1U;
+      exact_num = negative ? (mag == (uint64_t)INT_MAX + 1U ? INT_MIN : -(int)mag) : (int)mag;
+    }
+  }
+
+  jsonpath_opcode_t *op =
+      jsonpath_alloc_op_len(ctx, JSONPATH_TOKEN_NUMBER, exact_num, has_exact_int, number, NULL, 0U);
+  if (!op) return -2;
+  *out_op = op;
+  return (int)len;
+}
+
+static int jsonpath_lex(const char *input, const char *input_end,
+                        jsonpath_parse_ctx_t *ctx, jsonpath_opcode_t **out_op) {
   jsonpath_opcode_t *op = NULL;
   char *str = NULL;
-  char *end = NULL;
+  size_t str_len = 0;
   int type = 0;
   int consumed = 1;
 
@@ -344,8 +439,10 @@ static int jsonpath_lex(const char *input, jsonpath_parse_ctx_t *ctx, jsonpath_o
   case ' ':
   case '\t':
   case '\r':
-  case '\n':
-    return 1;
+  case '\n': {
+    const char *after = scan_skip_sp_tab_cr_lf(input, input_end);
+    return after > input ? (int)(after - input) : 1;
+  }
   case '&':
     if (input[1] == '&') {
       type = JSONPATH_TOKEN_AND;
@@ -371,8 +468,10 @@ static int jsonpath_lex(const char *input, jsonpath_parse_ctx_t *ctx, jsonpath_o
     consumed = input[1] == '=' ? 2 : 1;
     break;
   case '=':
-    type = JSONPATH_TOKEN_EQ;
-    consumed = input[1] == '=' ? 2 : 1;
+    if (input[1] == '=') {
+      type = JSONPATH_TOKEN_EQ;
+      consumed = 2;
+    }
     break;
   case '~':
     type = JSONPATH_TOKEN_MATCH;
@@ -418,12 +517,12 @@ static int jsonpath_lex(const char *input, jsonpath_parse_ctx_t *ctx, jsonpath_o
     break;
   case '\'':
   case '"':
-    consumed = jsonpath_parse_string(input, *input, &str, ctx);
+    consumed = jsonpath_parse_string(input, *input, &str, &str_len, ctx);
     if (consumed < 0) return consumed;
     type = JSONPATH_TOKEN_STRING;
     break;
   case '/':
-    consumed = jsonpath_parse_string(input, '/', &str, ctx);
+    consumed = jsonpath_parse_string(input, '/', &str, &str_len, ctx);
     if (consumed < 0) return consumed;
     while (isalpha((unsigned char)input[consumed]))
       consumed++;
@@ -431,13 +530,7 @@ static int jsonpath_lex(const char *input, jsonpath_parse_ctx_t *ctx, jsonpath_o
     break;
   default:
     if (*input == '-' || isdigit((unsigned char)*input)) {
-      double number = strtod(input, &end);
-      if (end == input) return -3;
-      consumed = (int)(end - input);
-      op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_NUMBER, (int)number, number, NULL, NULL);
-      if (!op) return -2;
-      *out_op = op;
-      return consumed;
+      return jsonpath_lex_number(input, ctx, out_op);
     }
 
     if (*input == '_' || isalpha((unsigned char)*input)) {
@@ -446,83 +539,34 @@ static int jsonpath_lex(const char *input, jsonpath_parse_ctx_t *ctx, jsonpath_o
         input++;
 
       consumed = (int)(input - start);
-      if (consumed == 8 && memcmp(start, "contains", 8) == 0) {
-        /* Function-style operator: contains(@.x, 'needle'). Plain member
-         * names like $.contains keep their LABEL meaning. */
-        const char *peek = input;
-        while (*peek == ' ' || *peek == '\t' || *peek == '\r' || *peek == '\n')
-          ++peek;
-        if (*peek == '(') {
-          op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_CONTAINS, 0, 0.0, NULL, NULL);
-          if (!op) return -2;
-          *out_op = op;
-          return consumed;
-        }
-      }
-      if (consumed == 11 && memcmp(start, "contains_ci", 11) == 0) {
-        const char *peek = input;
-        while (*peek == ' ' || *peek == '\t' || *peek == '\r' || *peek == '\n')
-          ++peek;
-        if (*peek == '(') {
-          op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_CONTAINS_CI, 0, 0.0, NULL, NULL);
-          if (!op) return -2;
-          *out_op = op;
-          return consumed;
-        }
-      }
-      if (consumed == 6 && memcmp(start, "length", 6) == 0) {
-        const char *peek = input;
-        while (*peek == ' ' || *peek == '\t' || *peek == '\r' || *peek == '\n')
-          ++peek;
-        if (*peek == '(') {
-          op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_LENGTH, 0, 0.0, NULL, NULL);
-          if (!op) return -2;
-          *out_op = op;
-          return consumed;
-        }
-      }
-      if (consumed == 5 && memcmp(start, "count", 5) == 0) {
-        const char *peek = input;
-        while (*peek == ' ' || *peek == '\t' || *peek == '\r' || *peek == '\n')
-          ++peek;
-        if (*peek == '(') {
-          op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_COUNT, 0, 0.0, NULL, NULL);
-          if (!op) return -2;
-          *out_op = op;
-          return consumed;
-        }
-      }
-      if (consumed == 5 && memcmp(start, "match", 5) == 0) {
-        const char *peek = input;
-        while (*peek == ' ' || *peek == '\t' || *peek == '\r' || *peek == '\n')
-          ++peek;
-        if (*peek == '(') {
-          op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_MATCHFUNC, 0, 0.0, NULL, NULL);
-          if (!op) return -2;
-          *out_op = op;
-          return consumed;
-        }
-      }
-      if (consumed == 6 && memcmp(start, "search", 6) == 0) {
-        const char *peek = input;
-        while (*peek == ' ' || *peek == '\t' || *peek == '\r' || *peek == '\n')
-          ++peek;
-        if (*peek == '(') {
-          op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_SEARCHFUNC, 0, 0.0, NULL, NULL);
+      const char *peek = scan_skip_sp_tab_cr_lf(input, input_end);
+      if (*peek == '(') {
+        int fn_tok = 0;
+        if (consumed == 8 && memcmp(start, "contains", 8) == 0)
+          fn_tok = JSONPATH_TOKEN_CONTAINS;
+        else if (consumed == 11 && memcmp(start, "contains_ci", 11) == 0)
+          fn_tok = JSONPATH_TOKEN_CONTAINS_CI;
+        else if (consumed == 6 && memcmp(start, "length", 6) == 0)
+          fn_tok = JSONPATH_TOKEN_LENGTH;
+        else if (consumed == 5 && memcmp(start, "count", 5) == 0)
+          fn_tok = JSONPATH_TOKEN_COUNT;
+        else if (consumed == 5 && memcmp(start, "match", 5) == 0)
+          fn_tok = JSONPATH_TOKEN_MATCHFUNC;
+        else if (consumed == 6 && memcmp(start, "search", 6) == 0)
+          fn_tok = JSONPATH_TOKEN_SEARCHFUNC;
+        if (fn_tok != 0) {
+          op = jsonpath_alloc_op_len(ctx, fn_tok, 0, 0U, 0.0, NULL, 0U);
           if (!op) return -2;
           *out_op = op;
           return consumed;
         }
       }
       if (consumed == 4 && memcmp(start, "true", 4) == 0) {
-        op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_BOOL, 1, 1.0, NULL, NULL);
+        op = jsonpath_alloc_op_len(ctx, JSONPATH_TOKEN_BOOL, 1, 1U, 1.0, NULL, 0U);
       } else if (consumed == 5 && memcmp(start, "false", 5) == 0) {
-        op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_BOOL, 0, 0.0, NULL, NULL);
+        op = jsonpath_alloc_op_len(ctx, JSONPATH_TOKEN_BOOL, 0, 1U, 0.0, NULL, 0U);
       } else {
-        str = jsonpath_strdup_len(start, (size_t)consumed);
-        if (!str) return -2;
-        op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_LABEL, 0, 0.0, str, NULL);
-        free(str);
+        op = jsonpath_alloc_op_len(ctx, JSONPATH_TOKEN_LABEL, 0, 0U, 0.0, start, (size_t)consumed);
       }
       if (!op) return -2;
       *out_op = op;
@@ -533,7 +577,7 @@ static int jsonpath_lex(const char *input, jsonpath_parse_ctx_t *ctx, jsonpath_o
 
   if (!type) return -4;
 
-  op = jsonpath_alloc_op(ctx, type, 0, 0.0, str, NULL);
+  op = jsonpath_alloc_op_len(ctx, type, 0, 0U, 0.0, str, str_len);
   free(str);
   if (!op) return -2;
 
@@ -545,12 +589,14 @@ static jsonpath_parse_ctx_t *jsonpath_parse(const char *expr) {
   jsonpath_parse_ctx_t *ctx;
   void *parser;
   const char *ptr;
+  const char *expr_end;
   int consumed;
 
   if (!expr || !*expr) {
     snprintf(g_jsonpath_error, sizeof(g_jsonpath_error), "Empty JSONPath expression");
     return NULL;
   }
+  expr_end = expr + strlen(expr);
 
   ctx = (jsonpath_parse_ctx_t *)calloc(1, sizeof(*ctx));
   if (!ctx) {
@@ -566,9 +612,9 @@ static jsonpath_parse_ctx_t *jsonpath_parse(const char *expr) {
   }
 
   ptr = expr;
-  while (*ptr && !ctx->error_code) {
+  while (ptr < expr_end && !ctx->error_code) {
     jsonpath_opcode_t *op = NULL;
-    consumed = jsonpath_lex(ptr, ctx, &op);
+    consumed = jsonpath_lex(ptr, expr_end, ctx, &op);
     if (consumed < 0) {
       ctx->error_code = consumed;
       ctx->error_pos = ctx->error_pos ? ctx->error_pos : ctx->off;
@@ -632,6 +678,10 @@ static const char *jsonpath_program_string(const json_path_program_t *program,
 #define JSONPATH_VM_SEARCH_FUNC QVM_OP_SEARCH
 #define JSONPATH_VM_CMP_LEN_LEAF QVM_OP_CMP_LENGTH_LEAF
 #define JSONPATH_VM_CMP_COUNT_LEAF QVM_OP_CMP_COUNT_LEAF
+#define JSONPATH_VM_MATCH_LEAF QVM_OP_MATCH_LEAF
+#define JSONPATH_VM_MATCH_FULL_LEAF QVM_OP_MATCH_FULL_LEAF
+#define JSONPATH_VM_CONTAINS_LEAF QVM_OP_CONTAINS_LEAF
+#define JSONPATH_VM_CONTAINS_CI_LEAF QVM_OP_CONTAINS_CI_LEAF
 #define JSONPATH_VM_NOT QVM_OP_NOT
 #define JSONPATH_VM_JMPF QVM_OP_JMP_FALSE
 #define JSONPATH_VM_JMPT QVM_OP_JMP_TRUE
@@ -712,7 +762,7 @@ static void jsonpath_vm_emit_cmp_leaf(jsonpath_vm_builder_t *builder, uint16_t d
 
 static void jsonpath_vm_compile_node(const json_path_program_t *program,
                                      jsonpath_vm_builder_t *builder, uint32_t index,
-                                     int boolean_ctx, uint16_t dst, int depth) {
+                                     int boolean_ctx, uint16_t dst, uint32_t depth) {
   const jsonpath_instruction_t *instruction;
   const jsonpath_instruction_t *left;
   const jsonpath_instruction_t *right;
@@ -780,53 +830,94 @@ static void jsonpath_vm_compile_node(const json_path_program_t *program,
                          dst, (uint8_t)jsonpath_vm_reverse_op((int)instruction->type),
                          right->down, left_index);
       } else {
-        if (depth + 1 >= JSONPATH_VM_MAX_SLOTS) {
+        if (depth + 1U >= JSONPATH_VM_MAX_SLOTS) {
           builder->overflow = 1;
           return;
         }
-        temp = (uint16_t)(1U + (unsigned int)depth);
+        temp = (uint16_t)(1U + depth);
         jsonpath_vm_compile_node(program, builder, left_index, 0, dst, depth);
-        jsonpath_vm_compile_node(program, builder, right_index, 0, temp, depth + 1);
+        jsonpath_vm_compile_node(program, builder, right_index, 0, temp, depth + 1U);
         jsonpath_vm_emit(builder, JSONPATH_VM_CMP, dst, (uint8_t)instruction->type, dst, temp);
       }
     }
     break;
   case JSONPATH_TOKEN_MATCH:
-    left_index = instruction->down;
-    left = jsonpath_program_instruction(program, left_index);
-    right_index = left ? left->sibling : JSONPATH_NO_INDEX;
-    if (depth + 1 >= JSONPATH_VM_MAX_SLOTS) {
-      builder->overflow = 1;
-      return;
-    }
-    temp = (uint16_t)(1U + (unsigned int)depth);
-    jsonpath_vm_compile_node(program, builder, left_index, 0, dst, depth);
-    jsonpath_vm_compile_node(program, builder, right_index, 0, temp, depth + 1);
-    jsonpath_vm_emit(builder, JSONPATH_VM_MATCH, dst, instruction->regex_index, dst, temp);
-    break;
-  case JSONPATH_TOKEN_CONTAINS:
-  case JSONPATH_TOKEN_CONTAINS_CI:
   case JSONPATH_TOKEN_MATCHFUNC:
-  case JSONPATH_TOKEN_SEARCHFUNC:
+  case JSONPATH_TOKEN_SEARCHFUNC: {
     left_index = instruction->down;
     left = jsonpath_program_instruction(program, left_index);
     right_index = left ? left->sibling : JSONPATH_NO_INDEX;
-    if (depth + 1 >= JSONPATH_VM_MAX_SLOTS) {
+    right = jsonpath_program_instruction(program, right_index);
+    {
+      const int left_is_path =
+          left && (left->type == JSONPATH_TOKEN_THIS || left->type == JSONPATH_TOKEN_ROOT);
+      const int right_is_pat =
+          right && (right->type == JSONPATH_TOKEN_REGEXP || right->type == JSONPATH_TOKEN_STRING);
+      const int rev_match = instruction->type == JSONPATH_TOKEN_MATCH && left &&
+                            left->type == JSONPATH_TOKEN_REGEXP && right &&
+                            (right->type == JSONPATH_TOKEN_THIS ||
+                             right->type == JSONPATH_TOKEN_ROOT);
+      if ((left_is_path && right_is_pat) || rev_match) {
+        if (instruction->regex_index != JSONPATH_NO_REGEX) {
+          uint8_t leaf_op = instruction->type == JSONPATH_TOKEN_MATCHFUNC
+                                ? JSONPATH_VM_MATCH_FULL_LEAF
+                                : JSONPATH_VM_MATCH_LEAF;
+          uint32_t path_op = rev_match ? right_index : left_index;
+          uint32_t pat_op = rev_match ? left_index : right_index;
+          jsonpath_vm_emit(builder, leaf_op, dst, instruction->regex_index, path_op, pat_op);
+          break;
+        }
+        if (program->regex_count < JSONPATH_MAX_REGEXES) {
+          /* Literal regex failed compile-time validation: guaranteed no-match. */
+          jsonpath_vm_emit(builder, JSONPATH_VM_FALSE, dst, 0, 0, 0);
+          break;
+        }
+      }
+    }
+    if (depth + 1U >= JSONPATH_VM_MAX_SLOTS) {
       builder->overflow = 1;
       return;
     }
-    temp = (uint16_t)(1U + (unsigned int)depth);
+    temp = (uint16_t)(1U + depth);
     jsonpath_vm_compile_node(program, builder, left_index, 0, dst, depth);
-    jsonpath_vm_compile_node(program, builder, right_index, 0, temp, depth + 1);
+    jsonpath_vm_compile_node(program, builder, right_index, 0, temp, depth + 1U);
     if (instruction->type == JSONPATH_TOKEN_MATCHFUNC)
       jsonpath_vm_emit(builder, JSONPATH_VM_MATCH_FUNC, dst, instruction->regex_index, dst, temp);
     else if (instruction->type == JSONPATH_TOKEN_SEARCHFUNC)
       jsonpath_vm_emit(builder, JSONPATH_VM_SEARCH_FUNC, dst, instruction->regex_index, dst, temp);
-    else if (instruction->type == JSONPATH_TOKEN_CONTAINS_CI)
-      jsonpath_vm_emit(builder, JSONPATH_VM_CONTAINS_CI, dst, 0, dst, temp);
     else
-      jsonpath_vm_emit(builder, JSONPATH_VM_CONTAINS, dst, 0, dst, temp);
+      jsonpath_vm_emit(builder, JSONPATH_VM_MATCH, dst, instruction->regex_index, dst, temp);
     break;
+  }
+  case JSONPATH_TOKEN_CONTAINS:
+  case JSONPATH_TOKEN_CONTAINS_CI: {
+    left_index = instruction->down;
+    left = jsonpath_program_instruction(program, left_index);
+    right_index = left ? left->sibling : JSONPATH_NO_INDEX;
+    right = jsonpath_program_instruction(program, right_index);
+    if (left && (left->type == JSONPATH_TOKEN_THIS || left->type == JSONPATH_TOKEN_ROOT) &&
+        right &&
+        (right->type == JSONPATH_TOKEN_STRING || right->type == JSONPATH_TOKEN_NUMBER ||
+         right->type == JSONPATH_TOKEN_BOOL)) {
+      uint8_t leaf_op = instruction->type == JSONPATH_TOKEN_CONTAINS_CI
+                            ? JSONPATH_VM_CONTAINS_CI_LEAF
+                            : JSONPATH_VM_CONTAINS_LEAF;
+      jsonpath_vm_emit(builder, leaf_op, dst, 0, left_index, right_index);
+      break;
+    }
+    if (depth + 1U >= JSONPATH_VM_MAX_SLOTS) {
+      builder->overflow = 1;
+      return;
+    }
+    temp = (uint16_t)(1U + depth);
+    jsonpath_vm_compile_node(program, builder, left_index, 0, dst, depth);
+    jsonpath_vm_compile_node(program, builder, right_index, 0, temp, depth + 1U);
+    jsonpath_vm_emit(builder,
+                     instruction->type == JSONPATH_TOKEN_CONTAINS_CI ? JSONPATH_VM_CONTAINS_CI
+                                                                     : JSONPATH_VM_CONTAINS,
+                     dst, 0, dst, temp);
+    break;
+  }
   case JSONPATH_TOKEN_NOT: {
     const jsonpath_instruction_t *not_child =
         jsonpath_program_instruction(program, instruction->down);
@@ -907,11 +998,15 @@ static void jsonpath_vm_compile_node(const json_path_program_t *program,
   case JSONPATH_TOKEN_STRING:
   case JSONPATH_TOKEN_NUMBER:
     if (boolean_ctx) {
-      if (depth + 1 >= JSONPATH_VM_MAX_SLOTS) {
+      if (instruction->type == JSONPATH_TOKEN_NUMBER && !instruction->has_exact_int) {
+        jsonpath_vm_emit(builder, JSONPATH_VM_FALSE, dst, 0, 0, 0);
+        break;
+      }
+      if (depth + 1U >= JSONPATH_VM_MAX_SLOTS) {
         builder->overflow = 1;
         return;
       }
-      temp = (uint16_t)(1U + (unsigned int)depth);
+      temp = (uint16_t)(1U + depth);
       jsonpath_vm_emit(builder, instruction->type == JSONPATH_TOKEN_STRING
                                     ? JSONPATH_VM_LOAD_KEY
                                     : JSONPATH_VM_LOAD_INDEX,
@@ -998,6 +1093,38 @@ static int jsonpath_vm_compile_root(const json_path_program_t *program,
   return 1;
 }
 
+static const char *jsonpath_extract_regex_literal(
+    const json_path_program_t *program,
+    const jsonpath_instruction_t *instruction,
+    size_t *out_len) {
+  const jsonpath_instruction_t *left;
+  const jsonpath_instruction_t *right;
+  const jsonpath_instruction_t *pattern_node = NULL;
+
+  if (out_len) *out_len = 0U;
+  if (!program || !instruction) return NULL;
+  if (instruction->type != JSONPATH_TOKEN_MATCH &&
+      instruction->type != JSONPATH_TOKEN_MATCHFUNC &&
+      instruction->type != JSONPATH_TOKEN_SEARCHFUNC)
+    return NULL;
+
+  left = jsonpath_program_instruction(program, instruction->down);
+  right = left ? jsonpath_program_instruction(program, left->sibling) : NULL;
+  if (!left || !right) return NULL;
+
+  if (instruction->type == JSONPATH_TOKEN_MATCH && left->type == JSONPATH_TOKEN_REGEXP) {
+    pattern_node = left;
+  } else if (right->type == JSONPATH_TOKEN_REGEXP || right->type == JSONPATH_TOKEN_STRING) {
+    pattern_node = right;
+  }
+  if (!pattern_node) return NULL;
+
+  const char *pattern = jsonpath_program_string(program, pattern_node);
+  if (!pattern) return NULL;
+  if (out_len) *out_len = pattern_node->string_len;
+  return pattern;
+}
+
 static json_path_program_t *jsonpath_program_fail(jsonpath_parse_ctx_t *ctx,
                                                   const char *message) {
   if (message) snprintf(g_jsonpath_error, sizeof(g_jsonpath_error), "%s", message);
@@ -1079,7 +1206,7 @@ static json_path_program_t *jsonpath_program_lower(jsonpath_parse_ctx_t *ctx,
 
   for (i = 0; i < ordered_count; ++i) {
     if (!ordered[i]->str) continue;
-    size_t len = strlen(ordered[i]->str);
+    size_t len = ordered[i]->str_len;
     if (len == SIZE_MAX || constants > SIZE_MAX - len - 1U ||
         constants + len + 1U > JSONPATH_MAX_CONSTANT_BYTES ||
         constants + len + 1U > UINT32_MAX) {
@@ -1127,6 +1254,7 @@ static json_path_program_t *jsonpath_program_lower(jsonpath_parse_ctx_t *ctx,
     instruction->num2 = op->num2;
     instruction->num3 = op->num3;
     instruction->slice_mask = op->slice_mask;
+    instruction->has_exact_int = op->has_exact_int;
     instruction->is_selector = op->is_selector != 0;
     instruction->number = op->number;
     instruction->down = op->down
@@ -1140,10 +1268,11 @@ static json_path_program_t *jsonpath_program_lower(jsonpath_parse_ctx_t *ctx,
     instruction->expr_vm_offset = JSONPATH_NO_INDEX;
     instruction->expr_vm_len = 0;
     if (op->str) {
-      size_t len = strlen(op->str);
+      size_t len = op->str_len;
       instruction->string_offset = (uint32_t)(constant_ptr - program->constants);
       instruction->string_len = (uint32_t)len;
-      memcpy(constant_ptr, op->str, len + 1U);
+      memcpy(constant_ptr, op->str, len);
+      constant_ptr[len] = '\0';
       constant_ptr += len + 1U;
       if (op->type == JSONPATH_TOKEN_LABEL || op->type == JSONPATH_TOKEN_STRING)
         instruction->key_hash = json_object_key_hash(op->str, len);
@@ -1160,51 +1289,26 @@ static json_path_program_t *jsonpath_program_lower(jsonpath_parse_ctx_t *ctx,
       program->instructions[instruction->down].sibling = instruction->sibling;
   }
 
-  /* Pre-compile literal regex patterns so repeated ~ (MATCH) predicates reuse
-   * an owned handle instead of re-validating the pattern on every evaluation.
-   * Patterns that fail to compile or exceed the pool cap fall back to
-   * re_match_n() at execution time with identical no-match semantics. */
+  /* Pre-compile literal regex patterns so repeated ~ / match() / search()
+   * predicates reuse an owned handle instead of re-compiling per candidate. */
   for (i = 0; i < ordered_count; ++i)
     program->instructions[i].regex_index = JSONPATH_NO_REGEX;
   {
     size_t match_count = 0;
     for (i = 0; i < ordered_count; ++i) {
-      const jsonpath_instruction_t *instruction = &program->instructions[i];
-      const jsonpath_instruction_t *left;
-      const jsonpath_instruction_t *right;
-      if (instruction->type != JSONPATH_TOKEN_MATCH) continue;
-      left = jsonpath_program_instruction(program, instruction->down);
-      right = jsonpath_program_instruction(program, instruction->sibling);
-      if (left && right &&
-          (left->type == JSONPATH_TOKEN_REGEXP ||
-           right->type == JSONPATH_TOKEN_REGEXP ||
-           right->type == JSONPATH_TOKEN_STRING))
+      if (jsonpath_extract_regex_literal(program, &program->instructions[i], NULL) != NULL)
         ++match_count;
     }
     if (match_count > 0 && match_count <= JSONPATH_MAX_REGEXES) {
       program->regexes = (re_t *)calloc(match_count, sizeof(re_t));
       if (program->regexes) {
-        for (i = 0; i < ordered_count; ++i) {
+        for (i = 0; i < ordered_count && program->regex_count < match_count; ++i) {
           jsonpath_instruction_t *instruction = &program->instructions[i];
-          const jsonpath_instruction_t *left;
-          const jsonpath_instruction_t *right;
-          const char *pattern;
-          if (instruction->type != JSONPATH_TOKEN_MATCH &&
-              instruction->type != JSONPATH_TOKEN_MATCHFUNC &&
-              instruction->type != JSONPATH_TOKEN_SEARCHFUNC)
-            continue;
-          left = jsonpath_program_instruction(program, instruction->down);
-          right = left ? jsonpath_program_instruction(program, left->sibling) : NULL;
-          pattern = NULL;
-          if (left && left->type == JSONPATH_TOKEN_REGEXP) {
-            pattern = jsonpath_program_string(program, left);
-          } else if (right &&
-                     (right->type == JSONPATH_TOKEN_REGEXP ||
-                      right->type == JSONPATH_TOKEN_STRING)) {
-            pattern = jsonpath_program_string(program, right);
-          }
-          if (!pattern || left == NULL || right == NULL) continue;
-          if (re_compile_n(pattern, strlen(pattern), NULL,
+          size_t pattern_len = 0U;
+          const char *pattern =
+              jsonpath_extract_regex_literal(program, instruction, &pattern_len);
+          if (!pattern) continue;
+          if (re_compile_n(pattern, pattern_len, NULL,
                            &program->regexes[program->regex_count]) == RE_STATUS_OK)
             instruction->regex_index = program->regex_count++;
         }
@@ -1435,7 +1539,10 @@ static bool jsonpath_stream_filter_compile(const json_path_program_t *program,
   switch (literal->type) {
   case JSONPATH_TOKEN_BOOL: filter->constant.num = literal->num; break;
   case JSONPATH_TOKEN_NUMBER: filter->constant.number = literal->number; break;
-  case JSONPATH_TOKEN_STRING: filter->constant.str = jsonpath_program_string(program, literal); break;
+  case JSONPATH_TOKEN_STRING:
+    filter->constant.str = jsonpath_program_string(program, literal);
+    filter->constant.length = literal->string_len;
+    break;
   default: break;
   }
   return true;
@@ -1453,7 +1560,7 @@ static bool jsonpath_stream_instruction_to_segment(
     segment->kind = JSONPATH_STREAM_KEY;
     return true;
   case JSONPATH_TOKEN_NUMBER:
-    if (instruction->num < 0) return false;
+    if (!instruction->has_exact_int || instruction->num < 0) return false;
     segment->kind = JSONPATH_STREAM_INDEX;
     return true;
   case JSONPATH_TOKEN_WILDCARD:
@@ -1523,12 +1630,14 @@ static bool jsonpath_stream_segment_matches(
   switch (segment->kind) {
   case JSONPATH_STREAM_WILDCARD: return true;
   case JSONPATH_STREAM_INDEX:
-    return !object && (size_t)instruction->num == index;
+    return !object && instruction->has_exact_int && (size_t)instruction->num == index;
   case JSONPATH_STREAM_KEY:
     expected = jsonpath_program_string(stream->program, instruction);
     return object && expected && instruction->key_hash == key_hash &&
            instruction->string_len == key_len &&
            memcmp(expected, key, key_len) == 0;
+  case JSONPATH_STREAM_FILTER:
+    return false;
   }
   return false;
 }
@@ -1889,15 +1998,21 @@ static int jsonpath_stream_on_number(void *ctx, const char *value, size_t len) {
     return -1;
   if (stream->pending_filter_valid) {
     jsonpath_runtime_value_t candidate;
-    char numbuf[64];
-    size_t numlen = len < sizeof(numbuf) - 1U ? len : sizeof(numbuf) - 1U;
-    memcpy(numbuf, value, numlen);
-    numbuf[numlen] = '\0';
+    char stack_buf[128];
+    char *numbuf = stack_buf;
+    if (len >= sizeof(stack_buf)) {
+      if (len == SIZE_MAX) return jsonpath_stream_fail(stream, "Out of memory");
+      numbuf = (char *)malloc(len + 1U);
+      if (!numbuf) return jsonpath_stream_fail(stream, "Out of memory");
+    }
+    memcpy(numbuf, value, len);
+    numbuf[len] = '\0';
     memset(&candidate, 0, sizeof(candidate));
     candidate.type = JSONPATH_TOKEN_NUMBER;
     candidate.number = strtod(numbuf, NULL);
+    if (numbuf != stack_buf) free(numbuf);
     if (jsonpath_stream_filter_hold(stream, value, len) != 0)
-      return jsonpath_stream_callback_failed(stream);
+      return jsonpath_stream_fail(stream, "Out of memory");
     stream->pending_filter_held_kind = JSON_NUMBER;
     stream->pending_filter_pass = jsonpath_stream_filter_pass_bits(
         stream, stream->pending_filter_bits, &candidate);
@@ -1918,13 +2033,14 @@ static int jsonpath_stream_on_string(void *ctx, const char *value, size_t len) {
   if (stream->pending_filter_valid) {
     jsonpath_runtime_value_t candidate;
     if (jsonpath_stream_filter_hold(stream, value, len) != 0)
-      return jsonpath_stream_callback_failed(stream);
+      return jsonpath_stream_fail(stream, "Out of memory");
     memset(&candidate, 0, sizeof(candidate));
     candidate.type = JSONPATH_TOKEN_STRING;
     candidate.str = stream->pending_filter_held_string_len + 1U <=
                             sizeof(stream->pending_filter_held_string)
                         ? stream->pending_filter_held_string
                         : stream->pending_filter_held_string_dyn;
+    candidate.length = len;
     stream->pending_filter_held_kind = JSON_STRING;
     stream->pending_filter_pass = jsonpath_stream_filter_pass_bits(
         stream, stream->pending_filter_bits, &candidate);
@@ -2105,9 +2221,26 @@ void json_path_stream_destroy(json_path_stream_t *stream) {
   free(stream);
 }
 
+static const json_value_t *jsonpath_program_match_next_depth(
+    const json_path_program_t *program, uint32_t index, const json_value_t *root,
+    const json_value_t *cur, json_path_result_t *result, int first_only,
+    unsigned depth);
+
 static const json_value_t *jsonpath_program_match_next(
     const json_path_program_t *program, uint32_t index, const json_value_t *root,
-    const json_value_t *cur, json_path_result_t *result, int first_only);
+    const json_value_t *cur, json_path_result_t *result, int first_only) {
+  return jsonpath_program_match_next_depth(program, index, root, cur, result, first_only, 0U);
+}
+
+static int jsonpath_compare_bytes(const char *a, size_t a_len,
+                                  const char *b, size_t b_len) {
+  size_t min_len = a_len < b_len ? a_len : b_len;
+  if (min_len > 0U) {
+    int cmp = memcmp(a ? a : "", b ? b : "", min_len);
+    if (cmp != 0) return cmp;
+  }
+  return a_len < b_len ? -1 : (a_len > b_len ? 1 : 0);
+}
 
 static int jsonpath_program_value_to_runtime(const json_value_t *value,
                                              jsonpath_runtime_value_t *out) {
@@ -2125,6 +2258,7 @@ static int jsonpath_program_value_to_runtime(const json_value_t *value,
   case JSON_STRING:
     out->type = JSONPATH_TOKEN_STRING;
     out->str = json_string(value);
+    out->length = json_string_len(value);
     return 1;
   default:
     return 0;
@@ -2147,7 +2281,7 @@ static int jsonpath_vm_truthy(const jsonpath_runtime_value_t *value) {
   case JSONPATH_TOKEN_BOOL: return value->num != 0;
   case JSONPATH_TOKEN_NUMBER: return value->number != 0.0;
   case JSONPATH_TOKEN_STRING:
-    return value->str != NULL && value->str[0] != '\0';
+    return value->str != NULL && value->length > 0U;
   default: return 0;
   }
 }
@@ -2157,35 +2291,128 @@ static const json_value_t *jsonpath_program_eval_path(
     const json_value_t *cur) {
   const jsonpath_instruction_t *instruction =
       jsonpath_program_instruction(program, index);
+  const json_value_t *base;
+  const jsonpath_instruction_t *child;
   if (!instruction) return NULL;
-  if (instruction->type == JSONPATH_TOKEN_ROOT)
-    return jsonpath_program_match_next(program, instruction->down, root, root, NULL, 1);
   if (instruction->type == JSONPATH_TOKEN_THIS)
-    return jsonpath_program_match_next(program, instruction->down, root, cur, NULL, 1);
-  return NULL;
+    base = cur;
+  else if (instruction->type == JSONPATH_TOKEN_ROOT)
+    base = root;
+  else
+    return NULL;
+  if (!base) return NULL;
+  if (instruction->down == JSONPATH_NO_INDEX) return base;
+  child = jsonpath_program_instruction(program, instruction->down);
+  if (child && child->sibling == JSONPATH_NO_INDEX &&
+      (child->type == JSONPATH_TOKEN_LABEL || child->type == JSONPATH_TOKEN_STRING)) {
+    const char *key = jsonpath_program_string(program, child);
+    return key ? json_object_get_hashed_v(base, vstr_from_buf(key, child->string_len),
+                                          child->key_hash)
+               : NULL;
+  }
+  return jsonpath_program_match_next(program, instruction->down, root, base, NULL, 1);
+}
+
+static int jsonpath_program_measure_length(const json_path_program_t *program, uint32_t operand,
+                                           const json_value_t *root, const json_value_t *cur,
+                                           jsonpath_runtime_value_t *out) {
+  const json_value_t *node =
+      operand == JSONPATH_NO_INDEX
+          ? cur
+          : jsonpath_program_eval_path(program, operand, root, cur);
+  memset(out, 0, sizeof(*out));
+  out->type = JSONPATH_RT_INVALID;
+  if (!node) return 0;
+  if (json_type(node) == JSON_ARRAY) {
+    out->type = JSONPATH_TOKEN_NUMBER;
+    out->number = (double)json_array_size(node);
+    return 1;
+  }
+  if (json_type(node) == JSON_OBJECT) {
+    out->type = JSONPATH_TOKEN_NUMBER;
+    out->number = (double)json_object_size(node);
+    return 1;
+  }
+  if (json_type(node) == JSON_STRING) {
+    out->type = JSONPATH_TOKEN_NUMBER;
+    out->number = (double)jsonpath_utf8_length(json_string(node), json_string_len(node));
+    return 1;
+  }
+  return 0;
+}
+
+static int jsonpath_program_expr_recursive_depth(
+    const json_path_program_t *program, uint32_t index,
+    const json_value_t *root, const json_value_t *cur,
+    int array_index, const char *key, size_t key_len,
+    json_path_result_t *execution, unsigned depth);
+
+static int jsonpath_program_resolve_depth(const json_path_program_t *program, uint32_t index,
+                                          const json_value_t *root, const json_value_t *cur,
+                                          jsonpath_runtime_value_t *out, unsigned depth) {
+  const jsonpath_instruction_t *instruction =
+      jsonpath_program_instruction(program, index);
+  const json_value_t *value;
+  if (!instruction || !out || depth > JSONPATH_MAX_RECURSION_DEPTH) return 0;
+  if (instruction->type == JSONPATH_TOKEN_ROOT || instruction->type == JSONPATH_TOKEN_THIS) {
+    value = jsonpath_program_eval_path(program, index, root, cur);
+    return jsonpath_program_value_to_runtime(value, out);
+  }
+  if (instruction->type == JSONPATH_TOKEN_LENGTH) {
+    return jsonpath_program_measure_length(program, instruction->down, root, cur, out);
+  }
+  if (instruction->type == JSONPATH_TOKEN_COUNT) {
+    memset(out, 0, sizeof(*out));
+    out->type = JSONPATH_TOKEN_NUMBER;
+    out->number = (double)jsonpath_program_count_path(program, instruction->down, root, cur);
+    return 1;
+  }
+  memset(out, 0, sizeof(*out));
+  switch (instruction->type) {
+  case JSONPATH_TOKEN_BOOL:
+    out->type = JSONPATH_TOKEN_BOOL;
+    out->num = instruction->num;
+    return 1;
+  case JSONPATH_TOKEN_NUMBER:
+    out->type = JSONPATH_TOKEN_NUMBER;
+    out->number = instruction->number;
+    return 1;
+  case JSONPATH_TOKEN_STRING:
+  case JSONPATH_TOKEN_REGEXP:
+    out->type = instruction->type;
+    out->str = jsonpath_program_string(program, instruction);
+    out->length = instruction->string_len;
+    return 1;
+  case JSONPATH_TOKEN_EQ:
+  case JSONPATH_TOKEN_NE:
+  case JSONPATH_TOKEN_LT:
+  case JSONPATH_TOKEN_LE:
+  case JSONPATH_TOKEN_GT:
+  case JSONPATH_TOKEN_GE:
+  case JSONPATH_TOKEN_MATCH:
+  case JSONPATH_TOKEN_CONTAINS:
+  case JSONPATH_TOKEN_CONTAINS_CI:
+  case JSONPATH_TOKEN_MATCHFUNC:
+  case JSONPATH_TOKEN_SEARCHFUNC:
+  case JSONPATH_TOKEN_NOT:
+  case JSONPATH_TOKEN_AND:
+  case JSONPATH_TOKEN_OR:
+    out->type = JSONPATH_TOKEN_BOOL;
+    out->num = jsonpath_program_expr_recursive_depth(program, index, root, cur, -1, NULL, 0U,
+                                                     NULL, depth + 1U)
+                   ? 1
+                   : 0;
+    return 1;
+  default:
+    out->type = JSONPATH_RT_INVALID;
+    return 0;
+  }
 }
 
 static int jsonpath_program_resolve(const json_path_program_t *program, uint32_t index,
                                     const json_value_t *root, const json_value_t *cur,
                                     jsonpath_runtime_value_t *out) {
-  const jsonpath_instruction_t *instruction =
-      jsonpath_program_instruction(program, index);
-  const json_value_t *value;
-  if (!instruction || !out) return 0;
-  if (instruction->type == JSONPATH_TOKEN_ROOT || instruction->type == JSONPATH_TOKEN_THIS) {
-    value = jsonpath_program_eval_path(program, index, root, cur);
-    return jsonpath_program_value_to_runtime(value, out);
-  }
-  memset(out, 0, sizeof(*out));
-  out->type = instruction->type;
-  switch (instruction->type) {
-  case JSONPATH_TOKEN_BOOL: out->num = instruction->num; break;
-  case JSONPATH_TOKEN_NUMBER: out->number = instruction->number; break;
-  case JSONPATH_TOKEN_STRING:
-  case JSONPATH_TOKEN_REGEXP: out->str = jsonpath_program_string(program, instruction); break;
-  default: break;
-  }
-  return 1;
+  return jsonpath_program_resolve_depth(program, index, root, cur, out, 0U);
 }
 
 static int jsonpath_program_apply_cmp(int cmp, int opcode);
@@ -2204,7 +2431,7 @@ static int jsonpath_program_compare_values(const jsonpath_runtime_value_t *left,
     else if (left->number > right->number) cmp = 1;
     break;
   case JSONPATH_TOKEN_STRING:
-    cmp = strcmp(left->str ? left->str : "", right->str ? right->str : "");
+    cmp = jsonpath_compare_bytes(left->str, left->length, right->str, right->length);
     break;
   default:
     return 0;
@@ -2225,8 +2452,9 @@ static int jsonpath_program_apply_cmp(int cmp, int opcode) {
   }
 }
 
-static int jsonpath_program_compare(const json_path_program_t *program, uint32_t index,
-                                    const json_value_t *root, const json_value_t *cur) {
+static int jsonpath_program_compare_depth(const json_path_program_t *program, uint32_t index,
+                                          const json_value_t *root, const json_value_t *cur,
+                                          unsigned depth) {
   const jsonpath_instruction_t *instruction =
       jsonpath_program_instruction(program, index);
   const jsonpath_instruction_t *left_instruction;
@@ -2235,62 +2463,92 @@ static int jsonpath_program_compare(const json_path_program_t *program, uint32_t
   if (!instruction || instruction->down == JSONPATH_NO_INDEX ||
       !(left_instruction = jsonpath_program_instruction(program, instruction->down)) ||
       left_instruction->sibling == JSONPATH_NO_INDEX ||
-      !jsonpath_program_resolve(program, instruction->down, root, cur, &left) ||
-      !jsonpath_program_resolve(program, left_instruction->sibling, root, cur, &right))
+      !jsonpath_program_resolve_depth(program, instruction->down, root, cur, &left, depth + 1U) ||
+      !jsonpath_program_resolve_depth(program, left_instruction->sibling, root, cur, &right,
+                                      depth + 1U))
     return 0;
   return jsonpath_program_compare_values(&left, &right, instruction->type);
 }
 
-static void jsonpath_program_value_to_string(const jsonpath_runtime_value_t *value,
-                                             char *buf, size_t len) {
-  if (!value || !buf || len == 0) return;
+/* Borrow string/regexp slices directly (with embedded NUL intact, zero snprintf
+ * overhead), converting only bool/number scalars into the caller stack buffer. */
+static void jsonpath_program_value_to_slice(const jsonpath_runtime_value_t *value,
+                                            char *buf, size_t cap,
+                                            const char **out_ptr, size_t *out_len) {
+  if (!value || !out_ptr || !out_len) return;
   switch (value->type) {
-  case JSONPATH_TOKEN_BOOL: snprintf(buf, len, "%s", value->num ? "true" : "false"); break;
-  case JSONPATH_TOKEN_NUMBER: snprintf(buf, len, "%.17g", value->number); break;
   case JSONPATH_TOKEN_STRING:
-  case JSONPATH_TOKEN_REGEXP: snprintf(buf, len, "%s", value->str ? value->str : ""); break;
-  default: buf[0] = '\0'; break;
+  case JSONPATH_TOKEN_REGEXP:
+    *out_ptr = value->str ? value->str : "";
+    *out_len = value->str ? value->length : 0U;
+    return;
+  case JSONPATH_TOKEN_BOOL:
+    if (value->num) {
+      *out_ptr = "true";
+      *out_len = 4U;
+    } else {
+      *out_ptr = "false";
+      *out_len = 5U;
+    }
+    return;
+  case JSONPATH_TOKEN_NUMBER: {
+    int n = snprintf(buf, cap, "%.17g", value->number);
+    if (n <= 0) {
+      buf[0] = '\0';
+      *out_ptr = buf;
+      *out_len = 0U;
+    } else {
+      size_t slen = (size_t)n < cap ? (size_t)n : cap - 1U;
+      *out_ptr = buf;
+      *out_len = slen;
+    }
+    return;
+  }
+  default:
+    buf[0] = '\0';
+    *out_ptr = buf;
+    *out_len = 0U;
+    return;
   }
 }
 
 static int jsonpath_program_regex_values(const json_path_program_t *program,
-                                           uint32_t regex_index,
-                                           const jsonpath_runtime_value_t *left,
-                                           const jsonpath_runtime_value_t *right,
-                                           int full_match) {
+                                         uint32_t regex_index,
+                                         const jsonpath_runtime_value_t *left,
+                                         const jsonpath_runtime_value_t *right,
+                                         int full_match) {
   char left_buf[64];
   char right_buf[64];
-  const char *haystack;
-  const char *pattern;
+  const char *haystack = NULL;
+  size_t haystack_len = 0U;
+  const char *pattern = NULL;
+  size_t pattern_len = 0U;
   re_match_result_t match;
   re_status_t status;
   if (!left || !right) return 0;
-  jsonpath_program_value_to_string(left, left_buf, sizeof(left_buf));
-  jsonpath_program_value_to_string(right, right_buf, sizeof(right_buf));
-  haystack = left->str && left->type == JSONPATH_TOKEN_STRING ? left->str : left_buf;
-  pattern = right->str && (right->type == JSONPATH_TOKEN_STRING ||
-                           right->type == JSONPATH_TOKEN_REGEXP)
-                ? right->str
-                : right_buf;
-  if (left->type == JSONPATH_TOKEN_REGEXP) {
-    haystack = right->str && right->type == JSONPATH_TOKEN_STRING ? right->str : right_buf;
-    pattern = left->str ? left->str : "";
+
+  if (!full_match && left->type == JSONPATH_TOKEN_REGEXP) {
+    jsonpath_program_value_to_slice(right, right_buf, sizeof(right_buf), &haystack, &haystack_len);
+    jsonpath_program_value_to_slice(left, left_buf, sizeof(left_buf), &pattern, &pattern_len);
+  } else {
+    jsonpath_program_value_to_slice(left, left_buf, sizeof(left_buf), &haystack, &haystack_len);
+    jsonpath_program_value_to_slice(right, right_buf, sizeof(right_buf), &pattern, &pattern_len);
   }
   if (!haystack || !pattern) return 0;
+
   /* Prefer the compile-time regex handle; fall back to one-shot validation
    * when the pattern is a runtime value or the pool cap was exceeded. */
-  if (regex_index != JSONPATH_NO_REGEX) {
+  if (regex_index != JSONPATH_NO_REGEX && regex_index < program->regex_count) {
     re_t compiled = program->regexes[regex_index];
     if (!compiled) return 0;
-    status = re_matchn(compiled, haystack, strlen(haystack), NULL, &match);
+    status = re_matchn(compiled, haystack, haystack_len, NULL, &match);
   } else {
-    status = re_match_n(pattern, strlen(pattern), haystack, strlen(haystack), NULL, &match);
+    status = re_match_n(pattern, pattern_len, haystack, haystack_len, NULL, &match);
   }
   if (status != RE_STATUS_OK) return 0;
   /* RFC 9535 match(): the regex must cover the entire string; search() only
    * requires the pattern to appear somewhere. */
   if (full_match) {
-    const size_t haystack_len = strlen(haystack);
     return match.index == 0 && match.length == haystack_len;
   }
   return 1;
@@ -2303,78 +2561,39 @@ static int jsonpath_program_match_values(const json_path_program_t *program,
   return jsonpath_program_regex_values(program, regex_index, left, right, 0);
 }
 
-static int jsonpath_program_match_like(const json_path_program_t *program, uint32_t index,
-                                       const json_value_t *root, const json_value_t *cur) {
-  const jsonpath_instruction_t *instruction =
-      jsonpath_program_instruction(program, index);
-  const jsonpath_instruction_t *left_instruction;
-  jsonpath_runtime_value_t left;
-  jsonpath_runtime_value_t right;
-  if (!instruction || instruction->down == JSONPATH_NO_INDEX ||
-      !(left_instruction = jsonpath_program_instruction(program, instruction->down)) ||
-      left_instruction->sibling == JSONPATH_NO_INDEX ||
-      !jsonpath_program_resolve(program, instruction->down, root, cur, &left) ||
-      !jsonpath_program_resolve(program, left_instruction->sibling, root, cur, &right))
-    return 0;
-  return jsonpath_program_match_values(program, instruction->regex_index, &left, &right);
-}
-
 static int jsonpath_program_contains_values(const jsonpath_runtime_value_t *left,
-                                              const jsonpath_runtime_value_t *right) {
+                                            const jsonpath_runtime_value_t *right) {
   char left_buf[64];
   char right_buf[64];
-  const char *haystack;
-  const char *needle;
+  const char *haystack = NULL;
+  size_t haystack_len = 0U;
+  const char *needle = NULL;
+  size_t needle_len = 0U;
   if (!left || !right) return 0;
-  jsonpath_program_value_to_string(left, left_buf, sizeof(left_buf));
-  jsonpath_program_value_to_string(right, right_buf, sizeof(right_buf));
-  haystack = left->str && left->type == JSONPATH_TOKEN_STRING ? left->str : left_buf;
-  needle = right->str && right->type == JSONPATH_TOKEN_STRING ? right->str : right_buf;
-  if (!haystack) haystack = "";
-  if (!needle) needle = "";
-  return jsonpath_contains_simde(haystack, strlen(haystack), needle, strlen(needle));
+  jsonpath_program_value_to_slice(left, left_buf, sizeof(left_buf), &haystack, &haystack_len);
+  jsonpath_program_value_to_slice(right, right_buf, sizeof(right_buf), &needle, &needle_len);
+  return jsonpath_contains_simde(haystack, haystack_len, needle, needle_len);
 }
 
 /* ASCII case-insensitive substring containment (non-standard contains_ci()).
- * Byte-oriented; only A-Z/a-z folding applies, matching the re engine's
- * byte-level model. An empty needle is contained (mirrors contains()). */
+ * Accelerated via SIMDe two-case first-byte scanning in jsonpath_contains.h. */
 static int jsonpath_program_contains_ci_values(const jsonpath_runtime_value_t *left,
                                                const jsonpath_runtime_value_t *right) {
   char left_buf[64];
   char right_buf[64];
-  const char *haystack;
-  const char *needle;
-  size_t haystack_len;
-  size_t needle_len;
-  size_t i;
+  const char *haystack = NULL;
+  size_t haystack_len = 0U;
+  const char *needle = NULL;
+  size_t needle_len = 0U;
   if (!left || !right) return 0;
-  jsonpath_program_value_to_string(left, left_buf, sizeof(left_buf));
-  jsonpath_program_value_to_string(right, right_buf, sizeof(right_buf));
-  haystack = left->str && left->type == JSONPATH_TOKEN_STRING ? left->str : left_buf;
-  needle = right->str && right->type == JSONPATH_TOKEN_STRING ? right->str : right_buf;
-  if (!haystack) haystack = "";
-  if (!needle) needle = "";
-  haystack_len = strlen(haystack);
-  needle_len = strlen(needle);
-  if (needle_len == 0) return 1;
-  if (needle_len > haystack_len) return 0;
-  for (i = 0; i + needle_len <= haystack_len; ++i) {
-    size_t j;
-    for (j = 0; j < needle_len; ++j) {
-      unsigned char h = (unsigned char)haystack[i + j];
-      unsigned char n = (unsigned char)needle[j];
-      if (h >= 'A' && h <= 'Z') h = (unsigned char)(h + 32);
-      if (n >= 'A' && n <= 'Z') n = (unsigned char)(n + 32);
-      if (h != n) break;
-    }
-    if (j == needle_len) return 1;
-  }
-  return 0;
+  jsonpath_program_value_to_slice(left, left_buf, sizeof(left_buf), &haystack, &haystack_len);
+  jsonpath_program_value_to_slice(right, right_buf, sizeof(right_buf), &needle, &needle_len);
+  return jsonpath_contains_ci_simde(haystack, haystack_len, needle, needle_len);
 }
 
-static int jsonpath_program_match_contains(const json_path_program_t *program,
-                                           uint32_t index, const json_value_t *root,
-                                           const json_value_t *cur) {
+static int jsonpath_program_eval_binary_recursive(
+    const json_path_program_t *program, uint32_t index,
+    const json_value_t *root, const json_value_t *cur, unsigned depth) {
   const jsonpath_instruction_t *instruction =
       jsonpath_program_instruction(program, index);
   const jsonpath_instruction_t *left_instruction;
@@ -2383,16 +2602,24 @@ static int jsonpath_program_match_contains(const json_path_program_t *program,
   if (!instruction || instruction->down == JSONPATH_NO_INDEX ||
       !(left_instruction = jsonpath_program_instruction(program, instruction->down)) ||
       left_instruction->sibling == JSONPATH_NO_INDEX ||
-      !jsonpath_program_resolve(program, instruction->down, root, cur, &left) ||
-      !jsonpath_program_resolve(program, left_instruction->sibling, root, cur, &right))
+      !jsonpath_program_resolve_depth(program, instruction->down, root, cur, &left, depth + 1U) ||
+      !jsonpath_program_resolve_depth(program, left_instruction->sibling, root, cur, &right,
+                                      depth + 1U))
     return 0;
-  return jsonpath_program_contains_values(&left, &right);
+  switch (instruction->type) {
+  case JSONPATH_TOKEN_MATCH:
+  case JSONPATH_TOKEN_SEARCHFUNC:
+    return jsonpath_program_regex_values(program, instruction->regex_index, &left, &right, 0);
+  case JSONPATH_TOKEN_MATCHFUNC:
+    return jsonpath_program_regex_values(program, instruction->regex_index, &left, &right, 1);
+  case JSONPATH_TOKEN_CONTAINS:
+    return jsonpath_program_contains_values(&left, &right);
+  case JSONPATH_TOKEN_CONTAINS_CI:
+    return jsonpath_program_contains_ci_values(&left, &right);
+  default:
+    return 0;
+  }
 }
-
-static int jsonpath_program_expr_recursive(const json_path_program_t *program, uint32_t index,
-                                           const json_value_t *root, const json_value_t *cur,
-                                           int array_index, const char *key,
-                                           json_path_result_t *execution);
 
 /* Leaf executor helpers shared by the dispatch loop and the single-instruction
  * fast path (slot 0 result, no loop/switch overhead for the common shapes). */
@@ -2446,7 +2673,7 @@ static void jsonpath_vm_exec_cmp_leaf_str(const json_path_program_t *program,
   if (!rhs || !jsonpath_program_resolve(program, insn->src1, root, cur, &left) ||
       left.type != JSONPATH_TOKEN_STRING)
     return;
-  cmp = strcmp(left.str ? left.str : "", rhs);
+  cmp = jsonpath_compare_bytes(left.str, left.length, rhs, literal->string_len);
   value->num = jsonpath_program_apply_cmp(cmp, (int)insn->arg) ? 1 : 0;
 }
 
@@ -2511,25 +2738,8 @@ static int jsonpath_qvm_exists(void *opaque, uint32_t operand, int *out) {
 static int jsonpath_qvm_length(void *opaque, uint32_t operand,
                                qvm_value_t *out) {
   const jsonpath_qvm_context_t *ctx = (const jsonpath_qvm_context_t *)opaque;
-  const json_value_t *node =
-      operand == QVM_NO_OPERAND
-          ? ctx->cur
-          : jsonpath_program_eval_path(ctx->program, operand, ctx->root,
-                                       ctx->cur);
-  memset(out, 0, sizeof(*out));
-  out->type = JSONPATH_RT_INVALID;
-  if (!node) return 1;
-  if (json_type(node) == JSON_ARRAY) {
-    out->type = JSONPATH_TOKEN_NUMBER;
-    out->number = (double)json_array_size(node);
-  } else if (json_type(node) == JSON_OBJECT) {
-    out->type = JSONPATH_TOKEN_NUMBER;
-    out->number = (double)json_object_size(node);
-  } else if (json_type(node) == JSON_STRING) {
-    out->type = JSONPATH_TOKEN_NUMBER;
-    out->number =
-        (double)jsonpath_utf8_length(json_string(node), json_string_len(node));
-  }
+  uint32_t resolved = operand == QVM_NO_OPERAND ? JSONPATH_NO_INDEX : operand;
+  (void)jsonpath_program_measure_length(ctx->program, resolved, ctx->root, ctx->cur, out);
   return 1;
 }
 
@@ -2541,6 +2751,131 @@ static int jsonpath_qvm_count(void *opaque, uint32_t operand,
   out->number = (double)jsonpath_program_count_path(
       ctx->program, operand, ctx->root, ctx->cur);
   return 1;
+}
+
+static void jsonpath_vm_exec_match_leaf(const json_path_program_t *program,
+                                        uint32_t regex_index,
+                                        uint32_t path_index,
+                                        const json_value_t *root,
+                                        const json_value_t *cur,
+                                        int full_match,
+                                        jsonpath_runtime_value_t *value) {
+  const json_value_t *target;
+  char num_buf[64];
+  const char *haystack = "";
+  size_t haystack_len = 0U;
+  re_t compiled;
+  re_match_result_t match;
+
+  value->type = JSONPATH_TOKEN_BOOL;
+  value->num = 0;
+  if (!program || regex_index >= program->regex_count) return;
+  compiled = program->regexes[regex_index];
+  if (!compiled) return;
+
+  target = jsonpath_program_eval_path(program, path_index, root, cur);
+  if (target) {
+    switch (json_type(target)) {
+    case JSON_STRING:
+      haystack = json_string(target);
+      haystack_len = haystack ? json_string_len(target) : 0U;
+      if (!haystack) haystack = "";
+      break;
+    case JSON_BOOL:
+      if (json_bool(target)) {
+        haystack = "true";
+        haystack_len = 4U;
+      } else {
+        haystack = "false";
+        haystack_len = 5U;
+      }
+      break;
+    case JSON_NUMBER: {
+      int n = snprintf(num_buf, sizeof(num_buf), "%.17g", json_number(target));
+      if (n > 0) {
+        haystack = num_buf;
+        haystack_len = (size_t)n < sizeof(num_buf) ? (size_t)n : sizeof(num_buf) - 1U;
+      }
+      break;
+    }
+    default:
+      break;
+    }
+  }
+
+  if (re_matchn(compiled, haystack, haystack_len, NULL, &match) != RE_STATUS_OK) return;
+  if (full_match) {
+    value->num = (match.index == 0U && match.length == haystack_len) ? 1 : 0;
+  } else {
+    value->num = 1;
+  }
+}
+
+static void jsonpath_vm_exec_contains_leaf(const json_path_program_t *program,
+                                           uint32_t path_index,
+                                           uint32_t literal_index,
+                                           const json_value_t *root,
+                                           const json_value_t *cur,
+                                           int case_insensitive,
+                                           jsonpath_runtime_value_t *value) {
+  const json_value_t *target;
+  const jsonpath_instruction_t *literal;
+  char left_buf[64];
+  char right_buf[64];
+  const char *haystack = "";
+  size_t haystack_len = 0U;
+  const char *needle = "";
+  size_t needle_len = 0U;
+
+  value->type = JSONPATH_TOKEN_BOOL;
+  value->num = 0;
+  literal = jsonpath_program_instruction(program, literal_index);
+  if (!literal) return;
+
+  if (literal->type == JSONPATH_TOKEN_STRING) {
+    needle = jsonpath_program_string(program, literal);
+    if (!needle) return;
+    needle_len = literal->string_len;
+  } else {
+    jsonpath_runtime_value_t rhs;
+    memset(&rhs, 0, sizeof(rhs));
+    if (!jsonpath_program_resolve(program, literal_index, root, cur, &rhs)) return;
+    jsonpath_program_value_to_slice(&rhs, right_buf, sizeof(right_buf), &needle, &needle_len);
+  }
+
+  target = jsonpath_program_eval_path(program, path_index, root, cur);
+  if (target) {
+    switch (json_type(target)) {
+    case JSON_STRING:
+      haystack = json_string(target);
+      haystack_len = haystack ? json_string_len(target) : 0U;
+      if (!haystack) haystack = "";
+      break;
+    case JSON_BOOL:
+      if (json_bool(target)) {
+        haystack = "true";
+        haystack_len = 4U;
+      } else {
+        haystack = "false";
+        haystack_len = 5U;
+      }
+      break;
+    case JSON_NUMBER: {
+      int n = snprintf(left_buf, sizeof(left_buf), "%.17g", json_number(target));
+      if (n > 0) {
+        haystack = left_buf;
+        haystack_len = (size_t)n < sizeof(left_buf) ? (size_t)n : sizeof(left_buf) - 1U;
+      }
+      break;
+    }
+    default:
+      break;
+    }
+  }
+
+  value->num = case_insensitive
+                   ? jsonpath_contains_ci_simde(haystack, haystack_len, needle, needle_len)
+                   : jsonpath_contains_simde(haystack, haystack_len, needle, needle_len);
 }
 
 static int jsonpath_qvm_leaf(void *opaque, qvm_opcode_t op, uint32_t arg,
@@ -2562,6 +2897,18 @@ static int jsonpath_qvm_leaf(void *opaque, qvm_opcode_t op, uint32_t arg,
   case QVM_OP_CMP_LEAF_STRING:
     jsonpath_vm_exec_cmp_leaf_str(ctx->program, &insn, ctx->root, ctx->cur,
                                   out);
+    return 1;
+  case QVM_OP_MATCH_LEAF:
+    jsonpath_vm_exec_match_leaf(ctx->program, arg, src1, ctx->root, ctx->cur, 0, out);
+    return 1;
+  case QVM_OP_MATCH_FULL_LEAF:
+    jsonpath_vm_exec_match_leaf(ctx->program, arg, src1, ctx->root, ctx->cur, 1, out);
+    return 1;
+  case QVM_OP_CONTAINS_LEAF:
+    jsonpath_vm_exec_contains_leaf(ctx->program, src1, src2, ctx->root, ctx->cur, 0, out);
+    return 1;
+  case QVM_OP_CONTAINS_CI_LEAF:
+    jsonpath_vm_exec_contains_leaf(ctx->program, src1, src2, ctx->root, ctx->cur, 1, out);
     return 1;
   case QVM_OP_CMP_LENGTH_LEAF:
     if (!jsonpath_qvm_length(opaque, src1, &measured)) return 0;
@@ -2622,10 +2969,10 @@ static const qvm_exec_ops_t jsonpath_qvm_ops = {
 
 static int jsonpath_vm_run(const json_path_program_t *program, uint32_t offset, uint32_t len,
                            const json_value_t *root, const json_value_t *cur,
-                           int array_index, const char *key,
+                           int array_index, const char *key, size_t key_len,
                            json_path_result_t *execution) {
   jsonpath_qvm_context_t context = {program, root, cur};
-  qvm_exec_input_t input = {array_index, key, key ? strlen(key) : 0};
+  qvm_exec_input_t input = {array_index, key, key ? key_len : 0U};
   qvm_value_t result;
   if (!program || !program->expr_vm || offset >= program->expr_vm_count)
     return 0;
@@ -2650,87 +2997,100 @@ static int jsonpath_vm_run(const json_path_program_t *program, uint32_t offset, 
   return jsonpath_vm_truthy(&result);
 }
 
-static int jsonpath_program_expr(const json_path_program_t *program, uint32_t index,
-                                 const json_value_t *root, const json_value_t *cur,
-                                 int array_index, const char *key,
-                                 json_path_result_t *execution) {
+static int jsonpath_program_expr_depth(const json_path_program_t *program, uint32_t index,
+                                       const json_value_t *root, const json_value_t *cur,
+                                       int array_index, const char *key, size_t key_len,
+                                       json_path_result_t *execution, unsigned depth) {
   const jsonpath_instruction_t *instruction =
       jsonpath_program_instruction(program, index);
-  if (!instruction) return 0;
+  if (!instruction || depth > JSONPATH_MAX_RECURSION_DEPTH) return 0;
   if (program->expr_vm && instruction->expr_vm_offset != JSONPATH_NO_INDEX &&
       instruction->expr_vm_len > 0) {
     return jsonpath_vm_run(program, instruction->expr_vm_offset, instruction->expr_vm_len,
-                           root, cur, array_index, key, execution);
+                           root, cur, array_index, key, key_len, execution);
   }
-  return jsonpath_program_expr_recursive(program, index, root, cur, array_index, key,
-                                         execution);
+  return jsonpath_program_expr_recursive_depth(program, index, root, cur, array_index, key,
+                                               key_len, execution, depth);
 }
 
-static int jsonpath_program_expr_recursive(const json_path_program_t *program, uint32_t index,
-                                 const json_value_t *root, const json_value_t *cur,
-                                 int array_index, const char *key,
-                                 json_path_result_t *execution) {
+static int jsonpath_program_expr_recursive_depth(
+    const json_path_program_t *program, uint32_t index,
+    const json_value_t *root, const json_value_t *cur,
+    int array_index, const char *key, size_t key_len,
+    json_path_result_t *execution, unsigned depth) {
   const jsonpath_instruction_t *instruction =
       jsonpath_program_instruction(program, index);
   uint32_t child;
-  if (!instruction) return 0;
+  if (!instruction || depth > JSONPATH_MAX_RECURSION_DEPTH) return 0;
   switch (instruction->type) {
   case JSONPATH_TOKEN_WILDCARD: return 1;
+  case JSONPATH_TOKEN_BOOL: return instruction->num != 0;
   case JSONPATH_TOKEN_EQ:
   case JSONPATH_TOKEN_NE:
   case JSONPATH_TOKEN_LT:
   case JSONPATH_TOKEN_LE:
   case JSONPATH_TOKEN_GT:
   case JSONPATH_TOKEN_GE:
-    return jsonpath_program_compare(program, index, root, cur);
+    return jsonpath_program_compare_depth(program, index, root, cur, depth + 1U);
   case JSONPATH_TOKEN_MATCH:
-    return jsonpath_program_match_like(program, index, root, cur);
   case JSONPATH_TOKEN_CONTAINS:
-    return jsonpath_program_match_contains(program, index, root, cur);
+  case JSONPATH_TOKEN_CONTAINS_CI:
+  case JSONPATH_TOKEN_MATCHFUNC:
+  case JSONPATH_TOKEN_SEARCHFUNC:
+    return jsonpath_program_eval_binary_recursive(program, index, root, cur, depth + 1U);
+  case JSONPATH_TOKEN_LENGTH: {
+    jsonpath_runtime_value_t measured;
+    return jsonpath_program_measure_length(program, instruction->down, root, cur, &measured) &&
+           jsonpath_vm_truthy(&measured);
+  }
+  case JSONPATH_TOKEN_COUNT:
+    return jsonpath_program_count_path(program, instruction->down, root, cur) != 0U;
   case JSONPATH_TOKEN_ROOT:
   case JSONPATH_TOKEN_THIS:
     return jsonpath_program_eval_path(program, index, root, cur) != NULL;
   case JSONPATH_TOKEN_NOT:
     return instruction->down != JSONPATH_NO_INDEX &&
-           !jsonpath_program_expr(program, instruction->down, root, cur, array_index, key,
-                                  execution);
+           !jsonpath_program_expr_depth(program, instruction->down, root, cur, array_index, key,
+                                        key_len, execution, depth + 1U);
   case JSONPATH_TOKEN_AND:
     for (child = instruction->down; child != JSONPATH_NO_INDEX;) {
-      if (!jsonpath_program_expr(program, child, root, cur, array_index, key, execution)) return 0;
+      if (!jsonpath_program_expr_depth(program, child, root, cur, array_index, key, key_len,
+                                       execution, depth + 1U))
+        return 0;
       child = jsonpath_program_instruction(program, child)->sibling;
     }
     return 1;
   case JSONPATH_TOKEN_OR:
   case JSONPATH_TOKEN_UNION:
     for (child = instruction->down; child != JSONPATH_NO_INDEX;) {
-      if (jsonpath_program_expr(program, child, root, cur, array_index, key, execution)) return 1;
+      if (jsonpath_program_expr_depth(program, child, root, cur, array_index, key, key_len,
+                                      execution, depth + 1U))
+        return 1;
       child = jsonpath_program_instruction(program, child)->sibling;
     }
     return 0;
   case JSONPATH_TOKEN_STRING: {
     const char *text = jsonpath_program_string(program, instruction);
-    return key && text && instruction->string_len == strlen(key) &&
-           memcmp(text, key, instruction->string_len) == 0;
+    return key && text && instruction->string_len == key_len &&
+           memcmp(text, key, key_len) == 0;
   }
-  case JSONPATH_TOKEN_NUMBER: return array_index == instruction->num;
+  case JSONPATH_TOKEN_NUMBER:
+    return instruction->has_exact_int && array_index >= 0 && array_index == instruction->num;
   default: return 0;
   }
 }
 
 static const json_value_t *jsonpath_program_match_expr(
     const json_path_program_t *program, uint32_t index, const json_value_t *root,
-    const json_value_t *cur, json_path_result_t *result, int first_only) {
+    const json_value_t *cur, json_path_result_t *result, int first_only,
+    unsigned depth) {
   const jsonpath_instruction_t *instruction =
       jsonpath_program_instruction(program, index);
   const json_value_t *matched = NULL;
   uint32_t selector;
   int is_union;
-  if (!instruction || !cur) return NULL;
+  if (!instruction || !cur || depth > JSONPATH_MAX_RECURSION_DEPTH) return NULL;
 
-  /* RFC 9535 2.5.1.2: a bracketed selection evaluates each selector
-   * independently and concatenates the per-selector nodelists in the order the
-   * selectors appear, keeping a node matched by several selectors as many
-   * times as it matches. For a single instruction the same loop runs once. */
   is_union = instruction->type == JSONPATH_TOKEN_UNION;
   selector = is_union ? instruction->down : index;
   while (selector != JSONPATH_NO_INDEX) {
@@ -2739,11 +3099,12 @@ static const json_value_t *jsonpath_program_match_expr(
     if (json_type(cur) == JSON_OBJECT) {
       count = json_object_size(cur);
       for (i = 0; i < count; ++i) {
-        const char *key = json_object_key(cur, i);
+        vstr key = json_object_key_v(cur, i);
         const json_value_t *value = json_object_value(cur, i);
-        if (jsonpath_program_expr(program, selector, root, value, -1, key, result)) {
-          matched = jsonpath_program_match_next(program, instruction->sibling, root, value,
-                                                result, first_only);
+        if (jsonpath_program_expr_depth(program, selector, root, value, -1, key.data, key.len,
+                                        result, depth + 1U)) {
+          matched = jsonpath_program_match_next_depth(program, instruction->sibling, root, value,
+                                                      result, first_only, depth + 1U);
           if (matched && first_only) return matched;
         }
       }
@@ -2751,9 +3112,11 @@ static const json_value_t *jsonpath_program_match_expr(
       count = json_array_size(cur);
       for (i = 0; i < count; ++i) {
         const json_value_t *value = json_array_get(cur, i);
-        if (jsonpath_program_expr(program, selector, root, value, (int)i, NULL, result)) {
-          matched = jsonpath_program_match_next(program, instruction->sibling, root, value,
-                                                result, first_only);
+        int idx = i <= (size_t)INT_MAX ? (int)i : -1;
+        if (jsonpath_program_expr_depth(program, selector, root, value, idx, NULL, 0U, result,
+                                        depth + 1U)) {
+          matched = jsonpath_program_match_next_depth(program, instruction->sibling, root, value,
+                                                      result, first_only, depth + 1U);
           if (matched && first_only) return matched;
         }
       }
@@ -2766,15 +3129,13 @@ static const json_value_t *jsonpath_program_match_expr(
 
 static const json_value_t *jsonpath_program_match_descendant(
     const json_path_program_t *program, uint32_t selector, const json_value_t *root,
-    const json_value_t *cur, json_path_result_t *result, int first_only) {
+    const json_value_t *cur, json_path_result_t *result, int first_only,
+    unsigned depth) {
   const json_value_t *matched;
-  if (!cur) return NULL;
-  /* RFC 9535 2.5.2: the descendant segment visits the input node itself and
-   * every descendant, applying the selector to each visited node in document
-   * order (depth-first preorder). The selector resumes with the continuation
-   * through its rewired sibling. Each recursion step applies the selector to
-   * the node it receives exactly once, so no visited node is matched twice. */
-  matched = jsonpath_program_match_next(program, selector, root, cur, result, first_only);
+  if (!cur || depth > JSONPATH_MAX_RECURSION_DEPTH) return NULL;
+
+  matched = jsonpath_program_match_next_depth(program, selector, root, cur, result, first_only,
+                                              depth + 1U);
   if (matched && first_only) return matched;
   if (json_type(cur) == JSON_OBJECT) {
     const size_t count = json_object_size(cur);
@@ -2782,7 +3143,7 @@ static const json_value_t *jsonpath_program_match_descendant(
     for (i = 0; i < count; ++i) {
       const json_value_t *child = json_object_value(cur, i);
       matched = jsonpath_program_match_descendant(program, selector, root, child,
-                                                  result, first_only);
+                                                  result, first_only, depth + 1U);
       if (matched && first_only) return matched;
     }
   } else if (json_type(cur) == JSON_ARRAY) {
@@ -2791,21 +3152,22 @@ static const json_value_t *jsonpath_program_match_descendant(
     for (i = 0; i < count; ++i) {
       const json_value_t *child = json_array_get(cur, i);
       matched = jsonpath_program_match_descendant(program, selector, root, child,
-                                                  result, first_only);
+                                                  result, first_only, depth + 1U);
       if (matched && first_only) return matched;
     }
   }
   return NULL;
 }
 
-static const json_value_t *jsonpath_program_match_next(
+static const json_value_t *jsonpath_program_match_next_depth(
     const json_path_program_t *program, uint32_t index, const json_value_t *root,
-    const json_value_t *cur, json_path_result_t *result, int first_only) {
+    const json_value_t *cur, json_path_result_t *result, int first_only,
+    unsigned depth) {
   const jsonpath_instruction_t *instruction;
   const json_value_t *next;
-  int array_index;
+  long long array_index;
   size_t len;
-  if (!cur) return NULL;
+  if (!cur || depth > JSONPATH_MAX_RECURSION_DEPTH) return NULL;
   if (index == JSONPATH_NO_INDEX) {
     jsonpath_result_push(result, cur);
     return cur;
@@ -2819,26 +3181,22 @@ static const json_value_t *jsonpath_program_match_next(
     if (!key) return NULL;
     next = json_object_get_hashed_v(
         cur, vstr_from_buf(key, instruction->string_len), instruction->key_hash);
-    return next ? jsonpath_program_match_next(program, instruction->sibling, root, next,
-                                              result, first_only)
+    return next ? jsonpath_program_match_next_depth(program, instruction->sibling, root, next,
+                                                    result, first_only, depth + 1U)
                 : NULL;
   }
   case JSONPATH_TOKEN_NUMBER:
-    if (json_type(cur) != JSON_ARRAY) return NULL;
-    array_index = instruction->num;
+    if (json_type(cur) != JSON_ARRAY || !instruction->has_exact_int) return NULL;
+    array_index = (long long)instruction->num;
     len = json_array_size(cur);
-    if (array_index < 0) array_index += (int)len;
+    if (array_index < 0) array_index += (long long)len;
     if (array_index < 0 || (size_t)array_index >= len) return NULL;
     next = json_array_get(cur, (size_t)array_index);
-    return jsonpath_program_match_next(program, instruction->sibling, root, next, result,
-                                       first_only);
+    return jsonpath_program_match_next_depth(program, instruction->sibling, root, next, result,
+                                             first_only, depth + 1U);
   case JSONPATH_TOKEN_SLICE:
     if (json_type(cur) != JSON_ARRAY) return NULL;
     {
-      /* RFC 9535 2.3.4: slice [start:end:step]. Omitted components use the
-       * defaults below; step 0 yields an empty list. Indices iterate in
-       * ascending order for step > 0 and descending order for step < 0,
-       * resuming the remaining segments for every selected element. */
       len = json_array_size(cur);
       const long long step = (instruction->slice_mask & JSONPATH_SLICE_HAS_STEP)
                                  ? (long long)instruction->num3
@@ -2879,17 +3237,17 @@ static const json_value_t *jsonpath_program_match_next(
         if (step > 0 && i >= upper) break;
         if (step < 0 && i <= lower) break;
         next = json_array_get(cur, (size_t)i);
-        matched = jsonpath_program_match_next(program, instruction->sibling, root, next,
-                                              result, first_only);
+        matched = jsonpath_program_match_next_depth(program, instruction->sibling, root, next,
+                                                    result, first_only, depth + 1U);
         if (matched && first_only) return matched;
       }
       return matched;
     }
   case JSONPATH_TOKEN_DESCENDANT:
     return jsonpath_program_match_descendant(program, instruction->down, root, cur,
-                                             result, first_only);
+                                             result, first_only, depth + 1U);
   default:
-    return jsonpath_program_match_expr(program, index, root, cur, result, first_only);
+    return jsonpath_program_match_expr(program, index, root, cur, result, first_only, depth + 1U);
   }
 }
 

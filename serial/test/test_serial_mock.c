@@ -27,6 +27,7 @@ static int fake_handle_marker = 0;
 typedef struct backend_probe {
   size_t calls;
   void *first_handle;
+  size_t first_count;
   int result;
 } backend_probe;
 
@@ -35,8 +36,10 @@ static backend_probe write_probe;
 
 static int fake_nonblocking_read(void *handle, void *buffer, size_t count) {
   (void)buffer;
-  (void)count;
-  if (read_probe.calls++ == 0u) read_probe.first_handle = handle;
+  if (read_probe.calls++ == 0u) {
+    read_probe.first_handle = handle;
+    read_probe.first_count = count;
+  }
   return read_probe.result;
 }
 
@@ -256,6 +259,41 @@ suite("serial mocked backend") {
     check(read_probe.first_handle == FAKE_HANDLE);
 
     TLOG_DEBUGF("mocked rx pump delivered {} bytes", bytes_read);
+  }
+
+  it("reads the full writable tail before wrapping a fragmented rx ring") {
+    static const char prefix[] = "abcdefghijkl";
+    static const char next[] = "1234567890!";
+    static const char expected[] = "ijkl1234567890!";
+    serial_config_t config;
+    char output[sizeof(expected) - 1];
+    size_t count = 0;
+
+    serial_config_default(&config);
+    config.rx_buffer_size = 16;
+    config.tx_buffer_size = 16;
+    config.io_chunk_size = sizeof(next) - 1;
+    config.poll_interval_ms = 5;
+
+    check_equal(serial_create(&serial, &config), SALTS_SERIAL_OK);
+    check_equal(serial_buffer_rx(serial, prefix, sizeof(prefix) - 1, &count),
+                SALTS_SERIAL_OK);
+    check_equal(count, sizeof(prefix) - 1);
+    check_equal(serial_read_buffered(serial, output, 8, &count), SALTS_SERIAL_OK);
+    check_equal(count, 8u);
+    memcpy(fake_rx_data, next, sizeof(next) - 1);
+    fake_rx_len = sizeof(next) - 1;
+    serial_test_set_handle(serial, FAKE_HANDLE);
+
+    check_equal(serial_start_async(serial), SALTS_SERIAL_OK);
+    check_true(wait_for_buffer_count(serial, serial_rx_available, sizeof(output)));
+    check_equal(serial_stop_async(serial), SALTS_SERIAL_OK);
+    check_equal(read_probe.first_count, 4u);
+    check_equal(read_probe.calls, 2u);
+    check_equal(serial_read_buffered(serial, output, sizeof(output), &count),
+                SALTS_SERIAL_OK);
+    check_equal(count, sizeof(output));
+    check_equal(output, expected, sizeof(output));
   }
 
   it("drains tx bytes through the mocked backend") {

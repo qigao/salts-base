@@ -8,7 +8,13 @@
     ]
   },
   "install": {
-    "headers": [{ "from": "include", "to": "include" }]
+    "headers": [{ "from": "include", "to": "include" }],
+    "assets": [
+      {
+        "from": "$vcpkg/share/pcre2/copyright",
+        "to": "share/licenses/SaltsCore/pcre2"
+      }
+    ]
   },
   "public": {
     "includeDirs": [

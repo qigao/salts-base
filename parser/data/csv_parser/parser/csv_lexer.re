@@ -1,7 +1,7 @@
 // re2c $INPUT -o $OUTPUT
 /**
  * @file csv_lexer.re
- * @brief CSV Lexer using re2c (RFC 4180 compliant)
+ * @brief CSV Lexer using re2c + SIMDe fast paths (RFC 4180 compliant)
  *
  * RFC 4180 Summary:
  * - Fields separated by commas
@@ -9,10 +9,8 @@
  * - Fields may be quoted with double quotes
  * - Quoted fields may contain commas, newlines, and escaped quotes ("")
  *
- * This lexer is stateful to handle empty fields:
- * - Emits synthetic empty FIELD token between consecutive commas
- * - Emits empty FIELD at start of row before comma
- * - Emits empty FIELD at end of row after comma
+ * State is stored per csv_lexer_t instance so multiple lexers / iterators on
+ * the same thread are fully reentrant without TLS overhead.
  *
  * Build: re2c -o csv_lexer_gen.c csv_lexer.re
  */
@@ -20,45 +18,20 @@
 #include "csv_lexer.h"
 #include "csv_lexer_simde.h"
 #include "csv_grammar_gen.h"
-#include <core/scan.h>
-#include <string.h>
 #include <stdio.h>
+#include <string.h>
 
 void csv_lexer_init(csv_lexer_t *lexer, const char *input, size_t length) {
     if (!lexer) return;
     lexer->input  = input;
     lexer->cursor = input;
-    lexer->limit  = input + length;
+    lexer->limit  = input ? (input + length) : NULL;
     lexer->marker = input;
     lexer->line   = 1;
     lexer->column = 1;
+    lexer->state  = CSV_LEXER_STATE_ROW_START;
     lexer->error[0] = '\0';
 }
-
-/* Inlined tails avoid shared-library call overhead for one-vector payloads. */
-enum { CSV_QUOTED_SCALAR_LIMIT = 16 };
-
-static inline int has_escaped_quote(const char *p, size_t len) {
-    if (len <= CSV_QUOTED_SCALAR_LIMIT) {
-        for (size_t i = 1u; i < len; ++i)
-            if (p[i - 1u] == '"' && p[i] == '"') return 1;
-        return 0;
-    }
-    return scan_mem(p, len, "\"\"", 2u) != NULL;
-}
-
-// State tracking for empty fields
-typedef enum {
-    STATE_ROW_START,      // At start of row (or after newline)
-    STATE_AFTER_FIELD,    // Just emitted a field
-    STATE_AFTER_COMMA,    // Just emitted a comma, need to check for empty field
-} lexer_state_t;
-
-#ifdef _MSC_VER
-static __declspec(thread) lexer_state_t g_state = STATE_ROW_START;
-#else
-static __thread lexer_state_t g_state = STATE_ROW_START;
-#endif
 
 int csv_lexer_next(csv_lexer_t *lexer, csv_token_t *token) {
     if (!lexer || !token) return -1;
@@ -67,63 +40,103 @@ int csv_lexer_next(csv_lexer_t *lexer, csv_token_t *token) {
     const char *YYMARKER = lexer->marker;
     const char *YYLIMIT  = lexer->limit;
     const char *token_start;
+    int state = lexer->state;
 
-    token->value = NULL;
-    token->length = 0;
-    token->needs_unescape = 0;
-
-    // Check for empty field conditions
-    if (g_state == STATE_AFTER_COMMA) {
-        // Peek at next character
+    if (state == CSV_LEXER_STATE_AFTER_COMMA) {
         if (YYCURSOR >= YYLIMIT || *YYCURSOR == ',' || *YYCURSOR == '\n' || *YYCURSOR == '\r') {
-            // Empty field: emit synthetic FIELD token
             token->type = CSV_TOKEN_FIELD;
             token->value = "";
             token->length = 0;
             token->needs_unescape = 0;
-            g_state = STATE_AFTER_FIELD;
+            lexer->state = (YYCURSOR >= YYLIMIT) ? CSV_LEXER_STATE_ROW_START
+                                                 : CSV_LEXER_STATE_AFTER_FIELD;
             return 1;
         }
-    }
-
-    if (g_state == STATE_ROW_START && YYCURSOR < YYLIMIT && *YYCURSOR == ',') {
-        // Empty field at start of row
+    } else if (YYCURSOR >= YYLIMIT) {
+        token->type = 0;
+        token->value = NULL;
+        token->length = 0;
+        token->needs_unescape = 0;
+        lexer->state = CSV_LEXER_STATE_ROW_START;
+        return 0;
+    } else if (state == CSV_LEXER_STATE_ROW_START && *YYCURSOR == ',') {
         token->type = CSV_TOKEN_FIELD;
         token->value = "";
         token->length = 0;
         token->needs_unescape = 0;
-        g_state = STATE_AFTER_FIELD;
+        lexer->state = CSV_LEXER_STATE_AFTER_FIELD;
         return 1;
     }
 
-    if (YYCURSOR >= YYLIMIT) {
-        // End of input - check if we need trailing empty field
-        if (g_state == STATE_AFTER_COMMA) {
-            token->type = CSV_TOKEN_FIELD;
-            token->value = "";
-            token->length = 0;
-            g_state = STATE_ROW_START;
-            return 1;
-        }
-        token->type = 0;
-        g_state = STATE_ROW_START;
-        return 0;
+    token_start = YYCURSOR;
+    unsigned char first = (unsigned char)*YYCURSOR;
+
+    /* Fast 1-byte structural dispatch avoids SIMD setup on delimiters and newlines. */
+    if (first == ',') {
+        token->type = CSV_TOKEN_COMMA;
+        token->value = token_start;
+        token->length = 1;
+        token->needs_unescape = 0;
+        lexer->cursor = YYCURSOR + 1;
+        lexer->column += 1;
+        lexer->state = CSV_LEXER_STATE_AFTER_COMMA;
+        return 1;
     }
 
-    token_start = YYCURSOR;
+    if (first == '\n') {
+        token->type = CSV_TOKEN_NEWLINE;
+        token->value = token_start;
+        token->length = 1;
+        token->needs_unescape = 0;
+        lexer->cursor = YYCURSOR + 1;
+        lexer->line += 1;
+        lexer->column = 1;
+        lexer->state = CSV_LEXER_STATE_ROW_START;
+        return 1;
+    }
 
-    const char *unquoted_end = csv_find_unquoted_field_end_simde(YYCURSOR, YYLIMIT);
-    if (unquoted_end > YYCURSOR) {
+    if (first == '\r') {
+        if (YYCURSOR + 1 < YYLIMIT && YYCURSOR[1] == '\n') {
+            token->type = CSV_TOKEN_NEWLINE;
+            token->value = token_start;
+            token->length = 2;
+            token->needs_unescape = 0;
+            lexer->cursor = YYCURSOR + 2;
+            lexer->line += 1;
+            lexer->column = 1;
+            lexer->state = CSV_LEXER_STATE_ROW_START;
+            return 1;
+        }
+        /* Bare '\r' falls through to re2c error path below. */
+    } else if (first == '"') {
+        int needs_unescape = 0;
+        const char *quoted_end = csv_scan_quoted_field_simde(
+            token_start, YYLIMIT, &lexer->line, &lexer->column, &needs_unescape);
+        if (quoted_end != NULL) {
+            token->type = CSV_TOKEN_FIELD;
+            token->value = token_start + 1;
+            token->length = (size_t)(quoted_end - token_start - 2);
+            token->needs_unescape = needs_unescape;
+            lexer->cursor = quoted_end;
+            lexer->state = CSV_LEXER_STATE_AFTER_FIELD;
+            return 1;
+        }
+        /* Unclosed quote or embedded NUL falls through to re2c error path. */
+    } else if (first != '\0') {
+        const char *unquoted_end = csv_find_unquoted_field_end_simde(YYCURSOR + 1, YYLIMIT);
         token->type = CSV_TOKEN_FIELD;
         token->value = token_start;
         token->length = (size_t)(unquoted_end - token_start);
         token->needs_unescape = 0;
         lexer->column += (int)token->length;
         lexer->cursor = unquoted_end;
-        lexer->marker = YYMARKER;
-        g_state = STATE_AFTER_FIELD;
+        lexer->state = CSV_LEXER_STATE_AFTER_FIELD;
         return 1;
     }
+
+    token->value = NULL;
+    token->length = 0;
+    token->needs_unescape = 0;
 
     /*!re2c
         re2c:define:YYCTYPE = "unsigned char";
@@ -140,7 +153,7 @@ int csv_lexer_next(csv_lexer_t *lexer, csv_token_t *token) {
             token->type = 0;
             lexer->cursor = YYCURSOR;
             lexer->marker = YYMARKER;
-            g_state = STATE_ROW_START;
+            lexer->state = CSV_LEXER_STATE_ROW_START;
             return 0;
         }
 
@@ -151,7 +164,7 @@ int csv_lexer_next(csv_lexer_t *lexer, csv_token_t *token) {
             lexer->cursor = YYCURSOR;
             lexer->marker = YYMARKER;
             lexer->column++;
-            g_state = STATE_AFTER_COMMA;
+            lexer->state = CSV_LEXER_STATE_AFTER_COMMA;
             return 1;
         }
 
@@ -163,7 +176,7 @@ int csv_lexer_next(csv_lexer_t *lexer, csv_token_t *token) {
             lexer->marker = YYMARKER;
             lexer->line++;
             lexer->column = 1;
-            g_state = STATE_ROW_START;
+            lexer->state = CSV_LEXER_STATE_ROW_START;
             return 1;
         }
 
@@ -171,28 +184,18 @@ int csv_lexer_next(csv_lexer_t *lexer, csv_token_t *token) {
             token->type = CSV_TOKEN_FIELD;
             token->value = token_start + 1;
             token->length = (size_t)(YYCURSOR - token_start - 2);
-            token->needs_unescape = has_escaped_quote(token->value, token->length);
-            if (token->length <= CSV_QUOTED_SCALAR_LIMIT) {
-                for (const char *p = token_start; p < YYCURSOR; ++p) {
-                    if (*p == '\n') {
-                        lexer->line++;
-                        lexer->column = 1;
-                    } else lexer->column++;
-                }
-            } else {
-                const char *p = token_start;
-                while (p < YYCURSOR) {
-                    const char *newline = scan_to_char(p, YYCURSOR, '\n');
-                    lexer->column += (int)(newline - p);
-                    if (newline == YYCURSOR) break;
+            token->needs_unescape = 0;
+            for (const char *p = token_start; p < YYCURSOR; ++p) {
+                if (*p == '\n') {
                     lexer->line++;
                     lexer->column = 1;
-                    p = newline + 1u;
+                } else {
+                    lexer->column++;
                 }
             }
             lexer->cursor = YYCURSOR;
             lexer->marker = YYMARKER;
-            g_state = STATE_AFTER_FIELD;
+            lexer->state = CSV_LEXER_STATE_AFTER_FIELD;
             return 1;
         }
 
@@ -204,7 +207,7 @@ int csv_lexer_next(csv_lexer_t *lexer, csv_token_t *token) {
             lexer->column += (int)token->length;
             lexer->cursor = YYCURSOR;
             lexer->marker = YYMARKER;
-            g_state = STATE_AFTER_FIELD;
+            lexer->state = CSV_LEXER_STATE_AFTER_FIELD;
             return 1;
         }
 
@@ -221,5 +224,5 @@ int csv_lexer_next(csv_lexer_t *lexer, csv_token_t *token) {
 }
 
 void csv_lexer_reset_state(void) {
-    g_state = STATE_ROW_START;
+    /* Lexer state is per-instance in csv_lexer_t.state; kept for compatibility. */
 }

@@ -53,17 +53,31 @@ cxml_string new_cxml_string_s(const char* raw){
     return str;
 }
 
+void cxml_string_reserve(cxml_string *str, unsigned int min_cap) {
+    if (!str || min_cap <= str->_cap) return;
+    char *next = RALLOC(char, str->_raw_chars, min_cap);
+    str->_raw_chars = next;
+    str->_cap = min_cap;
+}
+
 // mutating function.
 // mutates the original cxml_string object str
 void cxml_string_append(cxml_string *str, const char *raw, unsigned int len) {
     if (!str || !raw) return;
     if (!len) return;
-    if ((str->_len + len + 1) >= str->_cap) {
-        str->_cap = GROW_CXSTR_CAP((str->_cap + 1), (len));
-        str->_raw_chars = RALLOC(char, str->_raw_chars, str->_cap);
+    unsigned int needed = str->_len + len + 1u;
+    if (needed > str->_cap) {
+        unsigned int new_cap = str->_cap == 0u
+            ? needed
+            : GROW_CXSTR_CAP(str->_cap, needed);
+        if (new_cap < needed) new_cap = needed;
+        char *next = RALLOC(char, str->_raw_chars, new_cap);
+        str->_raw_chars = next;
+        str->_cap = new_cap;
     }
     memcpy((str->_raw_chars + str->_len), raw, len);
     str->_len += len;
+    str->_raw_chars[str->_len] = '\0';
 }
 
 // mutating function.
@@ -81,13 +95,21 @@ void cxml_string_str_append(cxml_string *acc, cxml_string *str){
 }
 
 void cxml_string_n_append(cxml_string *str, char raw, int ntimes){
-    if (!str || !ntimes) return;
-    if (str->_len + ntimes >= str->_cap){
-        str->_cap = GROW_CXSTR_CAP((str->_cap + ntimes), (0u));
-        str->_raw_chars = RALLOC(char, str->_raw_chars, str->_cap);
+    if (!str || ntimes <= 0) return;
+    unsigned int un = (unsigned int)ntimes;
+    unsigned int needed = str->_len + un + 1u;
+    if (needed > str->_cap){
+        unsigned int new_cap = str->_cap == 0u
+            ? needed
+            : GROW_CXSTR_CAP(str->_cap, needed);
+        if (new_cap < needed) new_cap = needed;
+        char *next = RALLOC(char, str->_raw_chars, new_cap);
+        str->_raw_chars = next;
+        str->_cap = new_cap;
     }
-    memset(str->_raw_chars + str->_len, raw, ntimes);
-    str->_len += ntimes;
+    memset(str->_raw_chars + str->_len, raw, un);
+    str->_len += un;
+    str->_raw_chars[str->_len] = '\0';
 }
 
 // non-mutating

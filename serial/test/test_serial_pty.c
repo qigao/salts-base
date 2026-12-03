@@ -69,12 +69,16 @@ static int serial_pty_native_contract(void) {
   cfmakeraw(&initial);
   REQUIRE(tcsetattr(slave, TCSANOW, &initial) == 0);
   serial_config_default(&config);
+  config.baudrate = 19200;
   config.rx_buffer_size = 8u;
   config.tx_buffer_size = 8u;
   config.io_chunk_size = 4u;
   config.poll_interval_ms = 1u;
   REQUIRE(serial_create(&serial, &config) == SALTS_SERIAL_OK);
   REQUIRE(serial_open(serial, name, SALTS_SERIAL_MODE_READ_WRITE) == SALTS_SERIAL_OK);
+  REQUIRE(tcgetattr(slave, &initial) == 0);
+  REQUIRE(cfgetispeed(&initial) == B19200);
+  REQUIRE(cfgetospeed(&initial) == B19200);
   REQUIRE(close(slave) == 0);
   slave = -1;
   REQUIRE(serial_event_set_create(&events) == SALTS_SERIAL_OK);
@@ -140,11 +144,50 @@ cleanup:
   return result;
 }
 
+static int serial_pty_unsupported_baudrate(void) {
+  serial_config_t config;
+  serial_t *serial = NULL;
+  struct termios settings;
+  char name[256] = {0};
+  int master = -1;
+  int slave = -1;
+  int result = 1;
+
+  REQUIRE(openpty(&master, &slave, name, NULL, NULL) == 0);
+  REQUIRE(tcgetattr(slave, &settings) == 0);
+  REQUIRE(cfsetispeed(&settings, B9600) == 0);
+  REQUIRE(cfsetospeed(&settings, B9600) == 0);
+  REQUIRE(tcsetattr(slave, TCSANOW, &settings) == 0);
+
+  serial_config_default(&config);
+  config.baudrate = 12345;
+  REQUIRE(serial_create(&serial, &config) == SALTS_SERIAL_OK);
+  REQUIRE(serial_open(serial, name, SALTS_SERIAL_MODE_READ_WRITE) ==
+          SALTS_SERIAL_INVALID_VALUE);
+  REQUIRE(serial_open(serial, name, SALTS_SERIAL_MODE_READ_WRITE) ==
+          SALTS_SERIAL_INVALID_VALUE);
+  REQUIRE(tcgetattr(slave, &settings) == 0);
+  REQUIRE(cfgetispeed(&settings) == B9600);
+  REQUIRE(cfgetospeed(&settings) == B9600);
+  result = 0;
+
+cleanup:
+  serial_destroy(serial);
+  if (slave >= 0) (void)close(slave);
+  if (master >= 0) (void)close(master);
+  return result;
+}
+
 /* Keep the exact real POSIX PTY peer and goto-cleanup failure atomicity.
  * TinyTest reports the original nonzero status after all owned fds close. */
 spec("Serial real POSIX pseudo-terminal") {
   it("preserves synchronous and asynchronous RX/TX and stop/error drain") {
     const int result = serial_pty_native_contract();
     check(result == 0, "serial PTY native contract returned %d", result);
+  }
+
+  it("rejects an unsupported baudrate without changing the port speed") {
+    const int result = serial_pty_unsupported_baudrate();
+    check(result == 0, "serial PTY baudrate contract returned %d", result);
   }
 }

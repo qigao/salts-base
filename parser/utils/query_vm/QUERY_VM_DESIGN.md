@@ -55,11 +55,14 @@ out-of-range jumps, uninitialized source registers, and slices whose result
 register is not initialized on every reachable exit.
 
 The opcode pool also includes bitwise operations (`BAND` `BOR` `BXOR`
-`LSHIFT` `RSHIFT` `BNOT`), string concatenation (`CAT`), and a three-way
-select (`SELECT dst, src1=cond, src2=true, arg=false`). As with the other
-binary/unary opcodes, the concrete semantics live in the frontend callbacks;
-frontends opt in by compiling to these opcodes and handling them in
-`qvm_exec_ops_t`.
+`LSHIFT` `RSHIFT` `BNOT`), string concatenation (`CAT`), a three-way
+select (`SELECT dst, src1=cond, src2=true, arg=false`), and fused string/regex
+predicate leaves (`MATCH_LEAF`, `MATCH_FULL_LEAF`, `CONTAINS_LEAF`,
+`CONTAINS_CI_LEAF`). Single-instruction leaf slices write directly to `*out`
+without zeroing the full 64-slot register file, and multi-instruction slices
+track initialized registers with a 64-bit mask. As with the other opcodes,
+the concrete semantics live in the frontend callbacks; frontends opt in by
+compiling to these opcodes and handling them in `qvm_exec_ops_t`.
 
 ## Resource And Diagnostic Contract
 

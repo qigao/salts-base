@@ -12,13 +12,14 @@ static void count_log_entry(const log_entry_t *entry, void *ctx) {
   }
 }
 
-spec("Original asynchronous TLog callback") {
-  it("flushes a real log record to the callback sink exactly once") {
+spec("Asynchronous TLog custom sink") {
+  it("flushes a real log record to the custom sink exactly once") {
     logged_count = 0u;
     tlog_t *logger = tlog_create(NULL);
     check(logger != NULL);
 
-    log_sink_t *sink = sink_callback_create(count_log_entry, NULL);
+    sink_custom_opts_t opts = {.write = count_log_entry};
+    log_sink_t *sink = sink_custom_create(&opts);
     if (sink == NULL) tlog_destroy(logger);
     check(sink != NULL);
 
@@ -29,7 +30,7 @@ spec("Original asynchronous TLog callback") {
     }
     check(admitted == 0);
 
-    tlog_set_level(logger, SALTS_LOG_LEVEL_DEBUG);
+    check_equal(tlog_set_level_ex(logger, SALTS_LOG_LEVEL_DEBUG), 0);
     log_str(logger, SALTS_LOG_LEVEL_INFO, vstr_from_cstr("core"),
                  vstr_from_buf(NULL, 0), 0, vstr_from_cstr("test"));
     tlog_flush(logger);

@@ -25,47 +25,22 @@
 #include <stdio.h>
 #include <string.h>
 
-static char *unescape_quotes(csv_arena_t *arena, const char *src, size_t len, size_t *out_len) {
-    char *dst = (char *)csv_arena_alloc(arena, len + 1);
-    if (!dst) return NULL;
-
-    size_t j = 0;
-    for (size_t i = 0; i < len; i++) {
-        if (src[i] == '"' && i + 1 < len && src[i + 1] == '"') {
-            dst[j++] = '"';
-            i++;
-        } else {
-            dst[j++] = src[i];
-        }
-    }
-    dst[j] = '\0';
-    if (out_len) *out_len = j;
-    return dst;
-}
-
-static void ensure_current_row(csv_parse_ctx_t *ctx) {
-    if (!ctx->current_row) {
-        ctx->current_row = csv_row_new_arena(ctx->arena);
-    }
-}
-
 static void add_field(csv_parse_ctx_t *ctx, const char *value, size_t len, int needs_unescape) {
-    ensure_current_row(ctx);
-
-    if (needs_unescape) {
-        size_t unesc_len;
-        char *unesc = unescape_quotes(ctx->arena, value, len, &unesc_len);
-        csv_row_add_field(ctx->arena, ctx->current_row, unesc, unesc_len, 1);
-    } else {
-        csv_row_add_field(ctx->arena, ctx->current_row, value, len, 0);
+    if (ctx->error) return;
+    if (csv_row_builder_push(ctx->arena, &ctx->row, value, len, needs_unescape) != 0) {
+        ctx->error = 1;
+        snprintf(ctx->error_msg, sizeof(ctx->error_msg), "Out of memory parsing CSV field");
     }
 }
 
 static void finish_row(csv_parse_ctx_t *ctx) {
-    if (ctx->current_row && ctx->current_row->field_count > 0) {
-        csv_doc_add_row(ctx->doc, ctx->current_row);
+    if (ctx->error) return;
+    if (ctx->row.field_count > 0) {
+        if (csv_doc_commit_row(ctx->doc, &ctx->row) != 0) {
+            ctx->error = 1;
+            snprintf(ctx->error_msg, sizeof(ctx->error_msg), "Out of memory committing CSV row");
+        }
     }
-    ctx->current_row = csv_row_new_arena(ctx->arena);
 }
 }
 
@@ -74,11 +49,7 @@ static void finish_row(csv_parse_ctx_t *ctx) {
 %start_symbol csv
 
 csv ::= items. {
-    // Finish any remaining row
-    if (ctx->current_row && ctx->current_row->field_count > 0) {
-        csv_doc_add_row(ctx->doc, ctx->current_row);
-        ctx->current_row = NULL;
-    }
+    finish_row(ctx);
 }
 
 items ::= item.
@@ -90,7 +61,6 @@ item ::= FIELD(T). {
 
 item ::= COMMA. {
     // Comma without preceding field means empty field handled by lexer
-    // Just continue
 }
 
 item ::= NEWLINE. {

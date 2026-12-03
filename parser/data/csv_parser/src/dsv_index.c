@@ -2,6 +2,7 @@
 
 #include "csv_grammar_gen.h"
 #include "csv_lexer.h"
+#include "csv_lexer_simde.h"
 #include <file/fs.h>
 #include <memory/mmap.h>
 #include <core/tstr.h>
@@ -199,12 +200,17 @@ static int dsv_index_copy_text_key(const csv_token_t *token, dsv_index_file_entr
     size_t source = 0;
     size_t output = 0;
     if (!token || !entry) return 0;
+    if (!token->needs_unescape) {
+        if (token->length > DSV_INDEX_MAX_TEXT_KEY) return 0;
+        if (token->length > 0) memcpy(entry->text_key, token->value, token->length);
+        entry->text_length = (uint16_t)token->length;
+        return 1;
+    }
     while (source < token->length) {
         char ch = token->value[source++];
         if (output >= DSV_INDEX_MAX_TEXT_KEY) return 0;
         entry->text_key[output++] = ch;
-        if (token->needs_unescape && ch == '"' && source < token->length &&
-            token->value[source] == '"') {
+        if (ch == '"' && source < token->length && token->value[source] == '"') {
             ++source;
         }
     }
@@ -287,28 +293,49 @@ static int dsv_index_build_internal(dsv_index_t *index, const char *index_path,
     if (entries.limit > SIZE_MAX / sizeof(*entries.data))
         return dsv_index_fail(index, "DSV index entry capacity overflow");
 
+    size_t max_indexed_col = config->text_column > config->number_column
+                                 ? config->text_column
+                                 : config->number_column;
+    if (config->covering_int64_column != DSV_INDEX_NO_COLUMN &&
+        config->covering_int64_column > max_indexed_col) {
+        max_indexed_col = config->covering_int64_column;
+    }
+
     memset(&row, 0, sizeof(row));
     skip_header = config->has_header ? 1 : 0;
     csv_lexer_init(&lexer, content, len);
-    csv_lexer_reset_state();
     while ((lexer_rc = csv_lexer_next(&lexer, &token)) > 0) {
         if (token.type == CSV_TOKEN_FIELD) {
+            has_field = 1;
+            if (skip_header) {
+                ++column;
+                if (csv_skip_row_tail_simde(&lexer)) {
+                    if (dsv_index_finish_row(index, &entries, &row, content, row_start,
+                                             lexer.cursor, config, &skip_header) != 0)
+                        goto cleanup;
+                    column = 0;
+                    has_field = 0;
+                    row_start = lexer.cursor;
+                }
+                continue;
+            }
+
             vstr field = vstr_from_buf(token.value, token.length);
-            if (!skip_header && column == config->text_column) {
+            if (column == config->text_column) {
                 if (!dsv_index_copy_text_key(&token, &row.entry)) {
                     dsv_index_fail(index, "text index key exceeds DSV_INDEX_MAX_TEXT_KEY");
                     goto cleanup;
                 }
                 row.has_text = 1;
             }
-            if (!skip_header && column == config->number_column) {
+            if (column == config->number_column) {
                 if (token.needs_unescape || !dsv_index_parse_double(field, &row.entry.number_key)) {
                     dsv_index_fail(index, "numeric index key is invalid");
                     goto cleanup;
                 }
                 row.has_number = 1;
             }
-            if (!skip_header && config->covering_int64_column != DSV_INDEX_NO_COLUMN &&
+            if (config->covering_int64_column != DSV_INDEX_NO_COLUMN &&
                 column == config->covering_int64_column) {
                 if (token.needs_unescape ||
                     !dsv_index_parse_int64(field, &row.entry.covering_int64)) {
@@ -318,7 +345,15 @@ static int dsv_index_build_internal(dsv_index_t *index, const char *index_path,
                 row.has_cover = 1;
             }
             ++column;
-            has_field = 1;
+            if (column > max_indexed_col && csv_skip_row_tail_simde(&lexer)) {
+                if (dsv_index_finish_row(index, &entries, &row, content, row_start,
+                                         lexer.cursor, config, &skip_header) != 0)
+                    goto cleanup;
+                memset(&row, 0, sizeof(row));
+                column = 0;
+                has_field = 0;
+                row_start = lexer.cursor;
+            }
         } else if (token.type == CSV_TOKEN_NEWLINE && has_field) {
             if (dsv_index_finish_row(index, &entries, &row, content, row_start,
                                      lexer.cursor, config, &skip_header) != 0)

@@ -18,12 +18,14 @@
 #include <camera/NdkCameraMetadata.h>
 #include <jni.h>
 #include <media/NdkImage.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #define ANDROID_STREAM_CONFIGURATION_OUTPUT 0
+#define ANDROID_AUDIO_MAX_FRAME_SIZE_MS 2000
 typedef struct android_camera_ctx_t android_camera_ctx_t;
 typedef struct android_audio_ctx_t android_audio_ctx_t;
 typedef struct android_screen_ctx_t android_screen_ctx_t;
@@ -35,6 +37,7 @@ extern android_camera_ctx_t *android_camera_create(int width, int height,
 extern void android_camera_destroy(android_camera_ctx_t *ctx);
 extern int android_camera_start(android_camera_ctx_t *ctx);
 extern int android_camera_stop(android_camera_ctx_t *ctx);
+extern int android_camera_has_error(android_camera_ctx_t *ctx);
 extern void android_camera_set_callback(android_camera_ctx_t *ctx,
                                         void (*callback)(void *user_data,
                                                          const uint8_t *data,
@@ -44,10 +47,12 @@ extern void android_camera_set_callback(android_camera_ctx_t *ctx,
                                                          int64_t timestamp_us),
                                         void *user_data);
 
-extern android_audio_ctx_t *android_audio_create(int sample_rate, int channels);
+extern android_audio_ctx_t *android_audio_create(int sample_rate, int channels,
+                                                 int frame_size_ms);
 extern void android_audio_destroy(android_audio_ctx_t *ctx);
 extern int android_audio_start(android_audio_ctx_t *ctx);
 extern int android_audio_stop(android_audio_ctx_t *ctx);
+extern int android_audio_has_error(const android_audio_ctx_t *ctx);
 extern void android_audio_set_callback(android_audio_ctx_t *ctx,
                                        void (*callback)(void *user_data,
                                                         const int16_t *data,
@@ -91,6 +96,37 @@ typedef struct {
     android_screen_ctx_t *native;
 } android_screen_platform_t;
 
+typedef struct {
+    capture_t base;
+    pthread_mutex_t callback_mutex;
+} android_capture_t;
+
+static capture_t *android_capture_alloc(void) {
+    android_capture_t *capture = calloc(1, sizeof(*capture));
+    if (!capture) return NULL;
+    if (pthread_mutex_init(&capture->callback_mutex, NULL) != 0) {
+        free(capture);
+        return NULL;
+    }
+    return &capture->base;
+}
+
+static void android_capture_free(capture_t *capture) {
+    if (!capture) return;
+    android_capture_t *owner = (android_capture_t *)capture;
+    pthread_mutex_destroy(&owner->callback_mutex);
+    free(owner);
+}
+
+static void android_capture_notify(capture_t *capture, capture_state_t state) {
+    android_capture_t *owner = (android_capture_t *)capture;
+    pthread_mutex_lock(&owner->callback_mutex);
+    capture_state_cb cb = capture->state_cb;
+    void *user_data = capture->user_data;
+    pthread_mutex_unlock(&owner->callback_mutex);
+    if (cb) cb(capture, state, user_data);
+}
+
 static uint64_t now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -99,11 +135,15 @@ static uint64_t now_us(void) {
 
 static void android_audio_callback(void *user_data, const int16_t *data, size_t frames) {
     capture_t *capture = (capture_t *)user_data;
-    if (!capture || !capture->audio_cb || !capture->platform_ctx) return;
+    android_capture_t *owner = (android_capture_t *)capture;
+    android_audio_platform_t *platform = capture->platform_ctx;
+    pthread_mutex_lock(&owner->callback_mutex);
+    audio_capture_cb cb = capture->audio_cb;
+    void *callback_data = capture->user_data;
+    pthread_mutex_unlock(&owner->callback_mutex);
 
-    android_audio_platform_t *platform = (android_audio_platform_t *)capture->platform_ctx;
     size_t len = frames * (size_t)platform->channels * sizeof(int16_t);
-    capture->audio_cb(capture, (const uint8_t *)data, len, now_us(), capture->user_data);
+    if (cb) cb(capture, (const uint8_t *)data, len, now_us(), callback_data);
 }
 
 static void android_video_callback(void *user_data,
@@ -113,9 +153,13 @@ static void android_video_callback(void *user_data,
                                    int height,
                                    int64_t timestamp_us) {
     capture_t *capture = (capture_t *)user_data;
-    if (!capture || !capture->video_cb) return;
-    capture->video_cb(capture, data, len, width, height,
-                      (uint64_t)timestamp_us, capture->user_data);
+    android_capture_t *owner = (android_capture_t *)capture;
+    pthread_mutex_lock(&owner->callback_mutex);
+    video_capture_cb cb = capture->video_cb;
+    void *callback_data = capture->user_data;
+    pthread_mutex_unlock(&owner->callback_mutex);
+    if (cb) cb(capture, data, len, width, height,
+               (uint64_t)timestamp_us, callback_data);
 }
 
 int capture_list_audio_devices(capture_device_t *devices, int max_count) {
@@ -309,6 +353,7 @@ static void android_video_device_close(void *backend_ctx) {
 
 static int android_video_device_list_modes(
     void *backend_ctx,
+    int standard_fps_only,
     video_native_mode_t *modes,
     size_t capacity,
     size_t *out_count) {
@@ -339,10 +384,12 @@ static int android_video_device_list_modes(
          ++stream_index) {
         for (uint32_t fps_index = 0; fps_index < fps_count; ++fps_index) {
             uint64_t mode_id = ((uint64_t)stream_index << 32) | fps_index;
-            if (android_video_mode_from_metadata(
-                    ctx->metadata, mode_id, &modes[count], NULL, NULL) ==
-                SALTS_CAPTURE_OK) {
-                if (++count == capacity) goto done;
+            video_native_mode_t mode = {0};
+            if (android_video_mode_from_metadata(ctx->metadata, mode_id, &mode,
+                                                 NULL, NULL) == SALTS_CAPTURE_OK &&
+                (!standard_fps_only || video_mode_is_standard_fps(&mode))) {
+                modes[count++] = mode;
+                if (count == capacity) goto done;
             }
         }
     }
@@ -377,26 +424,29 @@ capture_t *audio_capture_create(const char *device_id,
            config->sample_rate != 24000 && config->sample_rate != 48000) ||
           (config->channels != 1 && config->channels != 2) ||
           config->bits_per_sample != 16 ||
-          config->frame_size_ms <= 0))) {
+          config->frame_size_ms <= 0 ||
+          config->frame_size_ms > ANDROID_AUDIO_MAX_FRAME_SIZE_MS))) {
         return NULL;
     }
 
-    capture_t *capture = (capture_t *)calloc(1, sizeof(*capture));
+    capture_t *capture = android_capture_alloc();
     android_audio_platform_t *platform =
         (android_audio_platform_t *)calloc(1, sizeof(*platform));
     if (!capture || !platform) {
-        free(capture);
+        android_capture_free(capture);
         free(platform);
         return NULL;
     }
 
     int sample_rate = (config && config->sample_rate > 0) ? config->sample_rate : 48000;
     int channels = (config && config->channels > 0) ? config->channels : 1;
-    platform->native = android_audio_create(sample_rate, channels);
+    int frame_size_ms = config ? config->frame_size_ms : 10;
+    platform->native = android_audio_create(sample_rate, channels,
+                                             frame_size_ms);
     platform->channels = channels;
     if (!platform->native) {
         free(platform);
-        free(capture);
+        android_capture_free(capture);
         return NULL;
     }
 
@@ -441,10 +491,10 @@ static int android_video_device_create_capture(
     }
     ACameraMetadata_free(metadata);
 
-    capture = (capture_t *)calloc(1, sizeof(*capture));
+    capture = android_capture_alloc();
     platform = (android_video_platform_t *)calloc(1, sizeof(*platform));
     if (!capture || !platform) {
-        free(capture);
+        android_capture_free(capture);
         free(platform);
         return SALTS_CAPTURE_ERR_NOMEM;
     }
@@ -453,7 +503,7 @@ static int android_video_device_create_capture(
         device->camera_id);
     if (!platform->native) {
         free(platform);
-        free(capture);
+        android_capture_free(capture);
         return SALTS_CAPTURE_ERR_DEVICE;
     }
 
@@ -484,11 +534,11 @@ static int android_screen_capture_create_impl(int width, int height, int framera
         return SALTS_CAPTURE_ERR_FORMAT;
     }
 
-    capture_t *capture = (capture_t *)calloc(1, sizeof(*capture));
+    capture_t *capture = android_capture_alloc();
     android_screen_platform_t *platform =
         (android_screen_platform_t *)calloc(1, sizeof(*platform));
     if (!capture || !platform) {
-        free(capture);
+        android_capture_free(capture);
         free(platform);
         return SALTS_CAPTURE_ERR_NOMEM;
     }
@@ -497,7 +547,7 @@ static int android_screen_capture_create_impl(int width, int height, int framera
                                        &platform->native);
     if (result != SALTS_CAPTURE_OK) {
         free(platform);
-        free(capture);
+        android_capture_free(capture);
         return result;
     }
 
@@ -572,24 +622,33 @@ void audio_capture_set_callback(capture_t *capture,
                                       audio_capture_cb cb,
                                       void *user_data) {
     if (!capture || capture->type != SALTS_CAPTURE_TYPE_AUDIO) return;
+    android_capture_t *owner = (android_capture_t *)capture;
+    pthread_mutex_lock(&owner->callback_mutex);
     capture->audio_cb = cb;
     capture->user_data = user_data;
+    pthread_mutex_unlock(&owner->callback_mutex);
 }
 
 void video_capture_set_callback(capture_t *capture,
                                       video_capture_cb cb,
                                       void *user_data) {
     if (!capture || capture->type != SALTS_CAPTURE_TYPE_VIDEO) return;
+    android_capture_t *owner = (android_capture_t *)capture;
+    pthread_mutex_lock(&owner->callback_mutex);
     capture->video_cb = cb;
     capture->user_data = user_data;
+    pthread_mutex_unlock(&owner->callback_mutex);
 }
 
 void screen_capture_set_callback(capture_t *capture,
                                        video_capture_cb cb,
                                        void *user_data) {
     if (!capture || capture->type != SALTS_CAPTURE_TYPE_SCREEN) return;
+    android_capture_t *owner = (android_capture_t *)capture;
+    pthread_mutex_lock(&owner->callback_mutex);
     capture->video_cb = cb;
     capture->user_data = user_data;
+    pthread_mutex_unlock(&owner->callback_mutex);
 }
 
 int video_capture_get_control_range(capture_t *capture,
@@ -637,9 +696,15 @@ int video_capture_get_crop(capture_t *capture,
 
 int capture_start(capture_t *capture) {
     if (!capture) return -1;
-    if (capture->state == SALTS_CAPTURE_STATE_RUNNING) return 0;
+    capture_state_t state = capture_get_state(capture);
+    if (state == SALTS_CAPTURE_STATE_RUNNING) return 0;
+    if (state == SALTS_CAPTURE_STATE_ERROR &&
+        __atomic_load_n(&capture->state, __ATOMIC_ACQUIRE) ==
+            SALTS_CAPTURE_STATE_RUNNING) {
+        return SALTS_CAPTURE_ERR_DEVICE;
+    }
 
-    capture->state = SALTS_CAPTURE_STATE_STARTING;
+    __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STARTING, __ATOMIC_RELEASE);
 
     int result = -1;
     switch (capture->type) {
@@ -663,7 +728,8 @@ int capture_start(capture_t *capture) {
              * public native lifecycle while that external surface is idle. */
             result = platform ? android_screen_start(platform->native, NULL) : -1;
             if (result == 0) {
-                capture->state = SALTS_CAPTURE_STATE_RUNNING;
+                __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_RUNNING,
+                                 __ATOMIC_RELEASE);
                 result = android_screen_commit_start(platform->native);
             }
             break;
@@ -673,18 +739,16 @@ int capture_start(capture_t *capture) {
             break;
     }
 
-    capture->state = (result == 0) ? SALTS_CAPTURE_STATE_RUNNING
-                                   : SALTS_CAPTURE_STATE_ERROR;
-    if (capture->state_cb) {
-        capture->state_cb(capture, capture->state, capture->user_data);
-    }
+    state = result == 0 ? SALTS_CAPTURE_STATE_RUNNING : SALTS_CAPTURE_STATE_ERROR;
+    __atomic_store_n(&capture->state, state, __ATOMIC_RELEASE);
+    android_capture_notify(capture, state);
     return result;
 }
 
 void capture_stop(capture_t *capture) {
-    if (!capture || capture->state == SALTS_CAPTURE_STATE_STOPPED) return;
+    if (!capture || capture_get_state(capture) == SALTS_CAPTURE_STATE_STOPPED) return;
 
-    capture->state = SALTS_CAPTURE_STATE_STOPPING;
+    __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STOPPING, __ATOMIC_RELEASE);
 
     switch (capture->type) {
         case SALTS_CAPTURE_TYPE_AUDIO: {
@@ -709,10 +773,8 @@ void capture_stop(capture_t *capture) {
             break;
     }
 
-    capture->state = SALTS_CAPTURE_STATE_STOPPED;
-    if (capture->state_cb) {
-        capture->state_cb(capture, capture->state, capture->user_data);
-    }
+    __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STOPPED, __ATOMIC_RELEASE);
+    android_capture_notify(capture, SALTS_CAPTURE_STATE_STOPPED);
 }
 
 void capture_destroy(capture_t *capture) {
@@ -750,13 +812,31 @@ void capture_destroy(capture_t *capture) {
             break;
     }
 
-    free(capture);
+    android_capture_free(capture);
 }
 
 capture_state_t capture_get_state(capture_t *capture) {
-    return capture ? capture->state : SALTS_CAPTURE_STATE_STOPPED;
+    if (!capture) return SALTS_CAPTURE_STATE_STOPPED;
+    capture_state_t state = __atomic_load_n(&capture->state, __ATOMIC_ACQUIRE);
+    if (state == SALTS_CAPTURE_STATE_RUNNING) {
+        if (capture->type == SALTS_CAPTURE_TYPE_AUDIO &&
+            android_audio_has_error(
+                ((android_audio_platform_t *)capture->platform_ctx)->native)) {
+            return SALTS_CAPTURE_STATE_ERROR;
+        }
+        if (capture->type == SALTS_CAPTURE_TYPE_VIDEO &&
+            android_camera_has_error(
+                ((android_video_platform_t *)capture->platform_ctx)->native)) {
+            return SALTS_CAPTURE_STATE_ERROR;
+        }
+    }
+    return state;
 }
 
 void capture_on_state(capture_t *capture, capture_state_cb cb) {
-    if (capture) capture->state_cb = cb;
+    if (!capture) return;
+    android_capture_t *owner = (android_capture_t *)capture;
+    pthread_mutex_lock(&owner->callback_mutex);
+    capture->state_cb = cb;
+    pthread_mutex_unlock(&owner->callback_mutex);
 }

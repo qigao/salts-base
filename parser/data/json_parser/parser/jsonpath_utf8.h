@@ -1,7 +1,6 @@
 #ifndef JSONPATH_UTF8_H
 #define JSONPATH_UTF8_H
 
-#include <stdatomic.h>
 #include <simde/x86/sse2.h>
 
 #include <stddef.h>
@@ -36,7 +35,7 @@ static inline size_t jsonpath_utf8_length_simde(const char *str, size_t len) {
   size_t pos = 0;
   if (!str) return 0;
   while (len - pos >= sizeof(simde__m128i)) {
-    simde__m128i bytes = simde_mm_loadu_si128((const simde__m128i *)(str + pos));
+    simde__m128i bytes = simde_mm_loadu_si128((const simde__m128i *)str + pos / sizeof(simde__m128i));
     simde__m128i continuation = simde_mm_and_si128(bytes, cont_test);
     continuation = simde_mm_cmpeq_epi8(continuation, cont_mask);
     count += sizeof(simde__m128i) -

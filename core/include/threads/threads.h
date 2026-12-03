@@ -77,9 +77,7 @@ SALTS_API void sleep_ms(uint32_t ms);
 SALTS_API void sync_thread_yield(void);
 SALTS_API int cpu_count(void);
 
-/* Original Core synchronization policy and process identity surface. */
-SALTS_API void sync_set_single_threaded(int enabled);
-SALTS_API int sync_is_single_threaded(void);
+/* Process identity query. */
 SALTS_API int process_id(void);
 
  SALTS_API int thrd_create(thrd_t *thr, thrd_start_t fn, void *arg);

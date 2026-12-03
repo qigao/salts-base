@@ -1,5 +1,6 @@
 #include <queue/bucket_priority_queue_mpmc.h>
 #include <atomic/atomic.h>
+#include <core/clock.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -191,12 +192,16 @@ bool bucket_priority_queue_mpmc_try_push(bucket_priority_queue_mpmc_t *queue,
       (bucket_priority_mpmc_value_t *)disruptor_acquire_entry(disruptor, &cursor);
   *entry = value;
 
-  disruptor_publisher_publish(disruptor, &cursor);
+  int published = disruptor_publisher_publish(disruptor, &cursor);
 
-  /* Wake any blocked poppers */
-  sync_mutex_lock(&impl->notify_mutex);
-  sync_cond_signal(&impl->notify_cond);
-  sync_mutex_unlock(&impl->notify_mutex);
+  /* Wake waiting poppers once the contiguous read cursor actually advances;
+   * broadcast because closing an out-of-order publication gap can unveil
+   * multiple entries simultaneously. */
+  if (published) {
+    sync_mutex_lock(&impl->notify_mutex);
+    sync_cond_broadcast(&impl->notify_cond);
+    sync_mutex_unlock(&impl->notify_mutex);
+  }
   return true;
 }
 
@@ -231,9 +236,9 @@ void bucket_priority_queue_mpmc_push_blocking(bucket_priority_queue_mpmc_t *queu
 
   disruptor_publisher_commit_entry_blocking(disruptor, &cursor);
 
-  /* Wake any blocked poppers */
+  /* Broadcast in case earlier non-blocking publications became visible together. */
   sync_mutex_lock(&impl->notify_mutex);
-  sync_cond_signal(&impl->notify_cond);
+  sync_cond_broadcast(&impl->notify_cond);
   sync_mutex_unlock(&impl->notify_mutex);
 }
 
@@ -272,10 +277,21 @@ bool bucket_priority_queue_mpmc_pop_blocking(
     return false;
   }
 
-  uint64_t timeout_ns = (uint64_t)timeout_ms * 1000000ULL;
+  const uint64_t timeout_ns = (uint64_t)timeout_ms * 1000000ULL;
+  const uint64_t start_ns = hrtime();
+  const uint64_t deadline_ns =
+      (timeout_ns > UINT64_MAX - start_ns) ? UINT64_MAX : (start_ns + timeout_ns);
+
   sync_mutex_lock(&impl->notify_mutex);
   while (!bucket_priority_queue_mpmc_pop_locked(impl, out_value)) {
-    int rc = sync_cond_timedwait(&impl->notify_cond, &impl->notify_mutex, timeout_ns);
+    const uint64_t now_ns = hrtime();
+    if (now_ns >= deadline_ns) {
+      bool popped = bucket_priority_queue_mpmc_pop_locked(impl, out_value);
+      sync_mutex_unlock(&impl->notify_mutex);
+      return popped;
+    }
+    int rc = sync_cond_timedwait(&impl->notify_cond, &impl->notify_mutex,
+                                 deadline_ns - now_ns);
     if (rc != 0) {
       bool popped = bucket_priority_queue_mpmc_pop_locked(impl, out_value);
       sync_mutex_unlock(&impl->notify_mutex);

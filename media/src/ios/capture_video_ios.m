@@ -7,12 +7,12 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
 #import "capture_ios_guard.h"
+#import "../capture_apple_pixels.h"
 #include <capture.h>
 #include "capture_video_ios_backend.h"
-#include <limits.h>
 #include <stdlib.h>
-#include <string.h>
 
 @interface SaltsVideoCaptureDelegate : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
 @property(nonatomic, copy) void (^frameCallback)(CVPixelBufferRef);
@@ -37,16 +37,10 @@
 typedef struct {
     capture_t base;
     AVCaptureSession *session;
-    AVCaptureDevice *device;
-    AVCaptureDeviceInput *input;
     AVCaptureVideoDataOutput *output;
     SaltsVideoCaptureDelegate *delegate;
     dispatch_queue_t queue;
-    uint8_t *frame_buffer;
-    size_t frame_buffer_size;
-    int width;
-    int height;
-    int fps;
+    capture_pixel_storage_t pixels;
     SaltsCaptureGuard *guard;
 } ios_video_capture_t;
 
@@ -54,69 +48,17 @@ static uint64_t now_us(void) {
     return (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000000.0);
 }
 
-static void ios_video_finalize(void *capture) {
-    ios_video_capture_t *cap = (ios_video_capture_t *)capture;
-    free(cap->frame_buffer);
-    cap->frame_buffer = NULL;
-    cap->frame_buffer_size = 0;
-    cap->guard = nil;
-    free(cap);
-}
-
-static uint8_t *copy_nv12_frame(ios_video_capture_t *cap,
-                               CVPixelBufferRef pixel_buffer,
-                               int *width,
-                               int *height,
-                               size_t *len) {
-    const size_t w = CVPixelBufferGetWidth(pixel_buffer);
-    const size_t h = CVPixelBufferGetHeight(pixel_buffer);
-    if (w == 0 || h == 0 || w > INT_MAX || h > INT_MAX ||
-        w > SIZE_MAX / h) {
-        return NULL;
-    }
-    const size_t y_size = w * h;
-    const size_t uv_size = y_size / 2;
-    if (y_size > SIZE_MAX - uv_size ||
-        CVPixelBufferGetPlaneCount(pixel_buffer) < 2) {
-        return NULL;
-    }
-    const size_t needed = y_size + uv_size;
-
-    if (cap->frame_buffer_size < needed) {
-        uint8_t *new_buffer = realloc(cap->frame_buffer, needed);
-        if (!new_buffer) return NULL;
-        cap->frame_buffer = new_buffer;
-        cap->frame_buffer_size = needed;
-    }
-
-    uint8_t *dst_y = cap->frame_buffer;
-    uint8_t *dst_uv = cap->frame_buffer + y_size;
-
-    const uint8_t *src_y = CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 0);
-    const uint8_t *src_uv = CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 1);
-    const size_t stride_y = CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 0);
-    const size_t stride_uv = CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 1);
-    if (!src_y || !src_uv || stride_y < w || stride_uv < w) return NULL;
-
-    for (size_t row = 0; row < h; ++row) {
-        memcpy(dst_y + row * w, src_y + row * stride_y, w);
-    }
-
-    for (size_t row = 0; row < h / 2; ++row) {
-        memcpy(dst_uv + row * w, src_uv + row * stride_uv, w);
-    }
-
-    *width = (int)w;
-    *height = (int)h;
-    *len = needed;
-    return cap->frame_buffer;
-}
-
 int ios_video_start(capture_t *capture) {
     ios_video_capture_t *cap = (ios_video_capture_t *)capture;
 
     @autoreleasepool {
+        [cap->output setSampleBufferDelegate:cap->delegate queue:cap->queue];
         [cap->session startRunning];
+        if (![cap->session isRunning]) {
+            [cap->output setSampleBufferDelegate:nil queue:NULL];
+            return -1;
+        }
+        [cap->guard resumeCallbacks];
         return 0;
     }
 }
@@ -124,29 +66,49 @@ int ios_video_start(capture_t *capture) {
 void ios_video_stop(capture_t *capture) {
     ios_video_capture_t *cap = (ios_video_capture_t *)capture;
 
-    @autoreleasepool {
-        [cap->session stopRunning];
-    }
+    [cap->guard pauseCallbacks];
+    [cap->output setSampleBufferDelegate:nil queue:NULL];
+    if (cap->session.isRunning) [cap->session stopRunning];
+    if (cap->queue) dispatch_sync(cap->queue, ^{});
 }
 
 void ios_video_destroy(capture_t *capture) {
     ios_video_capture_t *cap = (ios_video_capture_t *)capture;
 
     @autoreleasepool {
-        if (cap->session) {
-            [cap->session stopRunning];
-            cap->session = nil;
-        }
-
-        [cap->output setSampleBufferDelegate:nil queue:NULL];
-        cap->delegate.frameCallback = nil;
-        cap->device = nil;
-        cap->input = nil;
+        ios_video_stop(capture);
+        cap->session = nil;
         cap->output = nil;
         cap->delegate = nil;
-        cap->queue = nil;
-        [cap->guard detachOwner];
+        cap->queue = NULL;
+        cap->guard = nil;
+        free(cap->pixels.data);
+        free(cap);
     }
+}
+
+void ios_video_set_callback(capture_t *capture, video_capture_cb callback,
+                            void *context) {
+    ios_video_capture_t *cap = (ios_video_capture_t *)capture;
+    [cap->guard setVideoCallback:callback context:context];
+}
+
+static void ios_video_deliver(ios_video_capture_t *cap, CVPixelBufferRef pixel) {
+    void *context;
+    video_capture_cb callback = [cap->guard videoCallbackWithContext:&context];
+    if (!callback ||
+        CVPixelBufferLockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly) !=
+            kCVReturnSuccess) {
+        return;
+    }
+
+    size_t length;
+    const uint8_t *frame = capture_pixel_nv12(pixel, &cap->pixels, &length);
+    if (frame) {
+        callback(&cap->base, frame, length, (int)CVPixelBufferGetWidth(pixel),
+                 (int)CVPixelBufferGetHeight(pixel), now_us(), context);
+    }
+    CVPixelBufferUnlockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly);
 }
 
 static int ios_video_create_fail(ios_video_capture_t *cap) {
@@ -160,13 +122,13 @@ int ios_video_device_create_capture(
     capture_t **out_capture) {
     ios_video_device_ctx_t *device_ctx =
         (ios_video_device_ctx_t *)backend_ctx;
+    if (!device_ctx || !mode || !out_capture) return SALTS_CAPTURE_ERR_FORMAT;
+    *out_capture = NULL;
+
     uint32_t format_index = (uint32_t)(mode->mode_id >> 32);
     uint32_t range_index =
         (uint32_t)(mode->mode_id & UINT32_MAX) >> 1;
     uint32_t endpoint = (uint32_t)(mode->mode_id & 1u);
-
-    if (!device_ctx || !mode || !out_capture) return SALTS_CAPTURE_ERR_FORMAT;
-    *out_capture = NULL;
 
     @autoreleasepool {
         AVCaptureDevice *device = ios_video_find_device(device_ctx->device_id);
@@ -174,7 +136,6 @@ int ios_video_device_create_capture(
         AVCaptureDeviceFormat *selected_format = nil;
         CMTime duration = kCMTimeInvalid;
         NSError *error = nil;
-        SaltsCaptureGuard *guard = nil;
         ios_video_capture_t *cap;
 
         if (!device ||
@@ -187,8 +148,7 @@ int ios_video_device_create_capture(
 
         cap = (ios_video_capture_t *)calloc(1, sizeof(*cap));
         if (!cap) return SALTS_CAPTURE_ERR_NOMEM;
-        cap->guard = [[SaltsCaptureGuard alloc] initWithCapture:cap
-                                                     finalizer:ios_video_finalize];
+        cap->guard = [[SaltsCaptureGuard alloc] initWithCapture:&cap->base];
         if (!cap->guard) {
             free(cap);
             return SALTS_CAPTURE_ERR_NOMEM;
@@ -196,13 +156,6 @@ int ios_video_device_create_capture(
         cap->base.type = SALTS_CAPTURE_TYPE_VIDEO;
         cap->base.state = SALTS_CAPTURE_STATE_STOPPED;
         cap->base.platform_ctx = cap;
-        cap->device = device;
-        cap->width = mode->width;
-        cap->height = mode->height;
-        cap->fps = (int)(((uint64_t)mode->framerate_numerator +
-                          mode->framerate_denominator / 2u) /
-                         mode->framerate_denominator);
-
         if (![device lockForConfiguration:&error])
             return ios_video_create_fail(cap);
         device.activeFormat = selected_format;
@@ -212,51 +165,33 @@ int ios_video_device_create_capture(
 
         cap->session = [[AVCaptureSession alloc] init];
         if (!cap->session) return ios_video_create_fail(cap);
-        cap->input = [AVCaptureDeviceInput deviceInputWithDevice:device
-                                                           error:&error];
-        if (error || !cap->input ||
-            ![cap->session canAddInput:cap->input]) {
+        AVCaptureDeviceInput *input =
+            [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
+        if (!input || ![cap->session canAddInput:input]) {
             return ios_video_create_fail(cap);
         }
-        [cap->session addInput:cap->input];
+        [cap->session addInput:input];
 
         cap->output = [[AVCaptureVideoDataOutput alloc] init];
         cap->output.videoSettings = @{
-            (NSString *)kCVPixelBufferPixelFormatTypeKey :
+            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey :
                 @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
         };
+        cap->output.alwaysDiscardsLateVideoFrames = YES;
         cap->delegate = [[SaltsVideoCaptureDelegate alloc] init];
         cap->queue = dispatch_queue_create(
             "com.turbomedia.video.capture", DISPATCH_QUEUE_SERIAL);
-        [cap->output setSampleBufferDelegate:cap->delegate queue:cap->queue];
-        if (![cap->session canAddOutput:cap->output])
+        if (!cap->output || !cap->delegate || !cap->queue ||
+            ![cap->session canAddOutput:cap->output]) {
             return ios_video_create_fail(cap);
+        }
         [cap->session addOutput:cap->output];
 
-        guard = cap->guard;
-        cap->delegate.frameCallback = ^(CVPixelBufferRef pixel_buffer) {
-            ios_video_capture_t *cap_ref =
-                (ios_video_capture_t *)[guard acquireCapture];
-            if (!cap_ref) return;
-            if (!cap_ref->base.video_cb) {
-                [guard releaseCapture];
-                return;
-            }
-
-            CVPixelBufferLockBaseAddress(pixel_buffer,
-                                         kCVPixelBufferLock_ReadOnly);
-            int width = 0;
-            int height = 0;
-            size_t len = 0;
-            uint8_t *frame = copy_nv12_frame(
-                cap_ref, pixel_buffer, &width, &height, &len);
-            if (frame) {
-                cap_ref->base.video_cb((capture_t *)cap_ref, frame, len,
-                                       width, height, now_us(),
-                                       cap_ref->base.user_data);
-            }
-            CVPixelBufferUnlockBaseAddress(pixel_buffer,
-                                           kCVPixelBufferLock_ReadOnly);
+        SaltsCaptureGuard *guard = cap->guard;
+        cap->delegate.frameCallback = ^(CVPixelBufferRef pixel) {
+            ios_video_capture_t *owner = (ios_video_capture_t *)[guard acquireCapture];
+            if (!owner) return;
+            ios_video_deliver(owner, pixel);
             [guard releaseCapture];
         };
 

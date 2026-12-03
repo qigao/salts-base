@@ -167,6 +167,8 @@ static void timespec_add_ns(struct timespec *ts, uint64_t timeout_ns) {
 }
 #endif
 
+#define SALTS_POSIX_MAX_RELATIVE_WAIT_NS (100000000ULL * 1000000000ULL)
+
 int sync_cond_timedwait(sync_cond_t *cond, sync_mutex_t *mutex,
                          uint64_t timeout_ns) {
   posix_cond_t *wrapper;
@@ -175,6 +177,8 @@ int sync_cond_timedwait(sync_cond_t *cond, sync_mutex_t *mutex,
 
   if (cond == NULL || *cond == NULL || mutex == NULL || *mutex == NULL)
     return -EINVAL;
+  if (timeout_ns > SALTS_POSIX_MAX_RELATIVE_WAIT_NS)
+    timeout_ns = SALTS_POSIX_MAX_RELATIVE_WAIT_NS;
   wrapper = (posix_cond_t *)*cond;
 
 #if defined(__APPLE__)

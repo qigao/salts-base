@@ -35,7 +35,9 @@ typedef struct android_screen_ctx_t {
     /* State */
     int capturing;
     int starting;
+    int closing;
     size_t active_callbacks;
+    int delivering;
     sync_mutex_t state_mutex;
     sync_cond_t callbacks_idle;
     atomic_uint_fast64_t frame_count;
@@ -63,8 +65,13 @@ static void on_image_available(void *context, AImageReader *reader) {
     int deliver_frame;
 
     sync_mutex_lock(&ctx->state_mutex);
+    if (ctx->closing || ctx->starting) {
+        sync_mutex_unlock(&ctx->state_mutex);
+        return;
+    }
     ctx->active_callbacks++;
     deliver_frame = ctx->capturing;
+    ctx->delivering = deliver_frame;
     on_frame = ctx->on_frame;
     user_data = ctx->user_data;
     sync_mutex_unlock(&ctx->state_mutex);
@@ -157,6 +164,7 @@ image_complete:
 
 callback_complete:
     sync_mutex_lock(&ctx->state_mutex);
+    ctx->delivering = 0;
     ctx->active_callbacks--;
     if (ctx->active_callbacks == 0) {
         sync_cond_broadcast(&ctx->callbacks_idle);
@@ -211,21 +219,15 @@ int android_screen_create(int width, int height, int framerate,
         goto create_failed;
     }
 
-    /* Set image listener */
-    status = AImageReader_setImageListener(ctx->image_reader, &ctx->image_listener);
-    if (status != AMEDIA_OK) {
-        SALTS_LOG_ERRORF(tlog_get_default(), "capture", "Failed to set screen image listener: {}", status);
-        AImageReader_delete(ctx->image_reader);
-        ctx->image_reader = NULL;
-        goto create_failed;
-    }
-
-    /* Get image reader window */
     status = AImageReader_getWindow(ctx->image_reader, &ctx->image_reader_window);
     if (status != AMEDIA_OK || !ctx->image_reader_window) {
         SALTS_LOG_ERRORF(tlog_get_default(), "capture", "Failed to get screen image reader surface: {}", status);
-        AImageReader_delete(ctx->image_reader);
-        ctx->image_reader = NULL;
+        goto create_failed;
+    }
+
+    status = AImageReader_setImageListener(ctx->image_reader, &ctx->image_listener);
+    if (status != AMEDIA_OK) {
+        SALTS_LOG_ERRORF(tlog_get_default(), "capture", "Failed to set screen image listener: {}", status);
         goto create_failed;
     }
 
@@ -233,6 +235,7 @@ int android_screen_create(int width, int height, int framerate,
     return SALTS_CAPTURE_OK;
 
 create_failed:
+    if (ctx->image_reader) AImageReader_delete(ctx->image_reader);
     sync_cond_destroy(&ctx->callbacks_idle);
     sync_mutex_destroy(&ctx->state_mutex);
     free(ctx);
@@ -243,25 +246,16 @@ void android_screen_destroy(android_screen_ctx_t *ctx) {
     if (!ctx) return;
 
     sync_mutex_lock(&ctx->state_mutex);
+    ctx->closing = 1;
     ctx->capturing = 0;
-    ctx->starting = 0;
-    sync_mutex_unlock(&ctx->state_mutex);
-
-    if (ctx->image_reader) {
-        AImageReader_setImageListener(ctx->image_reader, NULL);
-    }
-
-    sync_mutex_lock(&ctx->state_mutex);
     while (ctx->active_callbacks != 0) {
         sync_cond_wait(&ctx->callbacks_idle, &ctx->state_mutex);
     }
-    ctx->media_projection = NULL;
-    ctx->virtual_display = NULL;
     sync_mutex_unlock(&ctx->state_mutex);
 
-    if (ctx->image_reader) {
-        AImageReader_delete(ctx->image_reader);
-    }
+    /* A pending listener may still enter, but it must not call ImageReader
+     * while AImageReader_delete is stopping the reader's callback thread. */
+    AImageReader_delete(ctx->image_reader);
 
     sync_cond_destroy(&ctx->callbacks_idle);
     sync_mutex_destroy(&ctx->state_mutex);
@@ -337,7 +331,7 @@ int android_screen_stop(android_screen_ctx_t *ctx) {
     }
     ctx->capturing = 0;
     ctx->starting = 0;
-    while (ctx->active_callbacks != 0) {
+    while (ctx->delivering) {
         sync_cond_wait(&ctx->callbacks_idle, &ctx->state_mutex);
     }
     ctx->media_projection = NULL;

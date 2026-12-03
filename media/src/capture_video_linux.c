@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -22,6 +23,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <linux/videodev2.h>
+#include <libyuv/convert.h>
 
 /* =============================================================================
  * Backend Type Enumeration
@@ -60,7 +62,7 @@ typedef struct {
     int buffer_count;
 
     pthread_t capture_thread;
-    volatile int running;
+    atomic_int running;
 
     int width;
     int height;
@@ -169,26 +171,39 @@ static int video_native_modes_equal(const video_native_mode_t *lhs,
            lhs->format == rhs->format && lhs->mode_id == rhs->mode_id;
 }
 
-/* Simple YUYV to I420 conversion */
-static void yuyv_to_i420(const uint8_t *src, uint8_t *dst,
-                         int width, int height) {
-    int frame_size = width * height;
-    uint8_t *y = dst;
-    uint8_t *u = dst + frame_size;
-    uint8_t *v = u + frame_size / 4;
+static int v4l2_min_frame_bytes(uint32_t pixfmt, int width, int height,
+                                size_t *out_min_bytes) {
+    size_t w, h, pixels;
+    if (width <= 0 || height <= 0 || !out_min_bytes) return -1;
+    w = (size_t)width;
+    h = (size_t)height;
+    if (w > SIZE_MAX / h) return -1;
+    pixels = w * h;
 
-    for (int j = 0; j < height; j++) {
-        for (int i = 0; i < width; i += 2) {
-            int idx = (j * width + i) * 2;
-            y[j * width + i] = src[idx];
-            y[j * width + i + 1] = src[idx + 2];
-
-            if (j % 2 == 0) {
-                int uv_idx = (j / 2) * (width / 2) + (i / 2);
-                u[uv_idx] = src[idx + 1];
-                v[uv_idx] = src[idx + 3];
-            }
-        }
+    switch (pixfmt) {
+        case V4L2_PIX_FMT_YUV420:
+        case V4L2_PIX_FMT_NV12:
+            if (pixels > SIZE_MAX - pixels / 2u) return -1;
+            *out_min_bytes = pixels + pixels / 2u;
+            return 0;
+        case V4L2_PIX_FMT_YUYV:
+            if (pixels > SIZE_MAX / 2u) return -1;
+            *out_min_bytes = pixels * 2u;
+            return 0;
+        case V4L2_PIX_FMT_RGB24:
+            if (pixels > SIZE_MAX / 3u) return -1;
+            *out_min_bytes = pixels * 3u;
+            return 0;
+        case V4L2_PIX_FMT_BGR32:
+            if (pixels > SIZE_MAX / 4u) return -1;
+            *out_min_bytes = pixels * 4u;
+            return 0;
+        case V4L2_PIX_FMT_MJPEG:
+        case V4L2_PIX_FMT_JPEG:
+            *out_min_bytes = 1u;
+            return 0;
+        default:
+            return -1;
     }
 }
 
@@ -256,7 +271,7 @@ static void *v4l2_capture_thread(void *arg) {
         .events = POLLIN
     };
 
-    while (ctx->running) {
+    while (atomic_load_explicit(&ctx->running, memory_order_acquire)) {
         int ret = poll(&pfd, 1, V4L2_POLL_TIMEOUT);
         if (ret <= 0) {
             if (ret == 0) continue;  /* Timeout */
@@ -278,17 +293,44 @@ static void *v4l2_capture_thread(void *arg) {
             buf.bytesused > ctx->buffers[buf.index].length) {
             break;
         }
-        uint8_t *frame_data = ctx->buffers[buf.index].start;
-        size_t frame_len = buf.bytesused;
 
-        /* Convert YUYV to I420 if needed */
-        if (ctx->v4l2_pixfmt == V4L2_PIX_FMT_YUYV && ctx->format == 0) {
-            if (ctx->convert_buf) {
-                yuyv_to_i420(frame_data, ctx->convert_buf,
-                             ctx->width, ctx->height);
-                frame_data = ctx->convert_buf;
-                frame_len = ctx->convert_buf_size;
+        size_t min_bytes = 0u;
+        if ((buf.flags & V4L2_BUF_FLAG_ERROR) != 0u ||
+            v4l2_min_frame_bytes(ctx->v4l2_pixfmt, ctx->width, ctx->height,
+                                 &min_bytes) != 0 ||
+            (size_t)buf.bytesused < min_bytes) {
+            if (xioctl(ctx->fd, VIDIOC_QBUF, &buf) == -1) {
+                break;
             }
+            continue;
+        }
+
+        uint8_t *frame_data = ctx->buffers[buf.index].start;
+        size_t frame_len = (ctx->format == SALTS_VIDEO_CAPTURE_FORMAT_MJPEG)
+                               ? (size_t)buf.bytesused
+                               : min_bytes;
+
+        /* Convert YUYV to I420 using libyuv SIMD if needed */
+        if (ctx->v4l2_pixfmt == V4L2_PIX_FMT_YUYV &&
+            ctx->format == SALTS_VIDEO_CAPTURE_FORMAT_I420) {
+            if (!ctx->convert_buf) {
+                if (xioctl(ctx->fd, VIDIOC_QBUF, &buf) == -1) break;
+                continue;
+            }
+            size_t y_size = (size_t)ctx->width * (size_t)ctx->height;
+            uint8_t *dst_y = ctx->convert_buf;
+            uint8_t *dst_u = dst_y + y_size;
+            uint8_t *dst_v = dst_u + y_size / 4u;
+            if (YUY2ToI420(frame_data, ctx->width * 2,
+                           dst_y, ctx->width,
+                           dst_u, ctx->width / 2,
+                           dst_v, ctx->width / 2,
+                           ctx->width, ctx->height) != 0) {
+                if (xioctl(ctx->fd, VIDIOC_QBUF, &buf) == -1) break;
+                continue;
+            }
+            frame_data = ctx->convert_buf;
+            frame_len = ctx->convert_buf_size;
         }
 
         uint64_t timestamp = get_timestamp_us();
@@ -355,6 +397,7 @@ static int v4l2_backend_init_exact(
         return -1;
     }
 
+    atomic_init(&ctx->running, 0);
     capture->platform_ctx = ctx;
     ctx->capture = capture;
     ctx->fd = fd;
@@ -453,11 +496,11 @@ static int v4l2_backend_start(capture_t *capture) {
         return -1;
     }
 
-    ctx->running = 1;
+    atomic_store_explicit(&ctx->running, 1, memory_order_release);
 
     if (pthread_create(&ctx->capture_thread, NULL,
                        v4l2_capture_thread, ctx) != 0) {
-        ctx->running = 0;
+        atomic_store_explicit(&ctx->running, 0, memory_order_release);
         xioctl(ctx->fd, VIDIOC_STREAMOFF, &type);
         return -1;
     }
@@ -469,8 +512,7 @@ static void v4l2_backend_stop(capture_t *capture) {
     if (!capture || !capture->platform_ctx) return;
     v4l2_ctx_t *ctx = (v4l2_ctx_t *)capture->platform_ctx;
 
-    if (ctx->running) {
-        ctx->running = 0;
+    if (atomic_exchange_explicit(&ctx->running, 0, memory_order_acq_rel)) {
         pthread_join(ctx->capture_thread, NULL);
 
         enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -509,8 +551,12 @@ int capture_list_video_devices(capture_device_t *devices, int max_count) {
 
         struct v4l2_capability cap;
         if (xioctl(fd, VIDIOC_QUERYCAP, &cap) == 0) {
+            uint32_t capabilities =
+                (cap.capabilities & V4L2_CAP_DEVICE_CAPS)
+                    ? cap.device_caps
+                    : cap.capabilities;
             /* Check if it's a video capture device */
-            if (cap.device_caps & V4L2_CAP_VIDEO_CAPTURE) {
+            if (capabilities & V4L2_CAP_VIDEO_CAPTURE) {
                 capture_device_t *dev = &devices[count];
                 memset(dev, 0, sizeof(*dev));
 
@@ -578,6 +624,7 @@ static void linux_video_device_close(void *backend_ctx) {
 
 static int linux_video_device_list_modes(
     void *backend_ctx,
+    int standard_fps_only,
     video_native_mode_t *modes,
     size_t capacity,
     size_t *out_count) {
@@ -626,14 +673,19 @@ static int linux_video_device_list_modes(
                     continue;
                 }
 
+                video_native_mode_t candidate = {0};
+                candidate.width = (int)frame_size.discrete.width;
+                candidate.height = (int)frame_size.discrete.height;
+                candidate.framerate_numerator = interval.discrete.denominator;
+                candidate.framerate_denominator = interval.discrete.numerator;
+                candidate.format = format;
+                candidate.mode_id = v4l2_mode_id(format_index, size_index,
+                                                 interval_index);
+                if (standard_fps_only && !video_mode_is_standard_fps(&candidate)) {
+                    continue;
+                }
                 mode = &modes[count++];
-                mode->width = (int)frame_size.discrete.width;
-                mode->height = (int)frame_size.discrete.height;
-                mode->framerate_numerator = interval.discrete.denominator;
-                mode->framerate_denominator = interval.discrete.numerator;
-                mode->format = format;
-                mode->mode_id = v4l2_mode_id(format_index, size_index,
-                                             interval_index);
+                *mode = candidate;
                 if (count == capacity) {
                     *out_count = count;
                     return SALTS_CAPTURE_OK;
@@ -682,7 +734,7 @@ const video_backend_ops_t *video_platform_backend(void) {
 void video_capture_set_callback(capture_t *capture,
                                        video_capture_cb cb,
                                        void *user_data) {
-    if (!capture) return;
+    if (!capture || capture->type != SALTS_CAPTURE_TYPE_VIDEO) return;
     capture->video_cb = cb;
     capture->user_data = user_data;
 }
@@ -690,9 +742,11 @@ void video_capture_set_callback(capture_t *capture,
 int video_capture_get_control_range(capture_t *capture,
                                            camera_control_t control,
                                            camera_control_range_t *range) {
-    (void)capture;
     (void)control;
-    if (!range) return SALTS_CAPTURE_ERR_DEVICE;
+    if (!capture || !range || capture->type != SALTS_CAPTURE_TYPE_VIDEO ||
+        !capture->platform_ctx) {
+        return SALTS_CAPTURE_ERR_DEVICE;
+    }
     memset(range, 0, sizeof(*range));
     return SALTS_CAPTURE_ERR_UNSUPPORTED;
 }
@@ -700,32 +754,42 @@ int video_capture_get_control_range(capture_t *capture,
 int video_capture_set_control(capture_t *capture,
                                      camera_control_t control,
                                      int value) {
-    (void)capture;
     (void)control;
     (void)value;
+    if (!capture || capture->type != SALTS_CAPTURE_TYPE_VIDEO ||
+        !capture->platform_ctx) {
+        return SALTS_CAPTURE_ERR_DEVICE;
+    }
     return SALTS_CAPTURE_ERR_UNSUPPORTED;
 }
 
 int video_capture_get_control(capture_t *capture,
                                      camera_control_t control,
                                      int *value) {
-    (void)capture;
     (void)control;
-    if (value) *value = 0;
+    if (!capture || !value || capture->type != SALTS_CAPTURE_TYPE_VIDEO ||
+        !capture->platform_ctx) {
+        return SALTS_CAPTURE_ERR_DEVICE;
+    }
     return SALTS_CAPTURE_ERR_UNSUPPORTED;
 }
 
 int video_capture_set_crop(capture_t *capture,
                                   const video_crop_t *crop) {
-    (void)capture;
     (void)crop;
+    if (!capture || capture->type != SALTS_CAPTURE_TYPE_VIDEO ||
+        !capture->platform_ctx) {
+        return SALTS_CAPTURE_ERR_DEVICE;
+    }
     return SALTS_CAPTURE_ERR_UNSUPPORTED;
 }
 
 int video_capture_get_crop(capture_t *capture,
                                   video_crop_t *crop) {
-    (void)capture;
-    if (!crop) return SALTS_CAPTURE_ERR_DEVICE;
+    if (!capture || !crop || capture->type != SALTS_CAPTURE_TYPE_VIDEO ||
+        !capture->platform_ctx) {
+        return SALTS_CAPTURE_ERR_DEVICE;
+    }
     memset(crop, 0, sizeof(*crop));
     return SALTS_CAPTURE_ERR_UNSUPPORTED;
 }

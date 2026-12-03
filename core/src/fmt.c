@@ -56,7 +56,7 @@ static const fmt_enum_desc g_fmt_type_enum_meta = {
     sizeof(g_fmt_type_enum_items) / sizeof(g_fmt_type_enum_items[0]),
 };
 
-SALTS_C_API const fmt_enum_desc *fmt_type_t_meta(void) {
+SALTS_API const fmt_enum_desc *fmt_type_t_meta(void) {
   return &g_fmt_type_enum_meta;
 }
 
@@ -97,6 +97,8 @@ static inline int fmt_copy_to_buffer(char *dst, char *end, const char *src, size
   static int fmt_vwrite_##name(char *dst, char *end, const char *format, va_list ap) {              \
     char temp[FMT_TEMP_CAP];                                                                         \
     size_t avail = fmt_available(dst, end);                                                          \
+    if (avail == 0)                                                                                  \
+      return 0;                                                                                      \
     va_list ap_copy;                                                                                 \
     va_copy(ap_copy, ap);                                                                            \
                                                                                                      \
@@ -484,6 +486,8 @@ static inline int format_arg_to_buffer(char *dst, char *end, const fmt_arg_t *ar
   }
 
   case FMT_TYPE_TIME: {
+    if (fmt_available(dst, end) == 0)
+      return 0;
     time_t sec = (time_t)arg->val.tv.tv_sec;
     struct tm tm_buf;
 #ifdef _WIN32
@@ -519,7 +523,7 @@ static inline int format_arg_to_buffer(char *dst, char *end, const fmt_arg_t *ar
  * Internal re2c Formatting Loop
  * ============================================================================ */
 
-SALTS_C_API int fmt_print_v(char *buf, size_t size, vstr pattern, const fmt_arg_t *args,
+SALTS_API int fmt_print_v(char *buf, size_t size, vstr pattern, const fmt_arg_t *args,
                           size_t arg_count) {
   if (!buf || size == 0)
     return 0;
@@ -534,7 +538,7 @@ SALTS_C_API int fmt_print_v(char *buf, size_t size, vstr pattern, const fmt_arg_
   size_t arg_idx = 0;
   vstr token_view = vstr_from_buf(NULL, 0);
 
-  while (dst < end) {
+  for (;;) {
     fmt_token_t token = fmt_scan_v_n(&cursor, format_end, &token_view);
 
     switch (token) {
@@ -612,7 +616,7 @@ format_error:
   return 0;
 }
 
-SALTS_C_API int fmt_print(char *buf, size_t size, const char *fmt, const fmt_arg_t *args,
+SALTS_API int fmt_print(char *buf, size_t size, const char *fmt, const fmt_arg_t *args,
                         size_t arg_count) {
   if (!fmt) {
     if (buf && size > 0)
@@ -622,7 +626,7 @@ SALTS_C_API int fmt_print(char *buf, size_t size, const char *fmt, const fmt_arg
   return fmt_print_v(buf, size, vstr_from_cstr(fmt), args, arg_count);
 }
 
-SALTS_C_API tstr fmt_print_tstr_v(tstr s, vstr pattern, const fmt_arg_t *args,
+SALTS_API tstr fmt_print_tstr_v(tstr s, vstr pattern, const fmt_arg_t *args,
                                   size_t arg_count) {
   enum { FMT_TSTR_STACK_CAP = 256 };
   char stack[FMT_TSTR_STACK_CAP];
@@ -665,7 +669,7 @@ SALTS_C_API tstr fmt_print_tstr_v(tstr s, vstr pattern, const fmt_arg_t *args,
   return s;
 }
 
-SALTS_C_API tstr fmt_print_tstr(tstr s, const char *fmt, const fmt_arg_t *args,
+SALTS_API tstr fmt_print_tstr(tstr s, const char *fmt, const fmt_arg_t *args,
                                 size_t arg_count) {
   if (!fmt) {
     if (!s)

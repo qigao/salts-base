@@ -32,15 +32,9 @@ typedef struct threadpool_task_s {
   void *arg;
 } threadpool_task_t;
 
-typedef struct {
-  int num_threads;
-  /* Maximum queued work; running callbacks do not consume this capacity. */
-  size_t queue_capacity;
-} threadpool_config_t;
-
 enum { SALTS_THREADPOOL_LF_VERSION = 1, SALTS_THREADPOOL_LF_MAX_BATCH = 32 };
 
-/** Versioned, explicit configuration for the optional CPU Leader/Followers pool.
+/** Versioned, explicit configuration for the CPU Leader/Followers pool.
  * queue_capacity bounds queued descriptors; up to num_threads * max_batch
  * additional descriptors may be claimed/executing/finalizing. Payload storage
  * is borrowed and must be bounded separately by the application. */
@@ -99,14 +93,12 @@ typedef struct {
   int64_t peak_pending_tasks;
 } threadpool_stats_t;
 
-SALTS_API threadpool_t *threadpool_create(int num_threads);
-SALTS_API threadpool_t *threadpool_create_with_config(const threadpool_config_t *config);
 /** Create an independent CPU LF pool; does not move or progress any I/O owner.
  * config requires exact struct_size, version=SALTS_THREADPOOL_LF_VERSION,
- * num_threads>0, queue_capacity>0 and 1<=max_batch<=32. Existing create APIs
- * keep their original backend. FIFO claims do not imply ordered execution or
- * completion. Callbacks run outside the monitor; successor election precedes
- * handling. CANCEL_PENDING also cancels claimed tasks that have not started.
+ * num_threads>0, queue_capacity>0 and 1<=max_batch<=32. FIFO claims do not
+ * imply ordered execution or completion. Callbacks run outside the monitor;
+ * successor election precedes handling. CANCEL_PENDING also cancels claimed
+ * tasks that have not started.
  *
  * out_pool must point to NULL; failures preserve it. Returns SALTS_EINVAL for
  * invalid/overflowing configuration, SALTS_ENOMEM for unavailable resources.
@@ -123,11 +115,13 @@ SALTS_API threadpool_t *threadpool_create_with_config(const threadpool_config_t 
  */
 SALTS_API int threadpool_create_leader_followers(
     const threadpool_lf_config_t *config, threadpool_t **out_pool);
-/** Returns SALTS_ENOTSUP for a legacy pool, SALTS_EINVAL for invalid version,
- * size or arguments. Failed queries leave out_stats unchanged. */
+
+/** Returns SALTS_EINVAL for invalid version, size or arguments.
+ * Failed queries leave out_stats unchanged. */
 SALTS_API int threadpool_get_lf_stats(threadpool_t *pool,
                                  threadpool_lf_stats_t *out_stats);
 SALTS_API void threadpool_destroy(threadpool_t *pool);
+
 /**
  * Submit a copied descriptor, waiting for bounded queue space if necessary.
  *
@@ -136,6 +130,7 @@ SALTS_API void threadpool_destroy(threadpool_t *pool);
  * this pool would have to wait for the same saturated pool to make progress.
  */
 SALTS_API int threadpool_submit_task(threadpool_t *pool, const threadpool_task_t *task);
+
 /**
  * Attempt to submit a copied descriptor without waiting for queue space.
  *
@@ -144,36 +139,21 @@ SALTS_API int threadpool_submit_task(threadpool_t *pool, const threadpool_task_t
  * closed.
  */
 SALTS_API int threadpool_try_submit_task(threadpool_t *pool, const threadpool_task_t *task);
-/**
- * Submit a task, waiting for bounded queue space when necessary.
- *
- * @return SALTS_OK, SALTS_EINVAL for invalid arguments, SALTS_ESHUTDOWN when
- * the pool no longer accepts work, or SALTS_EBUSY when a callback on this pool
- * would have to wait for the same saturated pool to make progress.
- */
-SALTS_API int threadpool_submit(threadpool_t *pool, task_fn task, void *arg);
-/**
- * Attempt to submit a task without waiting for bounded queue space.
- *
- * @return SALTS_OK, SALTS_EINVAL for invalid arguments, SALTS_ENOBUFS when
- * the queue is full, or SALTS_ESHUTDOWN when the pool no longer accepts work.
- */
-SALTS_API int threadpool_try_submit(threadpool_t *pool, task_fn task, void *arg);
+
 /** Wait for accepted work to settle, rejecting a wait from this pool's callback. */
 SALTS_API int threadpool_wait_status(threadpool_t *pool);
-SALTS_API void threadpool_wait(threadpool_t *pool);
+
 /**
  * End admission and either drain queued callbacks or settle them as cancelled.
  * Repeating the selected policy is idempotent; changing it returns SALTS_EBUSY.
  */
 SALTS_API int threadpool_shutdown_with_policy(threadpool_t *pool,
                                           threadpool_shutdown_policy_t policy);
-SALTS_API void threadpool_shutdown(threadpool_t *pool);
-SALTS_API int threadpool_pending(threadpool_t *pool);
 SALTS_API int64_t threadpool_cancelled(threadpool_t *pool);
 SALTS_API int threadpool_size(threadpool_t *pool);
 SALTS_API size_t threadpool_capacity(threadpool_t *pool);
 SALTS_API int threadpool_is_accepting(threadpool_t *pool);
+
 /** Return 1 while this thread runs, cancels or finalizes a callback on pool;
  * otherwise return 0, including for NULL or another live pool. Pure observation:
  * no scheduling, waiting, allocation or ownership transfer. The caller keeps
@@ -182,7 +162,6 @@ SALTS_API int threadpool_is_accepting(threadpool_t *pool);
  */
 SALTS_API int threadpool_is_current(const threadpool_t *pool);
 SALTS_API void threadpool_get_stats(threadpool_t *pool, threadpool_stats_t *stats);
-
 
 #ifdef __cplusplus
 }

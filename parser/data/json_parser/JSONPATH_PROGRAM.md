@@ -67,30 +67,24 @@ draft 或 Goessner 语法完全一致。
 
 不支持（语法错误，或在创建 stream matcher 时明确失败）：
 
-- 完整脚本语言与其他标准函数（如 `match()`、`search()`、`value()`）；
+- 完整脚本语言与除 `length()`、`count()`、`match()`、`search()`、`contains()`、`contains_ci()` 之外的其他函数（如 `value()`）；
 - 完整 ECMA-262 / PCRE 风格正则（捕获组与 backreference、`\p{...}` Unicode
   property、内联标志 `(?i)` 等）不受支持；组只用于分组与联合，不保留捕获。
 
 ## 数据与生命周期协议
 
-- `json_path_compile()` 复制表达式中的常量并返回唯一拥有的 program。
-- program 由连续指令数组和连续常量池组成，不引用输入表达式或 JSON 树。
+- `json_path_compile()` 复制表达式中的常量并返回唯一拥有的 program（支持内嵌 NUL 字节字面量）。
+- program 由连续指令数组、连续常量池、预编译正则池及 Filter VM 字节码组成，不引用输入表达式或 JSON 树。
 - `json_path_get_compiled()` 和 `json_path_query_compiled()` 在调用期间借用 program
   与 JSON 根；返回的 JSON 节点继续由 JSON 根拥有。
 - query result 拥有结果指针数组，但不拥有匹配节点。
 - `json_path_program_free()` 释放 program；调用方必须保证此时没有执行正在借用它。
-- program 构造后不可变，但当前 JSONPath API 使用模块级错误字符串，因此线程
-  拓扑仍定义为单线程或外部同步；JSON 树也不得在执行期间被并发修改。
-- `json_path_get_compiled()` / `json_path_query_compiled()` 返回 `NULL` 时无法
-  区分"无匹配"、"参数无效"与"OOM"；调用方应通过 `json_path_get_error()` 判断：
-  错误串非空表示失败，为空表示正常无匹配。
+- program 构造后不可变，`g_jsonpath_error` 为线程局部存储（`SALTS_THREAD_LOCAL`），只读 JSON 树与同一只读 program 可跨线程并发执行；JSON 树在执行期间不得被并发修改。
+- `json_path_get_compiled()` / `json_path_query_compiled()` 返回 `NULL` 时调用方可通过 `json_path_get_error()`（或 `*_ex` 接口的 `qvm_diagnostic_t`）区分无匹配与参数/资源错误：错误串非空表示失败，为空表示正常无匹配。
 
 编译最多接受 1,048,576 条可达指令和 64 MiB 常量数据。计数、乘法和累加均在
 分配前检查；超过限制、语法错误或 OOM 均返回 `NULL` 并设置
-`json_path_get_error()`。
-
-以上上限均为编译期 `#define`（`JSONPATH_MAX_INSTRUCTIONS`、
-`JSONPATH_MAX_CONSTANT_BYTES` 等），调整需重新编译；当前无运行期配置入口。
+`json_path_get_error()`。可通过 `json_path_compile_ex()` 传入运行期 `qvm_limits_t` 与 `qvm_diagnostic_t` 覆盖默认 Filter VM 指令与步数上限。
 
 ## 执行路径
 
@@ -137,10 +131,7 @@ program GET_KEY -> json_object_get_hashed_v()
 - 数组下标：O(1)（连续 index）；
 - wildcard / filter：O(N)（逐成员求值）；union：O(S × N)（S 个 selector 各自逐成员求值，结果按 selector 序拼接、保留重复）；
 - 递归下降 `..`：对每个输入节点及其全部后代各应用一次 selector，最坏 O(文档节点总数)；
-- `~` 正则匹配：首原子为单个必选字面量字节且无顶层分支时，先用 SIMDe
-  扫描候选起始字节，只在候选位置尝试匹配；其余模式逐位置尝试，`^` 锚定后
-  仅从 index 0 开始；单次匹配在 step 预算（默认 1,000,000 步）内回溯，
-  超限视为不匹配；
+- `~` / `search()` / `match()` 正则匹配：基于 PCRE2 8-bit JIT 原生代码与编译期提取的首字节 `memchr` / 最小长度预筛执行，自定义预算（`re_limits_t`）下由 `pcre2_match` 的 `match_limit` / `depth_limit` / `heap_limit` 严格界定回溯与堆开销，超限按既定语义视为不匹配；
 - 编译：O(tokens + constant bytes) 时间与空间。
 
 ## SIMD 使用
@@ -151,21 +142,20 @@ SIMD 统一走 vcpkg-cache 安装的 SIMDe 头（`simde/x86/sse2.h`），不写�
 
 现有使用点：
 
-- `parser/json_lexer_whitespace.h`：`json_skip_rfc_whitespace_simde` 跳过空白、
-  `json_find_plain_ascii_string_end` 定位纯 ASCII 字符串结束引号；
-- `parser/re_scan.h`：`re_scan_first_byte_simde`（16 字节 cmpeq + movemask）
-  与 `re_scan_first_byte_scalar`，供 re 引擎与 contains 复用；
-- `parser/jsonpath_contains.h`：`jsonpath_contains_simde`（首字节向量扫描 +
-  memcmp 校验）与标量等价实现，供 JSONPath `contains()` 使用；
-- `parser/jsonpath_utf8.h`：`jsonpath_utf8_length_simde`（16 字节 AND+CMPEQ+
-  movemask 统计非续字节）与标量等价实现，供 `length()` 字符串码点计数使用；
-- `src/re.c`：`re_match_borrowed` 对“首原子为单个必选字面量字节且无顶层分支”
-  的模式先用 SIMDe 扫描候选起始字节，只在候选位置进入回溯匹配。
+- `parser/json_lexer_whitespace.h`：`json_skip_rfc_whitespace_simde`（0/1 空格内联快路径 + `core/scan.h` 的 `scan_skip_sp_tab_cr_lf`）跳过空白、`json_scan_unescaped_string_simde`（16 字节无符号控制字符/引号/反斜杠扫描，覆盖纯 ASCII 与 UTF-8 多字节序列）及 `json_parse_number_fast`（Clinger 定理 IEEE-754 精确整数/十进制快路径，`strtod` 兜底）加速 DOM 词法、流式 SAX、JSON 序列化及 `json_cserde_writer`；
+- `parser/json_types.h` 与 `parser/json_grammar.y`：DOM 采用单块内嵌首 slab 的单调递增 `json_arena_t`（移除逐槽位图与三次清零的 `object_pool`）、40 字节紧凑 `json_value_t`（字符串与多字符数字字面量同次 bump 邻接分配，`0..99` 复用静态常量表）、栈上 `JsonParseInit` 解析器实例与暂存栈定长构建的连续 `object_val.members` / `array_val.items`（消除 `json_pair_t` / `json_element_t` 链表节点，使所有规模对象与数组的下标访问均为 O(1)）；
+- `core/scan.h`：`scan_to_char` / `scan_to_any2` / `scan_mem` 加速字符串反转义块拷贝、JSONPath 字面量扫描与子串查找；
+- `parser/jsonpath_contains.h`：`jsonpath_contains_simde`（`scan_mem`）与 `jsonpath_contains_ci_simde`（`scan_to_any2` 双大小写首字节向量扫描 + ASCII 折叠比对）及标量等价实现，供 JSONPath `contains()` / `contains_ci()` 使用；
+- `parser/jsonpath_utf8.h`：`jsonpath_utf8_length_simde`（16 字节 AND+CMPEQ+movemask 统计非续字节）与标量等价实现，供 `length()` 字符串码点计数使用；
+- `salts_parser_regex`（`parser/utils/regex`）：统一基于 `vcpkg-cache` 预构建的 **PCRE2 10.46**（`libpcre2-8`，`BSD-3-Clause`）及 `pcre2_jit_compile(..., PCRE2_JIT_COMPLETE)` 原生机器码执行，`~`、`match()` 与 `search()` 的字面量模式在 `json_path_compile*()` 阶段统一预编译进 `program->regexes`，并在单指令场景下通过 `QVM_OP_MATCH_LEAF` / `QVM_OP_MATCH_FULL_LEAF`（以及子串匹配的 `QVM_OP_CONTAINS_LEAF` / `QVM_OP_CONTAINS_CI_LEAF`）直接求值，省去多寄存器搬运与重复编译开销。
 
-`src/re.c` 是从 `databind/runtime/re.c` 复制的本地副本，上述前缀跳过为本地新增
-优化；`databind/runtime/re.c` 保持原样。前缀跳过的唯一可观察差异：大文本无命中时
-返回 `RE_STATUS_NO_MATCH` 而非耗尽 step 预算返回 `RE_STATUS_STEP_LIMIT`，
-JSONPath 层对两者都视为“不匹配”。
+### 正则后端与 Leaf 融合决策说明
+
+- **背景**：原先手写的 `salts_parser_regex` 在 `re_compile_n()` 中仅保存原始模式字符串，匹配期逐字符递归重解析模式串，导致锚定或含字符类/量词的模式（如 `^item-0`）每次匹配需多层递归与动态回溯分配；同时 `@.field ~ literal` 与 `contains(@.field, literal)` 编译为 3 条 QVM 指令并每次清零 64 个寄存器槽位。
+- **候选方案与选择**：
+  1. 自研 NFA/字节码编译器：免外部库，但维护完整正则特性与机器码优化成本高，且无法获得成熟 JIT 的向量化前缀与原生代码吞吐；
+  2. **选用 `vcpkg-cache` 已发布的 `pcre2`（`libpcre2-8` + JIT）替换 `salts_parser_regex` 内部实现，并在 `query_vm` / `jsonpath` 增加谓词 Leaf 快路径**（已采用）：`salts_parser_regex` 作为解析器内部共享运行时库封装 `pcre2` 链接依赖，JSONPath、YPath、XPath 共享同一 `regex_internal.h` 契约且静态 SDK 清单保持可重定位；编译后的 `re_t` 不可变且跨线程只读安全，匹配期通过 `tss_t` 托管的线程局部 `pcre2_match_data_8` / `pcre2_jit_stack_8` 零堆分配执行，自定义预算（`re_limits_t`）通过 `pcre2_match_8` 的 `match_limit` / `depth_limit` / `heap_limit` 严格执行。
+- **取舍、迁移与回滚**：运行时组件随 SDK 安装 `libsalts_parser_regex` 共享库（Windows 下同时分发 `vcpkg-cache` 的 `libpcre2-8.dll` / MSVC `pcre2-8.dll`，POSIX/Android 下将 `libpcre2-8.a` 静态封入 `libsalts_parser_regex` 并隐藏外部符号），许可证随 `install.assets` 安装至 `share/licenses/SaltsCore/pcre2`；公开解析器 C API 与头契约保持不变。如需回滚，可在 `parser/utils/regex` 恢复纯 C 引擎并移除 `third_party/module.json` 与 `vcpkg.json` 中的 `pcre2` 声明，消费方源码无需改动。
 
 ## 兼容、迁移与回滚
 

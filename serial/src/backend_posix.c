@@ -70,7 +70,7 @@ static speed_t baudrate_to_speed(int baudrate) {
 #ifdef B1000000
   case 1000000: return B1000000;
 #endif
-  default: return B115200;
+  default: return B0; /* Serial only accepts positive baud rates. */
   }
 }
 
@@ -189,11 +189,13 @@ static serial_result_t posix_configure(serial_native_handle_t *handle,
 
   if (!handle || !config || handle->fd < 0) return SALTS_SERIAL_INVALID_VALUE;
 
-  if (tcgetattr(handle->fd, &options) < 0) return SALTS_SERIAL_IO_FAILED;
-
   speed = baudrate_to_speed(config->baudrate);
-  cfsetispeed(&options, speed);
-  cfsetospeed(&options, speed);
+  if (speed == B0) return SALTS_SERIAL_INVALID_VALUE;
+
+  if (tcgetattr(handle->fd, &options) < 0) return SALTS_SERIAL_IO_FAILED;
+  if (cfsetispeed(&options, speed) < 0 || cfsetospeed(&options, speed) < 0) {
+    return SALTS_SERIAL_IO_FAILED;
+  }
 
   options.c_cflag |= (CLOCAL | CREAD);
 

@@ -2,9 +2,11 @@
 
 #include "playback_buffer.h"
 
+#include <core/clock.h>
 #include <miniaudio.h>
 #include <threads/threads.h>
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -378,14 +380,15 @@ int playback_stop(playback_t *playback) {
   if (!playback) {
     return SALTS_PLAYBACK_ERR_FORMAT;
   }
-  atomic_store_explicit(&playback->desired_active, 0, memory_order_release);
   state = playback_get_state(playback);
   if (state == SALTS_PLAYBACK_STATE_STOPPED) {
+    atomic_store_explicit(&playback->desired_active, 0, memory_order_release);
     return SALTS_PLAYBACK_OK;
   }
   if (state != SALTS_PLAYBACK_STATE_PLAYING && state != SALTS_PLAYBACK_STATE_PAUSED) {
     return SALTS_PLAYBACK_ERR_BUSY;
   }
+  atomic_store_explicit(&playback->desired_active, 0, memory_order_release);
   playback_set_state(playback, SALTS_PLAYBACK_STATE_STOPPING);
   atomic_store_explicit(&playback->stop_expected, 1, memory_order_release);
   if (state == SALTS_PLAYBACK_STATE_PLAYING && ma_device_stop(&playback->device) != MA_SUCCESS) {
@@ -403,14 +406,15 @@ int playback_pause(playback_t *playback) {
   if (!playback) {
     return SALTS_PLAYBACK_ERR_FORMAT;
   }
-  atomic_store_explicit(&playback->desired_active, 0, memory_order_release);
   state = playback_get_state(playback);
   if (state == SALTS_PLAYBACK_STATE_PAUSED) {
+    atomic_store_explicit(&playback->desired_active, 0, memory_order_release);
     return SALTS_PLAYBACK_OK;
   }
   if (state != SALTS_PLAYBACK_STATE_PLAYING) {
     return SALTS_PLAYBACK_ERR_BUSY;
   }
+  atomic_store_explicit(&playback->desired_active, 0, memory_order_release);
   atomic_store_explicit(&playback->stop_expected, 1, memory_order_release);
   if (ma_device_stop(&playback->device) != MA_SUCCESS) {
     atomic_store_explicit(&playback->stop_expected, 0, memory_order_release);
@@ -451,7 +455,7 @@ playback_state_t playback_get_state(const playback_t *playback) {
 }
 
 int playback_set_volume(playback_t *playback, float volume) {
-  if (!playback || volume < 0.0f) {
+  if (!playback || !isfinite(volume) || volume < 0.0f) {
     return SALTS_PLAYBACK_ERR_FORMAT;
   }
   if (ma_device_set_master_volume(&playback->device, volume) != MA_SUCCESS) {
@@ -507,12 +511,14 @@ int playback_clear(playback_t *playback) {
   if (!playback) {
     return SALTS_PLAYBACK_ERR_FORMAT;
   }
-  atomic_store_explicit(&playback->desired_active, 0, memory_order_release);
   state = playback_get_state(playback);
-  if (state == SALTS_PLAYBACK_STATE_STARTING || state == SALTS_PLAYBACK_STATE_STOPPING ||
-      state == SALTS_PLAYBACK_STATE_ERROR) {
+  if (state == SALTS_PLAYBACK_STATE_ERROR) {
+    return SALTS_PLAYBACK_ERR_DEVICE;
+  }
+  if (state == SALTS_PLAYBACK_STATE_STARTING || state == SALTS_PLAYBACK_STATE_STOPPING) {
     return SALTS_PLAYBACK_ERR_BUSY;
   }
+  atomic_store_explicit(&playback->desired_active, 0, memory_order_release);
   if (state == SALTS_PLAYBACK_STATE_PLAYING) {
     atomic_store_explicit(&playback->stop_expected, 1, memory_order_release);
     if (ma_device_stop(&playback->device) != MA_SUCCESS) {
@@ -524,7 +530,8 @@ int playback_clear(playback_t *playback) {
   playback_buffer_clear(&playback->buffer);
   if (state == SALTS_PLAYBACK_STATE_PLAYING) {
     atomic_store_explicit(&playback->desired_active, 1, memory_order_release);
-    if (ma_device_start(&playback->device) != MA_SUCCESS) {
+    if (ma_device_start(&playback->device) != MA_SUCCESS ||
+        !atomic_load_explicit(&playback->desired_active, memory_order_acquire)) {
       atomic_store_explicit(&playback->desired_active, 0, memory_order_release);
       playback_set_state(playback, SALTS_PLAYBACK_STATE_ERROR);
       return SALTS_PLAYBACK_ERR_DEVICE;
@@ -534,6 +541,8 @@ int playback_clear(playback_t *playback) {
 }
 
 int playback_drain(playback_t *playback, uint32_t timeout_ms) {
+  uint64_t deadline_ms;
+
   if (!playback || timeout_ms == 0u) {
     return SALTS_PLAYBACK_ERR_FORMAT;
   }
@@ -547,14 +556,30 @@ int playback_drain(playback_t *playback, uint32_t timeout_ms) {
     return SALTS_PLAYBACK_ERR_BUSY;
   }
 
-  for (uint32_t elapsed = 0u; elapsed < timeout_ms; ++elapsed) {
+  deadline_ms = monotonic_ms() + (uint64_t)timeout_ms;
+  for (;;) {
+    playback_state_t state;
     if (playback_get_buffered(playback) == 0u) {
       return SALTS_PLAYBACK_OK;
     }
+    state = playback_get_state(playback);
+    if (state == SALTS_PLAYBACK_STATE_ERROR) {
+      return SALTS_PLAYBACK_ERR_DEVICE;
+    }
+    if (state != SALTS_PLAYBACK_STATE_PLAYING) {
+      return SALTS_PLAYBACK_ERR_BUSY;
+    }
+    if (monotonic_ms() >= deadline_ms) {
+      break;
+    }
     sleep_ms(1u);
   }
-  return playback_get_buffered(playback) == 0u ? SALTS_PLAYBACK_OK
-                                                     : SALTS_PLAYBACK_ERR_TIMEOUT;
+  if (playback_get_buffered(playback) == 0u) {
+    return SALTS_PLAYBACK_OK;
+  }
+  return playback_get_state(playback) == SALTS_PLAYBACK_STATE_ERROR
+             ? SALTS_PLAYBACK_ERR_DEVICE
+             : SALTS_PLAYBACK_ERR_TIMEOUT;
 }
 
 #if defined(SALTS_PLAYBACK_TEST_NULL_BACKEND)

@@ -13,12 +13,10 @@
     "cserde",
     "simd",
     "core",
-    "coroutine",
     "native-io",
     "serial",
     "cron",
     "parser",
-    "asn1",
     "unicode",
     "media",
     "third_party"

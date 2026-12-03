@@ -49,6 +49,16 @@ Local patches:
    carries the non-MSVC `libm` link requirement used by cxml literals.
 11. XML declarations enforce the XML 1.x `version`, optional `encoding`, and
     optional `standalone` field order and value grammar.
+12. Bounded non-stream lexing uses `memchr` and byte-flag tables while keeping
+    exact line, column, and byte-offset tracking; `cxmem.c` supports a
+    parse-scoped 16-byte-aligned bump arena (`<= 16 KiB` LFH slabs plus
+    exact-fit large-payload slabs) that preserves allocation-failure injection and outstanding-allocation accounting while
+    reclaiming unmutated DOMs in O(slabs) and mixed post-parse mutations safely;
+    `_cxml_stack` and parser attribute staging use inline buffers with OOM-safe
+    heap overflow; namespace scopes and numeric literal coercion are evaluated
+    lazily; slice-based scope and closing-tag checks avoid per-tag temporary
+    allocations; and DOM element nodes carry optional flat index slices owned by
+    `xml_parser`.
 
 No cxml header, target, or allocation/lifetime contract is installed or
 exported. `xml_parser` is the only supported consumer boundary.

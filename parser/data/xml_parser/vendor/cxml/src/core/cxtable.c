@@ -59,6 +59,16 @@ inline static uint32_t _cxml_table_hash(const char *key) {
     return hash;
 }
 
+inline static uint32_t _cxml_table_hash_len(const char *key, int len) {
+    uint32_t hash = 2166136261;
+    uint32_t fnv_prime = 16777619;
+    for (int i = 0; i < len; i++) {
+        hash = hash ^ (*(key + i));
+        hash = hash * fnv_prime;
+    }
+    return hash;
+}
+
 static int _cxml_table_find_entry_index(
         cxml_table* table,
         const void* key,
@@ -176,6 +186,27 @@ int cxml_table_put(
     return _cxml_table__put(table, key, value, true, CXML_TABLE_HASH_STRING);
 }
 
+int cxml_table_put_if_absent(
+        cxml_table *table,
+        const char *key,
+        void *value)
+{
+    if (table == NULL || key == NULL || value == NULL) return 0;
+    if ((table->count + 1) >= (_CXML_HT_LOAD_FACTOR * table->capacity)){
+        _cxml_table_rehash(table, CXML_TABLE_HASH_STRING);
+    }
+    int index = _cxml_table_find_entry_index(table, key, CXML_TABLE_HASH_STRING);
+    if (table->entries[index].key != NULL) {
+        return 2;
+    }
+    bool is_unused_entry = table->entries[index].value == NULL;
+    cxml_list_append(&table->keys, (void *)key);
+    table->entries[index].key = key;
+    table->entries[index].value = value;
+    if (is_unused_entry) table->count++;
+    return 1;
+}
+
 int cxml_table_put_raw(
         cxml_table *table,
         const void *key,
@@ -192,6 +223,21 @@ void* cxml_table_get(cxml_table *table, const char *key){
         return table->entries[index].value;
     }
     return NULL;
+}
+
+void* cxml_table_get_len(cxml_table *table, const char *key, int len){
+    if (table == NULL || key == NULL || len < 0 || cxml_table_is_empty(table)) return NULL;
+    uint32_t hash = _cxml_table_hash_len(key, len);
+    int index = (int)(hash & (table->capacity - 1));
+    while (true) {
+        _cxml_ht_entry *entry = &table->entries[index];
+        if (entry->key == NULL) {
+            if (entry->value == NULL) return NULL;
+        } else if (memcmp(entry->key, key, (size_t)len) == 0 && entry->key[len] == '\0') {
+            return entry->value;
+        }
+        index = (index + 1) & (table->capacity - 1);
+    }
 }
 
 void* cxml_table_get_raw(cxml_table *table, const void *key){

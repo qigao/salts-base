@@ -187,7 +187,7 @@ suite("Concurrency Leader/Followers owned task lifecycle") {
     threadpool_destroy(pool);
     pool = NULL;
   }
-  it("rejects invalid configurations and preserves output and legacy ABI") {
+  it("rejects invalid configurations and preserves output") {
     threadpool_lf_config_t config = {sizeof(config), SALTS_THREADPOOL_LF_VERSION, 1, 1, 1};
     check_equal(threadpool_create_leader_followers(NULL, &pool), SALTS_EINVAL);
     check_equal(threadpool_create_leader_followers(&config, NULL), SALTS_EINVAL);
@@ -206,18 +206,15 @@ suite("Concurrency Leader/Followers owned task lifecycle") {
       check_equal(threadpool_create_leader_followers(&bad, &pool), SALTS_EINVAL);
       check_null(pool);
     }
-    pool = threadpool_create(1);
+    check_equal(threadpool_create_leader_followers(&config, &pool), SALTS_OK);
     check_not_null(pool);
     threadpool_t *alias = pool;
     check_equal(threadpool_create_leader_followers(&config, &alias), SALTS_EINVAL);
     check_true(alias == pool);
     threadpool_lf_stats_t stats = {0};
     stats.struct_size = sizeof(stats);
-    stats.version = SALTS_THREADPOOL_LF_VERSION;
-    stats.handoffs = 99;
-    check_equal(threadpool_get_lf_stats(pool, &stats), SALTS_ENOTSUP);
-    check_equal(stats.handoffs, (uint64_t)99);
     stats.version = 0;
+    stats.handoffs = 99;
     check_equal(threadpool_get_lf_stats(pool, &stats), SALTS_EINVAL);
     check_equal(stats.handoffs, (uint64_t)99);
   }

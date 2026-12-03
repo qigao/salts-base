@@ -51,7 +51,11 @@ typedef struct _cxml_parser{
     cxml_list errors;
     cxml_table attr_checker;
     // temporarily store attributes after they're being parsed for post-processing.
-    cxml_list attr_list;
+    int attr_head;
+    int attr_count;
+    int attr_cap;
+    void **attr_items;
+    void *attr_inline[32];
     _cxml_stack _cx_stack;
     _cxml_lexer cxlexer;
     char *err_msg;
@@ -82,6 +86,13 @@ void _cxml_parser_init(
         const char* file_name,
         bool stream);
 
+void _cxml_parser_init_len(
+        _cxml_parser *parser,
+        const char *src,
+        size_t src_len,
+        const char* file_name,
+        bool stream);
+
 cxml_root_node* create_root_node();
 
 cxml_root_node* cxml_parse_xml(const char *src);
@@ -91,6 +102,12 @@ cxml_root_node* cxml_parse_xml_ex(const char *src, cxml_parse_error *error);
 cxml_root_node* cxml_parse_xml_limited(const char *src,
                                        const cxml_parse_limits *limits,
                                        cxml_parse_error *error);
+
+cxml_root_node* cxml_parse_xml_limited_len(const char *src,
+                                           size_t src_len,
+                                           const cxml_parse_limits *limits,
+                                           cxml_arena *arena,
+                                           cxml_parse_error *error);
 
 cxml_root_node* cxml_parse_xml_lazy(const char *file_name);
 

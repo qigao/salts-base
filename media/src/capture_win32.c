@@ -58,7 +58,8 @@ int capture_start(capture_t *capture) {
     res = dxgi_screen_start(capture);
     break;
   default:
-    return -1;
+    res = -1;
+    break;
   }
 
   if (res == 0) {
@@ -88,6 +89,8 @@ void capture_stop(capture_t *capture) {
   case SALTS_CAPTURE_TYPE_SCREEN:
     dxgi_screen_stop(capture);
     break;
+  default:
+    break;
   }
 
   capture->state = SALTS_CAPTURE_STATE_STOPPED;
@@ -108,6 +111,9 @@ void capture_destroy(capture_t *capture) {
     break;
   case SALTS_CAPTURE_TYPE_SCREEN:
     dxgi_screen_destroy(capture);
+    break;
+  default:
+    free(capture);
     break;
   }
 }

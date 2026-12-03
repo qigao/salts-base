@@ -62,8 +62,12 @@ typedef enum qvm_opcode_e {
   QVM_OP_LSHIFT, /* left shift  (binary) */
   QVM_OP_RSHIFT, /* right shift (binary) */
   QVM_OP_BNOT,   /* bitwise NOT (unary) */
-  QVM_OP_CAT,    /* string concatenation (binary) */
-  QVM_OP_SELECT, /* dst = truthy(src1) ? src2 : arg */
+  QVM_OP_CAT,              /* string concatenation (binary) */
+  QVM_OP_SELECT,           /* dst = truthy(src1) ? src2 : arg */
+  QVM_OP_MATCH_LEAF,       /* regex search leaf: arg=regex, src1=path, src2=pat */
+  QVM_OP_MATCH_FULL_LEAF,  /* full-match regex leaf: arg=regex, src1=path, src2=pat */
+  QVM_OP_CONTAINS_LEAF,    /* substring contains leaf: src1=path, src2=literal */
+  QVM_OP_CONTAINS_CI_LEAF, /* ASCII case-insensitive contains leaf: src1=path, src2=literal */
   QVM_OP_COUNT_VALUE
 } qvm_opcode_t;
 

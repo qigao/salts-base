@@ -10,13 +10,15 @@
 #include <threads/threads_types.h>
 #include <queue/ring_buffer.h>
 #include <queue/spsc_ring.h>
-#include <queue/ring_buffer_spsc.h>
 #include <queue/bucket_priority_queue.h>
 #include <queue/bucket_priority_queue_spsc.h>
 #include <queue/bucket_priority_queue_mpmc.h>
 #include <queue/deadline_queue.h>
 #include <queue/disruptor.h>
 #include <threads/thread_pool.h>
+#include <coro/coro.h>
+#include <coro/coro_pool.h>
+#include <coro/coro_executor.h>
 
 #include <core/base64.h>
 #include <memory/buffer.h>

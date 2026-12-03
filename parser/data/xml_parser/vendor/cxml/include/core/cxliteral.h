@@ -20,7 +20,8 @@ typedef enum {
 // for now, we support only NaN, and double number types.
 typedef enum {
     CXML_NUMERIC_DOUBLE_T,
-    CXML_NUMERIC_NAN_T
+    CXML_NUMERIC_NAN_T,
+    CXML_NUMERIC_UNRESOLVED_T
 }cxml_number_t;
 
 // literal values
@@ -30,6 +31,8 @@ typedef struct {
 } cxml_number;
 
 void cxml_number_init(cxml_number *literal);
+
+cxml_number cxml_node_resolve_number(cxml_number *slot, cxml_string *str);
 
 cxml_number new_cxml_number();
 

@@ -51,6 +51,7 @@ static int copy_string(char *buffer, size_t buffer_size, const char *value) {
   return 0;
 }
 
+#ifndef _WIN32
 static void ascii_lowercase(char *value) {
   if (!value) {
     return;
@@ -62,6 +63,7 @@ static void ascii_lowercase(char *value) {
     ++value;
   }
 }
+#endif
 
 static void cpu_info_clear(cpu_info_t *info) {
   if (!info) {

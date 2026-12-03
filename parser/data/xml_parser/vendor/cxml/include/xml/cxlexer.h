@@ -52,6 +52,7 @@ typedef struct {
 typedef struct {
     char *start;
     char *current;
+    char *end;
     int line;
     int column;
     int start_line;
@@ -75,6 +76,13 @@ typedef struct {
 void _cxml_lexer_init(
         _cxml_lexer *cxlexer,
         const char *source,
+        const char *filename,
+        bool stream);
+
+void _cxml_lexer_init_len(
+        _cxml_lexer *cxlexer,
+        const char *source,
+        size_t source_len,
         const char *filename,
         bool stream);
 

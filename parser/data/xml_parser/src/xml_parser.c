@@ -1,4 +1,5 @@
 #include <xml_parser/xml_parser.h>
+#include <core/scan.h>
 
 #include "core/cxdefs.h"
 #include "core/cxlist.h"
@@ -23,8 +24,8 @@
 #define SALTS_XML_DEFAULT_MAX_RETAINED_STRING_BYTES (32u * 1024u * 1024u)
 
 typedef struct xml_document_impl {
-    char *input;
-    size_t input_size;
+    cxml_arena arena;
+    const void **index_slab;
     cxml_root_node *root;
 } xml_document_impl;
 
@@ -32,6 +33,7 @@ typedef struct xml_counts {
     size_t nodes;
     size_t attributes;
     size_t retained_strings;
+    size_t index_slots;
 } xml_counts;
 
 static xml_string_view empty_view(void) {
@@ -97,13 +99,9 @@ static xml_location location_at(const char *input, const char *position) {
     return location;
 }
 
-static const char *find_sequence(const char *cursor, const char *end,
-                                 const char *sequence, size_t sequence_size) {
-    while ((size_t)(end - cursor) >= sequence_size) {
-        if (memcmp(cursor, sequence, sequence_size) == 0) return cursor;
-        ++cursor;
-    }
-    return NULL;
+static inline bool is_xml_space_char(char ch) {
+    unsigned char u = (unsigned char)ch;
+    return u == ' ' || (u >= '\t' && u <= '\r');
 }
 
 static xml_status preflight_depth(const char *input, size_t input_size,
@@ -117,57 +115,56 @@ static xml_status preflight_depth(const char *input, size_t input_size,
         const char *tag_end;
         bool closing = false;
         bool self_closing = false;
-        char quote = '\0';
 
-        if (*cursor != '<') {
-            ++cursor;
-            continue;
+        cursor = (const char *)memchr(cursor, '<', (size_t)(end - cursor));
+        if (cursor == NULL) break;
+
+        size_t rem = (size_t)(end - cursor);
+        if (rem >= 2u && cursor[1] == '!') {
+            if (rem >= 4u && memcmp(cursor, "<!--", 4u) == 0) {
+                tag_end = scan_mem(cursor + 4, rem - 4u, "-->", 3u);
+                if (tag_end == NULL) return SALTS_XML_OK;
+                cursor = tag_end + 3;
+                continue;
+            }
+            if (rem >= 9u && memcmp(cursor, "<![CDATA[", 9u) == 0) {
+                tag_end = scan_mem(cursor + 9, rem - 9u, "]]>", 3u);
+                if (tag_end == NULL) return SALTS_XML_OK;
+                cursor = tag_end + 3;
+                continue;
+            }
+            if (rem >= 9u && memcmp(cursor, "<!DOCTYPE", 9u) == 0) {
+                return fail(diagnostic, SALTS_XML_UNSUPPORTED,
+                            location_at(input, cursor),
+                            "DTD declarations are not supported");
+            }
         }
-        if ((size_t)(end - cursor) >= 4u &&
-            memcmp(cursor, "<!--", 4u) == 0) {
-            tag_end = find_sequence(cursor + 4, end, "-->", 3u);
-            if (tag_end == NULL) return SALTS_XML_OK;
-            cursor = tag_end + 3;
-            continue;
-        }
-        if ((size_t)(end - cursor) >= 9u &&
-            memcmp(cursor, "<![CDATA[", 9u) == 0) {
-            tag_end = find_sequence(cursor + 9, end, "]]>", 3u);
-            if (tag_end == NULL) return SALTS_XML_OK;
-            cursor = tag_end + 3;
-            continue;
-        }
-        if ((size_t)(end - cursor) >= 9u &&
-            memcmp(cursor, "<!DOCTYPE", 9u) == 0) {
-            return fail(diagnostic, SALTS_XML_UNSUPPORTED,
-                        location_at(input, cursor),
-                        "DTD declarations are not supported");
-        }
-        if ((size_t)(end - cursor) >= 2u && cursor[1] == '?') {
-            tag_end = find_sequence(cursor + 2, end, "?>", 2u);
+        if (rem >= 2u && cursor[1] == '?') {
+            tag_end = scan_mem(cursor + 2, rem - 2u, "?>", 2u);
             if (tag_end == NULL) return SALTS_XML_OK;
             cursor = tag_end + 2;
             continue;
         }
-        closing = (size_t)(end - cursor) >= 2u && cursor[1] == '/';
+        closing = rem >= 2u && cursor[1] == '/';
         tag_end = cursor + (closing ? 2 : 1);
         while (tag_end < end) {
-            if (quote != '\0') {
-                if (*tag_end == quote) quote = '\0';
-            } else if (*tag_end == '\'' || *tag_end == '"') {
-                quote = *tag_end;
-            } else if (*tag_end == '>') {
+            tag_end = scan_to_any3(tag_end, end, '>', '"', '\'');
+            if (tag_end == end || *tag_end == '>') break;
+            char quote = *tag_end++;
+            const char *close = (const char *)memchr(
+                tag_end, (unsigned char)quote, (size_t)(end - tag_end));
+            if (close == NULL) {
+                tag_end = end;
                 break;
             }
-            ++tag_end;
+            tag_end = close + 1;
         }
         if (tag_end == end) return SALTS_XML_OK;
         if (closing) {
             if (depth > 0u) --depth;
         } else {
             const char *before_end = tag_end;
-            while (before_end > cursor &&
-                   isspace((unsigned char)before_end[-1])) {
+            while (before_end > cursor && is_xml_space_char(before_end[-1])) {
                 --before_end;
             }
             self_closing = before_end > cursor && before_end[-1] == '/';
@@ -185,20 +182,25 @@ static xml_status preflight_depth(const char *input, size_t input_size,
     return SALTS_XML_OK;
 }
 
-static bool is_whitespace_text(const void *node) {
-    const cxml_text_node *text;
-    const char *value;
-    unsigned int index;
-    unsigned int size;
-
-    if (node == NULL || _cxml_node_type(node) != CXML_TEXT_NODE) return false;
-    text = (const cxml_text_node *)node;
-    value = cxml_string_as_raw((cxml_string *)&text->value);
-    size = cxml_string_len((cxml_string *)&text->value);
-    for (index = 0u; index < size; ++index) {
-        if (!isspace((unsigned char)value[index])) return false;
+static bool compute_text_is_whitespace(const cxml_text_node *text) {
+    const char *value = text->value._raw_chars;
+    unsigned int size = text->value._len;
+    if (size == 0u || value == NULL) return true;
+    const char *end = value + size;
+    const char *p = scan_skip_sp_tab_cr_lf(value, end);
+    while (p < end) {
+        if (*p != '\v' && *p != '\f') return false;
+        p = scan_skip_sp_tab_cr_lf(p + 1, end);
     }
     return true;
+}
+
+static bool is_whitespace_text(const void *node) {
+    const cxml_text_node *text;
+    if (node == NULL || _cxml_node_type(node) != CXML_TEXT_NODE) return false;
+    text = (const cxml_text_node *)node;
+    if (text->ws_cache != 0u) return text->ws_cache == 1u;
+    return compute_text_is_whitespace(text);
 }
 
 static bool count_string(size_t *total, const cxml_string *string) {
@@ -206,10 +208,11 @@ static bool count_string(size_t *total, const cxml_string *string) {
                        (size_t)cxml_string_len((cxml_string *)string), total);
 }
 
-static bool collect_counts(const cxml_elem_node *element, size_t depth,
+static bool collect_counts(cxml_elem_node *element, size_t depth,
                            const xml_limits *limits,
                            xml_counts *counts,
-                           xml_location *limit_location) {
+                           xml_location *limit_location,
+                           bool cache_ws) {
     struct _cxml_list__node *cursor;
 
     if (element == NULL || depth > limits->max_depth ||
@@ -232,13 +235,13 @@ static bool collect_counts(const cxml_elem_node *element, size_t depth,
             }
         }
     }
-    if (element->attributes != NULL) {
-        for (cursor = element->attributes->keys.head; cursor != NULL;
-             cursor = cursor->next) {
-            const char *key = (const char *)cursor->item;
+    if (element->attributes != NULL && element->attributes->capacity > 0) {
+        for (int slot = 0; slot < element->attributes->capacity; ++slot) {
+            if (element->attributes->entries[slot].key == NULL) continue;
             const cxml_attr_node *attribute =
-                (const cxml_attr_node *)cxml_table_get(element->attributes, key);
+                (const cxml_attr_node *)element->attributes->entries[slot].value;
             if (!checked_add(counts->attributes, 1u, &counts->attributes) ||
+                !checked_add(counts->index_slots, 1u, &counts->index_slots) ||
                 !count_string(&counts->retained_strings,
                               &attribute->name.qname) ||
                 !count_string(&counts->retained_strings, &attribute->value)) {
@@ -255,16 +258,25 @@ static bool collect_counts(const cxml_elem_node *element, size_t depth,
 
     for (cursor = element->children.head; cursor != NULL;
          cursor = cursor->next) {
-        const void *child = cursor->item;
+        void *child = cursor->item;
         const _cxml_node_t type = _cxml_node_type(child);
         if (type == CXML_ELEM_NODE) {
-            if (!collect_counts((const cxml_elem_node *)child, depth + 1u,
-                                limits, counts, limit_location)) {
+            if (!checked_add(counts->index_slots, 1u, &counts->index_slots) ||
+                !collect_counts((cxml_elem_node *)child, depth + 1u,
+                                limits, counts, limit_location, cache_ws)) {
                 return false;
             }
         } else if (type == CXML_TEXT_NODE) {
-            const cxml_text_node *text = (const cxml_text_node *)child;
+            cxml_text_node *text = (cxml_text_node *)child;
+            bool is_ws;
+            if (cache_ws && text->ws_cache == 0u) {
+                is_ws = compute_text_is_whitespace(text);
+                text->ws_cache = is_ws ? 1u : 2u;
+            } else {
+                is_ws = is_whitespace_text(text);
+            }
             if (!checked_add(counts->nodes, 1u, &counts->nodes) ||
+                (!is_ws && !checked_add(counts->index_slots, 1u, &counts->index_slots)) ||
                 !count_string(&counts->retained_strings, &text->value)) {
                 *limit_location = convert_location(text->source);
                 return false;
@@ -272,6 +284,7 @@ static bool collect_counts(const cxml_elem_node *element, size_t depth,
         } else if (type == CXML_COMM_NODE) {
             const cxml_comm_node *comment = (const cxml_comm_node *)child;
             if (!checked_add(counts->nodes, 1u, &counts->nodes) ||
+                !checked_add(counts->index_slots, 1u, &counts->index_slots) ||
                 !count_string(&counts->retained_strings, &comment->value)) {
                 *limit_location = convert_location(comment->source);
                 return false;
@@ -279,6 +292,7 @@ static bool collect_counts(const cxml_elem_node *element, size_t depth,
         } else if (type == CXML_PI_NODE) {
             const cxml_pi_node *pi = (const cxml_pi_node *)child;
             if (!checked_add(counts->nodes, 1u, &counts->nodes) ||
+                !checked_add(counts->index_slots, 1u, &counts->index_slots) ||
                 !count_string(&counts->retained_strings, &pi->target) ||
                 !count_string(&counts->retained_strings, &pi->value)) {
                 *limit_location = convert_location(pi->source);
@@ -294,12 +308,73 @@ static bool collect_counts(const cxml_elem_node *element, size_t depth,
     return true;
 }
 
+static int cmp_attr_pos(const void *lhs, const void *rhs) {
+    const cxml_attr_node *a = *(const cxml_attr_node *const *)lhs;
+    const cxml_attr_node *b = *(const cxml_attr_node *const *)rhs;
+    return (a->pos > b->pos) - (a->pos < b->pos);
+}
+
+static bool visible_child(const void *child);
+
+static void populate_element_index(cxml_elem_node *element,
+                                   const void ***cursor) {
+    struct _cxml_list__node *node;
+    uint32_t child_count = 0u;
+    uint32_t attr_count = 0u;
+    const void **child_base = *cursor;
+
+    for (node = element->children.head; node != NULL; node = node->next) {
+        if (visible_child(node->item)) {
+            child_base[child_count++] = node->item;
+        }
+    }
+    *cursor += child_count;
+
+    const void **attr_base = *cursor;
+    if (element->attributes != NULL && element->attributes->capacity > 0) {
+        for (int slot = 0; slot < element->attributes->capacity; ++slot) {
+            if (element->attributes->entries[slot].key != NULL) {
+                attr_base[attr_count++] =
+                    element->attributes->entries[slot].value;
+            }
+        }
+        if (attr_count > 1u && attr_count <= 16u) {
+            for (uint32_t i = 1u; i < attr_count; ++i) {
+                const void *cur = attr_base[i];
+                const unsigned int cur_pos = ((const cxml_attr_node *)cur)->pos;
+                uint32_t j = i;
+                while (j > 0u &&
+                       ((const cxml_attr_node *)attr_base[j - 1u])->pos > cur_pos) {
+                    attr_base[j] = attr_base[j - 1u];
+                    --j;
+                }
+                attr_base[j] = cur;
+            }
+        } else if (attr_count > 16u) {
+            qsort(attr_base, (size_t)attr_count, sizeof(void *), cmp_attr_pos);
+        }
+    }
+    *cursor += attr_count;
+
+    element->index_children = child_count > 0u ? child_base : NULL;
+    element->index_child_count = child_count;
+    element->index_attrs = attr_count > 0u ? attr_base : NULL;
+    element->index_attr_count = attr_count;
+    element->index_valid = true;
+
+    for (node = element->children.head; node != NULL; node = node->next) {
+        if (_cxml_node_type(node->item) == CXML_ELEM_NODE) {
+            populate_element_index((cxml_elem_node *)node->item, cursor);
+        }
+    }
+}
+
 static xml_status check_mutation_budget(xml_node node,
                                               size_t added_nodes,
                                               size_t added_string_bytes,
                                               bool adds_element) {
     xml_limits limits = xml_default_limits();
-    xml_counts counts = {0u, 0u, 0u};
+    xml_counts counts = {0u, 0u, 0u, 0u};
     xml_location location = empty_location();
     void *cursor = (void *)node.impl;
     cxml_root_node *root;
@@ -312,7 +387,8 @@ static xml_status check_mutation_budget(xml_node node,
     if (cursor == NULL) return SALTS_XML_INVALID_ARGUMENT;
     root = (cxml_root_node *)cursor;
     if (root->root_element == NULL ||
-        !collect_counts(root->root_element, 1u, &limits, &counts, &location))
+        !collect_counts(root->root_element, 1u, &limits, &counts, &location,
+                        false))
         return SALTS_XML_LIMIT_EXCEEDED;
     if (adds_element && depth >= limits.max_depth)
         return SALTS_XML_LIMIT_EXCEEDED;
@@ -322,6 +398,7 @@ static xml_status check_mutation_budget(xml_node node,
                      &counts.retained_strings) ||
         counts.retained_strings > limits.max_retained_string_bytes)
         return SALTS_XML_LIMIT_EXCEEDED;
+    root->has_external_allocs = true;
     return SALTS_XML_OK;
 }
 
@@ -342,12 +419,15 @@ xml_status xml_parse(xml_document *out,
                                  xml_diagnostic *diagnostic) {
     xml_limits limits;
     xml_document_impl *impl = NULL;
-    xml_counts counts = {0u, 0u, 0u};
+    xml_counts counts = {0u, 0u, 0u, 0u};
     xml_location limit_location = {0u, 1u, 1u};
     cxml_parse_error parse_error;
     cxml_parse_limits parse_limits;
     xml_status status;
     const char *nul;
+    char stack_input[4096];
+    char *heap_input = NULL;
+    char *work_input;
 
     clear_diagnostic(diagnostic);
     if (out == NULL || out->impl != NULL || input == NULL || input_size == 0u) {
@@ -376,32 +456,38 @@ xml_status xml_parse(xml_document *out,
     status = preflight_depth(input, input_size, limits.max_depth, diagnostic);
     if (status != SALTS_XML_OK) return status;
 
+    if (input_size == SIZE_MAX) {
+        return fail(diagnostic, SALTS_XML_LIMIT_EXCEEDED, empty_location(),
+                    "XML input size cannot be terminated safely");
+    }
     impl = (xml_document_impl *)calloc(1u, sizeof(*impl));
     if (impl == NULL) {
         return fail(diagnostic, SALTS_XML_ALLOCATION_FAILED, empty_location(),
                     "unable to allocate XML document");
     }
-    if (input_size == SIZE_MAX) {
-        free(impl);
-        return fail(diagnostic, SALTS_XML_LIMIT_EXCEEDED, empty_location(),
-                    "XML input size cannot be terminated safely");
+    if (input_size < sizeof(stack_input)) {
+        work_input = stack_input;
+    } else {
+        heap_input = (char *)malloc(input_size + 1u);
+        if (heap_input == NULL) {
+            free(impl);
+            return fail(diagnostic, SALTS_XML_ALLOCATION_FAILED,
+                        empty_location(), "unable to copy XML input");
+        }
+        work_input = heap_input;
     }
-    impl->input = (char *)malloc(input_size + 1u);
-    if (impl->input == NULL) {
-        free(impl);
-        return fail(diagnostic, SALTS_XML_ALLOCATION_FAILED, empty_location(),
-                    "unable to copy XML input");
-    }
-    memcpy(impl->input, input, input_size);
-    impl->input[input_size] = '\0';
-    impl->input_size = input_size;
+    memcpy(work_input, input, input_size);
+    work_input[input_size] = '\0';
     memset(&parse_error, 0, sizeof(parse_error));
     parse_limits.max_nodes = limits.max_nodes;
     parse_limits.max_attributes = limits.max_attributes;
     parse_limits.max_retained_string_bytes =
         limits.max_retained_string_bytes;
-    impl->root = cxml_parse_xml_limited(impl->input, &parse_limits,
-                                        &parse_error);
+    cxml_arena_init(&impl->arena, input_size);
+    impl->root = cxml_parse_xml_limited_len(work_input, input_size,
+                                            &parse_limits, &impl->arena,
+                                            &parse_error);
+    free(heap_input);
     if (impl->root == NULL) {
         xml_location location = convert_location(parse_error.source);
         const char *message = parse_error.message[0] != '\0'
@@ -413,24 +499,45 @@ xml_status xml_parse(xml_document *out,
                 : parse_error.kind == CXML_PARSE_ERROR_LIMIT
                       ? SALTS_XML_LIMIT_EXCEEDED
                       : SALTS_XML_MALFORMED;
-        free(impl->input);
         free(impl);
         return fail(diagnostic, parse_status, location, message);
     }
     if (!impl->root->is_well_formed || impl->root->root_element == NULL) {
-        cxml_root_node_free(impl->root);
-        free(impl->input);
+        cxml_arena_release_all(&impl->arena);
         free(impl);
         return fail(diagnostic, SALTS_XML_MALFORMED, limit_location,
                     "XML document is not well formed");
     }
     if (!collect_counts(impl->root->root_element, 1u, &limits, &counts,
-                        &limit_location)) {
-        cxml_root_node_free(impl->root);
-        free(impl->input);
+                        &limit_location, true)) {
+        cxml_arena_release_all(&impl->arena);
         free(impl);
         return fail(diagnostic, SALTS_XML_LIMIT_EXCEEDED, limit_location,
                     "XML document exceeds a configured structural limit");
+    }
+    if (counts.index_slots > 0u) {
+        if (counts.index_slots > SIZE_MAX / sizeof(void *)) {
+            cxml_arena_release_all(&impl->arena);
+            free(impl);
+            return fail(diagnostic, SALTS_XML_LIMIT_EXCEEDED, limit_location,
+                        "XML document index exceeds addressable storage");
+        }
+        impl->index_slab =
+            (const void **)malloc(counts.index_slots * sizeof(void *));
+        if (impl->index_slab == NULL) {
+            cxml_arena_release_all(&impl->arena);
+            free(impl);
+            return fail(diagnostic, SALTS_XML_ALLOCATION_FAILED,
+                        empty_location(),
+                        "unable to allocate XML document index");
+        }
+        {
+            const void **slab_cursor = impl->index_slab;
+            populate_element_index(impl->root->root_element, &slab_cursor);
+        }
+    } else {
+        const void **slab_cursor = NULL;
+        populate_element_index(impl->root->root_element, &slab_cursor);
     }
     out->impl = impl;
     return SALTS_XML_OK;
@@ -440,8 +547,15 @@ void xml_document_destroy(xml_document *document) {
     xml_document_impl *impl;
     if (document == NULL || document->impl == NULL) return;
     impl = (xml_document_impl *)document->impl;
-    cxml_root_node_free(impl->root);
-    free(impl->input);
+    if (impl->arena.head != NULL && !impl->root->has_external_allocs) {
+        cxml_arena_release_all(&impl->arena);
+    } else {
+        cxml_set_free_arena(impl->arena.head != NULL ? &impl->arena : NULL);
+        cxml_root_node_free(impl->root);
+        cxml_set_free_arena(NULL);
+        cxml_arena_destroy(&impl->arena);
+    }
+    free(impl->index_slab);
     free(impl);
     document->impl = NULL;
 }
@@ -475,19 +589,18 @@ xml_status xml_serialize_children(
         return SALTS_XML_OK;
     }
 
-    serialized = cxml_element_children_to_xml_rstring(
-        (cxml_element_node *)element);
+    serialized = cxml_element_children_to_xml_rstring_len(
+        (cxml_element_node *)element, &serialized_size);
     if (serialized == NULL) return SALTS_XML_ALLOCATION_FAILED;
-    serialized_size = strlen(serialized);
     *out_size = serialized_size;
     if (serialized_size > max_bytes ||
         !checked_add(serialized_size, 1u, &required_capacity) ||
         (output != NULL && output_capacity < required_capacity)) {
-        free(serialized);
+        FREE(serialized);
         return SALTS_XML_LIMIT_EXCEEDED;
     }
     if (output != NULL) memcpy(output, serialized, required_capacity);
-    free(serialized);
+    FREE(serialized);
     return SALTS_XML_OK;
 }
 
@@ -582,6 +695,7 @@ size_t xml_node_child_count(xml_node node) {
     size_t count = 0u;
     if (xml_node_type(node) != SALTS_XML_ELEMENT) return 0u;
     element = (const cxml_elem_node *)node.impl;
+    if (element->index_valid) return (size_t)element->index_child_count;
     for (cursor = element->children.head; cursor != NULL; cursor = cursor->next) {
         if (visible_child(cursor->item)) ++count;
     }
@@ -595,6 +709,11 @@ xml_node xml_node_child_at(xml_node node, size_t index) {
     size_t current = 0u;
     if (xml_node_type(node) != SALTS_XML_ELEMENT) return result;
     element = (const cxml_elem_node *)node.impl;
+    if (element->index_valid) {
+        if (index < (size_t)element->index_child_count)
+            result.impl = element->index_children[index];
+        return result;
+    }
     for (cursor = element->children.head; cursor != NULL; cursor = cursor->next) {
         if (!visible_child(cursor->item)) continue;
         if (current == index) {
@@ -610,6 +729,7 @@ size_t xml_node_attribute_count(xml_node node) {
     const cxml_elem_node *element;
     if (xml_node_type(node) != SALTS_XML_ELEMENT) return 0u;
     element = (const cxml_elem_node *)node.impl;
+    if (element->index_valid) return (size_t)element->index_attr_count;
     return element->attributes != NULL
                ? (size_t)cxml_table_size(element->attributes)
                : 0u;
@@ -622,7 +742,13 @@ xml_attribute xml_node_attribute_at(xml_node node,
     const char *key;
     if (xml_node_type(node) != SALTS_XML_ELEMENT) return result;
     element = (const cxml_elem_node *)node.impl;
-    if (element->attributes == NULL || index >= (size_t)element->attributes->count)
+    if (element->index_valid) {
+        if (index < (size_t)element->index_attr_count)
+            result.impl = element->index_attrs[index];
+        return result;
+    }
+    if (element->attributes == NULL ||
+        index >= (size_t)cxml_table_size(element->attributes))
         return result;
     key = (const char *)cxml_list_get(&element->attributes->keys, (int)index);
     result.impl = cxml_table_get(element->attributes, key);
@@ -712,6 +838,7 @@ xml_status xml_node_add_element(xml_node parent,
         if (element != NULL) cxml_free_element_node(element);
         return SALTS_XML_ALLOCATION_FAILED;
     }
+    ((cxml_elem_node *)parent.impl)->index_valid = false;
     out->impl = element;
     return SALTS_XML_OK;
 }
@@ -735,18 +862,20 @@ xml_status xml_node_set_text(xml_node node,
         cxml_free_text_node(child);
         return SALTS_XML_ALLOCATION_FAILED;
     }
+    ((cxml_elem_node *)node.impl)->index_valid = false;
     return SALTS_XML_OK;
 }
 
 char *xml_document_serialize(const xml_document *document,
                                    size_t *out_size) {
     char *serialized;
+    size_t len = 0u;
     const xml_document_impl *impl;
     if (out_size != NULL) *out_size = 0u;
     if (document == NULL || document->impl == NULL) return NULL;
     impl = (const xml_document_impl *)document->impl;
-    serialized = cxml_document_to_xml_rstring(impl->root);
-    if (serialized != NULL && out_size != NULL) *out_size = strlen(serialized);
+    serialized = cxml_document_to_xml_rstring_len(impl->root, &len);
+    if (serialized != NULL && out_size != NULL) *out_size = len;
     return serialized;
 }
 
@@ -841,7 +970,7 @@ qvm_status_t xml_document_xpath_query(
     if (node_list_allocate(out, (size_t)count) != SALTS_XML_OK) {
         if (matches != NULL) {
             cxml_set_free(matches);
-            free(matches);
+            FREE(matches);
         }
         return xpath_fail(diagnostic, QVM_STATUS_NO_MEMORY,
                           "unable to allocate XML XPath result handles");
@@ -850,7 +979,7 @@ qvm_status_t xml_document_xpath_query(
         ((xml_node *)out->items)[index].impl = cxml_set_get(matches, index);
     if (matches != NULL) {
         cxml_set_free(matches);
-        free(matches);
+        FREE(matches);
     }
     return QVM_STATUS_OK;
 }

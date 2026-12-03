@@ -28,6 +28,13 @@ static jsonpath_opcode_t *jsonpath_slice_op(jsonpath_parse_ctx_t *ctx,
                                             jsonpath_opcode_t *start,
                                             jsonpath_opcode_t *end,
                                             jsonpath_opcode_t *step) {
+  if ((start && !start->has_exact_int) ||
+      (end && !end->has_exact_int) ||
+      (step && !step->has_exact_int)) {
+    ctx->error_code = 1;
+    ctx->error_pos = ctx->off;
+    return NULL;
+  }
   jsonpath_opcode_t *op = jsonpath_alloc_op(ctx, JSONPATH_TOKEN_SLICE, 0, 0.0, NULL, NULL);
   if (!op) return NULL;
   if (start) {
@@ -51,10 +58,7 @@ static jsonpath_opcode_t *jsonpath_slice_op(jsonpath_parse_ctx_t *ctx,
 
 %start_symbol input
 
-input ::= expr(A). { ctx->path = A; }
-
-expr(A) ::= LABEL(B) EQ path(C). { A = B; B->down = C; }
-expr(A) ::= path(B).             { A = B; }
+input ::= path(A). { ctx->path = A; }
 
 path(A) ::= ROOT segments(B). { A = alloc_op(JSONPATH_TOKEN_ROOT, 0, 0.0, NULL, B); }
 path(A) ::= THIS segments(B). { A = alloc_op(JSONPATH_TOKEN_THIS, 0, 0.0, NULL, B); }
@@ -74,17 +78,17 @@ segment(A) ::= DESCENDANT WILDCARD(B).        { A = alloc_op(JSONPATH_TOKEN_DESC
 segment(A) ::= DESCENDANT BROPEN union_exps(B) BRCLOSE.
     { A = alloc_op(JSONPATH_TOKEN_DESCENDANT, 0, 0.0, NULL, B); }
 
-union_exps(A) ::= union_exp(B). { A = B->sibling ? alloc_op(JSONPATH_TOKEN_UNION, 0, 0.0, NULL, B) : B; }
+union_exps(A) ::= union_exp(B). { A = (B && B->sibling) ? alloc_op(JSONPATH_TOKEN_UNION, 0, 0.0, NULL, B) : B; }
 
 union_exp(A) ::= union_exp(B) UNION or_exps(C). { A = jsonpath_append_op(B, C); }
 union_exp(A) ::= or_exps(B).                    { A = B; }
 
-or_exps(A) ::= or_exp(B). { A = B->sibling ? alloc_op(JSONPATH_TOKEN_OR, 0, 0.0, NULL, B) : B; }
+or_exps(A) ::= or_exp(B). { A = (B && B->sibling) ? alloc_op(JSONPATH_TOKEN_OR, 0, 0.0, NULL, B) : B; }
 
 or_exp(A) ::= or_exp(B) OR and_exps(C). { A = jsonpath_append_op(B, C); }
 or_exp(A) ::= and_exps(B).              { A = B; }
 
-and_exps(A) ::= and_exp(B). { A = B->sibling ? alloc_op(JSONPATH_TOKEN_AND, 0, 0.0, NULL, B) : B; }
+and_exps(A) ::= and_exp(B). { A = (B && B->sibling) ? alloc_op(JSONPATH_TOKEN_AND, 0, 0.0, NULL, B) : B; }
 
 and_exp(A) ::= and_exp(B) AND cmp_exp(C). { A = jsonpath_append_op(B, C); }
 and_exp(A) ::= cmp_exp(B).                { A = B; }
@@ -131,6 +135,11 @@ slice_opt(A) ::= .          { A = NULL; }
 }
 
 %parse_failure {
+  ctx->error_code = 1;
+  ctx->error_pos = ctx->off;
+}
+
+%stack_overflow {
   ctx->error_code = 1;
   ctx->error_pos = ctx->off;
 }

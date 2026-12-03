@@ -1,5 +1,9 @@
 {
   "targets": {
+    "pcre2": {
+      "kind": "external",
+      "package": { "provider": "vcpkg", "name": "pcre2" }
+    },
     "simde": {
       "kind": "external",
       "package": { "provider": "vcpkg", "name": "simde" }

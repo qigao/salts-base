@@ -6,10 +6,16 @@
 #ifndef CXML_CXSTACK_H
 #define CXML_CXSTACK_H
 
-#include "cxlist.h"
+#include "cxcomm.h"
+#include "cxmem.h"
+
+#define CXML_STACK_INLINE_CAP 32
 
 typedef struct {
-    cxml_list stack;
+    int count;
+    int capacity;
+    void **items;
+    void *inline_items[CXML_STACK_INLINE_CAP];
 } _cxml_stack;
 
 void _cxml_stack_init(_cxml_stack *);

@@ -1,4 +1,5 @@
 #include <memory/buffer.h>
+#include <memory/memory_pool.h>
 #include <tinytest.h>
 #include <core/error_codes.h>
 #include <atomic/atomic.h>
@@ -182,5 +183,39 @@ spec("Core buffer lifetime") {
 
     mem_destroy(&pool_a);
     mem_destroy(&pool_b);
+  }
+
+  it("caches 8 KiB recv/send buffers in slabs and aligns over-aligned arena allocations") {
+    mem_pool_t pool = {0};
+    check(mem_init(&pool, 0u) == 0);
+
+    mem_buffer_t *recv_buf = mem_get_buffer(&pool, MEM_RECV_BUFFER_SIZE);
+    check(recv_buf != NULL);
+    check(mem_buffer_capacity(recv_buf) >= MEM_RECV_BUFFER_SIZE);
+    check(mem_pool_total_allocated(&pool) >= mem_pool_total_used(&pool));
+    mem_buffer_release(recv_buf);
+    check_equal(mem_pool_recycle_count(&pool), (size_t)1u);
+
+    mem_buffer_t *frame_buf = mem_get_buffer(&pool, MEM_FRAME_BUFFER_SIZE);
+    check(frame_buf != NULL);
+    check(mem_pool_total_allocated(&pool) >= mem_pool_total_used(&pool));
+    mem_buffer_release(frame_buf);
+
+    mem_trim(&pool);
+    check_equal(mem_pool_total_used(&pool), (size_t)0u);
+    check_equal(mem_pool_total_allocated(&pool), (size_t)0u);
+    mem_destroy(&pool);
+
+    MemoryPool *arena = pool_create(4096u);
+    check(arena != NULL);
+    void *b1 = pool_alloc(arena, 1u);
+    void *a32 = pool_alloc_aligned(arena, 64u, 32u);
+    void *a64 = pool_alloc_aligned(arena, 64u, 64u);
+    void *a128 = pool_alloc_aligned(arena, 64u, 128u);
+    check(b1 != NULL && a32 != NULL && a64 != NULL && a128 != NULL);
+    check(((uintptr_t)a32 % 32u) == 0u);
+    check(((uintptr_t)a64 % 64u) == 0u);
+    check(((uintptr_t)a128 % 128u) == 0u);
+    pool_destroy(arena);
   }
 }

@@ -39,7 +39,11 @@ typedef struct android_camera_ctx_t {
     char camera_id[128];
 
     /* State */
+    pthread_mutex_t state_mutex;
+    pthread_cond_t callback_idle;
     int capturing;
+    int callback_active;
+    int device_failed;
 
     /* Callback */
     void (*on_frame)(void *user_data, const uint8_t *data, size_t len,
@@ -48,6 +52,7 @@ typedef struct android_camera_ctx_t {
 } android_camera_ctx_t;
 
 int android_camera_stop(android_camera_ctx_t *ctx);
+void android_camera_destroy(android_camera_ctx_t *ctx);
 
 /* =============================================================================
  * Camera Callbacks
@@ -56,14 +61,20 @@ int android_camera_stop(android_camera_ctx_t *ctx);
 static void camera_device_on_disconnected(void *context, ACameraDevice *device) {
     (void)device;
     android_camera_ctx_t *ctx = (android_camera_ctx_t *)context;
+    pthread_mutex_lock(&ctx->state_mutex);
+    ctx->device_failed = 1;
     ctx->capturing = 0;
+    pthread_mutex_unlock(&ctx->state_mutex);
 }
 
 static void camera_device_on_error(void *context, ACameraDevice *device, int error) {
     (void)device;
     SALTS_LOG_ERRORF(tlog_get_default(), "capture", "Camera error: {}", error);
     android_camera_ctx_t *ctx = (android_camera_ctx_t *)context;
+    pthread_mutex_lock(&ctx->state_mutex);
+    ctx->device_failed = 1;
     ctx->capturing = 0;
+    pthread_mutex_unlock(&ctx->state_mutex);
 }
 
 static void camera_session_on_closed(void *context, ACameraCaptureSession *session) {
@@ -124,6 +135,7 @@ static int image_plane_covers(int length,
     if (width - 1u > (SIZE_MAX - 1u) / (size_t)pixel_stride) return 0;
     size_t last_row_bytes = (width - 1u) * (size_t)pixel_stride + 1u;
     if (height - 1u > (SIZE_MAX - last_row_bytes) / (size_t)row_stride) return 0;
+    if ((size_t)row_stride < last_row_bytes) return 0;
     size_t required = (height - 1u) * (size_t)row_stride + last_row_bytes;
     return (size_t)length >= required;
 }
@@ -132,12 +144,21 @@ static int image_plane_covers(int length,
 static void on_image_available(void *context, AImageReader *reader) {
     android_camera_ctx_t *ctx = (android_camera_ctx_t *)context;
 
+    pthread_mutex_lock(&ctx->state_mutex);
+    if (!ctx->capturing || !ctx->on_frame) {
+        pthread_mutex_unlock(&ctx->state_mutex);
+        return;
+    }
+    ctx->callback_active = 1;
+    void (*on_frame)(void *, const uint8_t *, size_t, int, int, int64_t) =
+        ctx->on_frame;
+    void *user_data = ctx->user_data;
+    pthread_mutex_unlock(&ctx->state_mutex);
+
     AImage *image = NULL;
     media_status_t status = AImageReader_acquireLatestImage(reader, &image);
 
-    if (status != AMEDIA_OK || !image) {
-        return;
-    }
+    if (status != AMEDIA_OK || !image) goto callback_complete;
 
     int32_t format = 0;
     int32_t width = 0;
@@ -148,8 +169,7 @@ static void on_image_available(void *context, AImageReader *reader) {
         AImage_getHeight(image, &height) != AMEDIA_OK ||
         AImage_getTimestamp(image, &timestamp) != AMEDIA_OK ||
         format != AIMAGE_FORMAT_YUV_420_888 || width <= 0 || height <= 0) {
-        AImage_delete(image);
-        return;
+        goto image_complete;
     }
 
     uint8_t *y_data = NULL;
@@ -176,8 +196,7 @@ static void on_image_available(void *context, AImageReader *reader) {
         !y_data || !u_data || !v_data || y_len < 0 || u_len < 0 || v_len < 0 ||
         y_pixel_stride != 1 || u_pixel_stride <= 0 ||
         u_pixel_stride != v_pixel_stride) {
-        AImage_delete(image);
-        return;
+        goto image_complete;
     }
 
     size_t uv_width = ((size_t)width + 1u) / 2u;
@@ -188,15 +207,13 @@ static void on_image_available(void *context, AImageReader *reader) {
         !image_plane_covers(v_len, v_stride, v_pixel_stride, uv_width, uv_height) ||
         (size_t)width > SIZE_MAX / (size_t)height ||
         uv_width > SIZE_MAX / uv_height) {
-        AImage_delete(image);
-        return;
+        goto image_complete;
     }
 
     size_t y_size = (size_t)width * (size_t)height;
     size_t uv_size = uv_width * uv_height;
     if (uv_size > (SIZE_MAX - y_size) / 2u) {
-        AImage_delete(image);
-        return;
+        goto image_complete;
     }
 
     size_t i420_size = y_size + 2u * uv_size;
@@ -213,17 +230,20 @@ static void on_image_available(void *context, AImageReader *reader) {
                                               v_dst, (int)uv_width,
                                               width, height);
         if (convert_result == 0) {
-            if (ctx->on_frame) {
-                ctx->on_frame(ctx->user_data, i420_data, i420_size,
-                              width, height, timestamp / 1000);  /* ns to us */
-            }
-        } else {
+            on_frame(user_data, i420_data, i420_size, width, height,
+                     timestamp / 1000);  /* ns to us */
         }
 
         free(i420_data);
     }
 
+image_complete:
     AImage_delete(image);
+callback_complete:
+    pthread_mutex_lock(&ctx->state_mutex);
+    ctx->callback_active = 0;
+    pthread_cond_signal(&ctx->callback_idle);
+    pthread_mutex_unlock(&ctx->state_mutex);
 }
 
 /* =============================================================================
@@ -247,7 +267,15 @@ android_camera_ctx_t *android_camera_create(int width,
     ctx->min_framerate = min_framerate;
     ctx->max_framerate = max_framerate;
     memcpy(ctx->camera_id, camera_id, strlen(camera_id) + 1);
-    ctx->capturing = 0;
+    if (pthread_mutex_init(&ctx->state_mutex, NULL) != 0) {
+        free(ctx);
+        return NULL;
+    }
+    if (pthread_cond_init(&ctx->callback_idle, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->state_mutex);
+        free(ctx);
+        return NULL;
+    }
     ctx->device_callbacks.context = ctx;
     ctx->device_callbacks.onDisconnected = camera_device_on_disconnected;
     ctx->device_callbacks.onError = camera_device_on_error;
@@ -256,75 +284,67 @@ android_camera_ctx_t *android_camera_create(int width,
 
     pthread_once(&camera_binder_once, camera_start_binder_thread_pool);
 
-    /* Create camera manager */
     ctx->camera_manager = ACameraManager_create();
     if (!ctx->camera_manager) {
         SALTS_LOG_ERROR(tlog_get_default(), "capture", "Failed to create camera manager");
-        free(ctx);
-        return NULL;
+        goto fail;
     }
 
-    /* Create image reader */
     media_status_t status = AImageReader_new(
-        width, height,
-        AIMAGE_FORMAT_YUV_420_888,
-        2,  /* Max images */
-        &ctx->image_reader
-    );
-
+        width, height, AIMAGE_FORMAT_YUV_420_888, 2, &ctx->image_reader);
     if (status != AMEDIA_OK) {
         SALTS_LOG_ERROR(tlog_get_default(), "capture", "Failed to create image reader");
-        ACameraManager_delete(ctx->camera_manager);
-        free(ctx);
-        return NULL;
+        goto fail;
     }
 
-    /* Set image listener */
+    status = AImageReader_getWindow(ctx->image_reader, &ctx->image_reader_window);
+    if (status != AMEDIA_OK ||
+        ACameraOutputTarget_create(ctx->image_reader_window, &ctx->output_target) != ACAMERA_OK) {
+        SALTS_LOG_ERROR(tlog_get_default(), "capture", "Failed to create camera output target");
+        goto fail;
+    }
+
     status = AImageReader_setImageListener(ctx->image_reader, &ctx->image_listener);
     if (status != AMEDIA_OK) {
         SALTS_LOG_ERRORF(tlog_get_default(), "capture", "Failed to set image reader listener: {}", status);
-        AImageReader_delete(ctx->image_reader);
-        ACameraManager_delete(ctx->camera_manager);
-        free(ctx);
-        return NULL;
+        goto fail;
     }
-
-    /* Get image reader window */
-    status = AImageReader_getWindow(ctx->image_reader, &ctx->image_reader_window);
-    if (status != AMEDIA_OK || !ctx->image_reader_window ||
-        ACameraOutputTarget_create(ctx->image_reader_window, &ctx->output_target) != ACAMERA_OK) {
-        SALTS_LOG_ERROR(tlog_get_default(), "capture", "Failed to create camera output target");
-        AImageReader_delete(ctx->image_reader);
-        ACameraManager_delete(ctx->camera_manager);
-        free(ctx);
-        return NULL;
-    }
-
-
     return ctx;
+
+fail:
+    android_camera_destroy(ctx);
+    return NULL;
 }
 
 void android_camera_destroy(android_camera_ctx_t *ctx) {
     if (!ctx) return;
 
-    if (ctx->capturing) {
-        android_camera_stop(ctx);
-    }
+    android_camera_stop(ctx);
+    if (ctx->output_target) ACameraOutputTarget_free(ctx->output_target);
+    if (ctx->image_reader) AImageReader_delete(ctx->image_reader);
+    if (ctx->camera_manager) ACameraManager_delete(ctx->camera_manager);
 
-    if (ctx->image_reader) {
-        ACameraOutputTarget_free(ctx->output_target);
-        AImageReader_delete(ctx->image_reader);
-    }
-
-    if (ctx->camera_manager) {
-        ACameraManager_delete(ctx->camera_manager);
-    }
-
+    pthread_cond_destroy(&ctx->callback_idle);
+    pthread_mutex_destroy(&ctx->state_mutex);
     free(ctx);
 }
 
 int android_camera_start(android_camera_ctx_t *ctx) {
-    if (!ctx || ctx->capturing) return -1;
+    if (!ctx || ctx->camera_device) return -1;
+
+    pthread_mutex_lock(&ctx->state_mutex);
+    ctx->device_failed = 0;
+    pthread_mutex_unlock(&ctx->state_mutex);
+
+    /* The previous session is closed and the callback gate is shut. */
+    AImage *stale_image = NULL;
+    media_status_t image_status =
+        AImageReader_acquireLatestImage(ctx->image_reader, &stale_image);
+    if (image_status == AMEDIA_OK) {
+        AImage_delete(stale_image);
+    } else if (image_status != AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE) {
+        return -1;
+    }
 
     camera_status_t status;
     ACaptureRequest *capture_request = NULL;
@@ -418,21 +438,20 @@ int android_camera_start(android_camera_ctx_t *ctx) {
         goto fail;
     }
 
-    /* Cleanup */
+    pthread_mutex_lock(&ctx->state_mutex);
+    int device_failed = ctx->device_failed;
+    ctx->capturing = !device_failed;
+    pthread_mutex_unlock(&ctx->state_mutex);
+    if (device_failed) goto fail;
+
     ACaptureRequest_free(capture_request);
     ACaptureSessionOutput_free(session_output);
     ACaptureSessionOutputContainer_free(output_container);
 
-    ctx->capturing = 1;
-
-
     return 0;
 
 fail:
-    if (ctx->capture_session) {
-        ACameraCaptureSession_close(ctx->capture_session);
-        ctx->capture_session = NULL;
-    }
+    android_camera_stop(ctx);
     if (session_output) {
         ACaptureSessionOutput_free(session_output);
     }
@@ -442,17 +461,21 @@ fail:
     if (capture_request) {
         ACaptureRequest_free(capture_request);
     }
-    if (ctx->camera_device) {
-        ACameraDevice_close(ctx->camera_device);
-        ctx->camera_device = NULL;
-    }
     return -1;
 }
 
 int android_camera_stop(android_camera_ctx_t *ctx) {
-    if (!ctx || !ctx->capturing) return -1;
+    if (!ctx) return -1;
 
-    /* Stop capture session */
+    pthread_mutex_lock(&ctx->state_mutex);
+    ctx->capturing = 0;
+    while (ctx->callback_active) {
+        pthread_cond_wait(&ctx->callback_idle, &ctx->state_mutex);
+    }
+    pthread_mutex_unlock(&ctx->state_mutex);
+
+    /* Disconnect/error also closes the delivery gate, but the owner still
+     * has to close every session and device it opened. */
     if (ctx->capture_session) {
         ACameraCaptureSession_stopRepeating(ctx->capture_session);
         ACameraCaptureSession_close(ctx->capture_session);
@@ -465,10 +488,14 @@ int android_camera_stop(android_camera_ctx_t *ctx) {
         ctx->camera_device = NULL;
     }
 
-    ctx->capturing = 0;
-
-
     return 0;
+}
+
+int android_camera_has_error(android_camera_ctx_t *ctx) {
+    pthread_mutex_lock(&ctx->state_mutex);
+    int device_failed = ctx->device_failed;
+    pthread_mutex_unlock(&ctx->state_mutex);
+    return device_failed;
 }
 
 void android_camera_set_callback(android_camera_ctx_t *ctx,
@@ -478,6 +505,8 @@ void android_camera_set_callback(android_camera_ctx_t *ctx,
                                                  int64_t timestamp_us),
                                  void *user_data) {
     if (!ctx) return;
+    pthread_mutex_lock(&ctx->state_mutex);
     ctx->on_frame = callback;
     ctx->user_data = user_data;
+    pthread_mutex_unlock(&ctx->state_mutex);
 }

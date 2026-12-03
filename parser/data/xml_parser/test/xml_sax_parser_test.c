@@ -183,4 +183,32 @@ spec("Salts native XML SAX") {
       xml_sax_parser_destroy(p);
     }
   }
+  it("handles attribute overflow past inline span capacity and deep tag stacks") {
+    char xml[4096];
+    size_t pos = 0u;
+    pos += (size_t)snprintf(xml + pos, sizeof(xml) - pos, "<root");
+    for (size_t i = 0u; i < 40u; ++i) {
+      pos += (size_t)snprintf(xml + pos, sizeof(xml) - pos, " name='a\"b'");
+    }
+    pos += (size_t)snprintf(xml + pos, sizeof(xml) - pos, ">");
+    for (size_t d = 0u; d < 40u; ++d) {
+      pos += (size_t)snprintf(xml + pos, sizeof(xml) - pos, "<deep_element_name_%02zu>", d);
+    }
+    for (size_t d = 40u; d > 0u; --d) {
+      pos += (size_t)snprintf(xml + pos, sizeof(xml) - pos, "</deep_element_name_%02zu>", d - 1u);
+    }
+    pos += (size_t)snprintf(xml + pos, sizeof(xml) - pos, "</root>\n");
+
+    struct events e = {0};
+    xml_sax_parser_t *p = xml_sax_parser_create(&handler, &e, pos);
+    check_not_null(p);
+    if (p) {
+      check_equal(xml_sax_parser_feed(p, xml, pos), 0);
+      check_equal(xml_sax_parser_finish(p), 0);
+      check_equal(e.starts, 41u);
+      check_equal(e.ends, 41u);
+      check_equal(e.attributes, 40u);
+      xml_sax_parser_destroy(p);
+    }
+  }
 }

@@ -103,7 +103,7 @@ static DWORD mmap_win32_view_access(int access) {
 // Core Implementation
 // =============================================================================
 
-SALTS_C_API void mmap_init(mmap_t *mmap_ptr) {
+SALTS_API void mmap_init(mmap_t *mmap_ptr) {
     if (!mmap_ptr) return;
     memset(mmap_ptr, 0, sizeof(*mmap_ptr));
 #ifdef _WIN32
@@ -115,27 +115,27 @@ SALTS_C_API void mmap_init(mmap_t *mmap_ptr) {
 #endif
 }
 
-SALTS_C_API size_t mmap_page_size(void) {
+SALTS_API size_t mmap_page_size(void) {
     return get_page_size();
 }
 
-SALTS_C_API size_t mmap_page_count(size_t size) {
+SALTS_API size_t mmap_page_count(size_t size) {
     if (size == 0) return 0;
     size_t page_size = get_page_size();
     return 1U + ((size - 1U) / page_size);
 }
 
-SALTS_C_API size_t mmap_pages(const mmap_t *mmap_ptr) {
+SALTS_API size_t mmap_pages(const mmap_t *mmap_ptr) {
     if (!mmap_ptr || !mmap_ptr->is_mapped || mmap_ptr->length == 0) return 0;
     size_t page_size = get_page_size();
     return 1U + ((mmap_ptr->length - 1U) / page_size);
 }
 
-SALTS_C_API int mmap_open(mmap_t *mmap_ptr, const char *path, int access) {
+SALTS_API int mmap_open(mmap_t *mmap_ptr, const char *path, int access) {
     return mmap_open_range(mmap_ptr, path, 0, 0, access);
 }
 
-SALTS_C_API int mmap_open_range(mmap_t *mmap_ptr, const char *path,
+SALTS_API int mmap_open_range(mmap_t *mmap_ptr, const char *path,
                                     int64_t offset, size_t length, int access) {
     if (!mmap_ptr || !path) {
         return SALTS_MMAP_EINVAL;
@@ -208,10 +208,13 @@ SALTS_C_API int mmap_open_range(mmap_t *mmap_ptr, const char *path,
 #endif
 }
 
-SALTS_C_API int mmap_from_fd(mmap_t *mmap_ptr, intptr_t fd,
+SALTS_API int mmap_from_fd(mmap_t *mmap_ptr, intptr_t fd,
                                  int64_t offset, size_t length, int access) {
     if (!mmap_ptr) {
         return SALTS_MMAP_EINVAL;
+    }
+    if (mmap_ptr->is_mapped) {
+        return SALTS_MMAP_EEXIST;
     }
 
     // Get file size
@@ -299,20 +302,23 @@ SALTS_C_API int mmap_from_fd(mmap_t *mmap_ptr, intptr_t fd,
     return SALTS_MMAP_OK;
 }
 
-SALTS_C_API int mmap_sync(mmap_t *mmap_ptr, bool async) {
+SALTS_API int mmap_sync(mmap_t *mmap_ptr, bool async) {
     if (!mmap_ptr || !mmap_ptr->is_mapped) {
         return SALTS_MMAP_EINVAL;
     }
     return mmap_sync_range(mmap_ptr, 0, mmap_ptr->length, async);
 }
 
-SALTS_C_API int mmap_sync_range(mmap_t *mmap_ptr, size_t offset,
+SALTS_API int mmap_sync_range(mmap_t *mmap_ptr, size_t offset,
                                     size_t length, bool async) {
     if (!mmap_ptr || !mmap_ptr->is_mapped) {
         return SALTS_MMAP_EINVAL;
     }
     if (offset > mmap_ptr->length || length > mmap_ptr->length - offset) {
         return SALTS_MMAP_EINVAL;
+    }
+    if (length == 0) {
+        return SALTS_MMAP_OK;
     }
 
     // Get actual mapped base (before user offset adjustment)
@@ -326,15 +332,22 @@ SALTS_C_API int mmap_sync_range(mmap_t *mmap_ptr, size_t offset,
     }
     return SALTS_MMAP_OK;
 #else
+    size_t page_size = get_page_size();
+    size_t rel_offset = offset_diff + offset;
+    size_t aligned_rel = rel_offset & ~(page_size - 1U);
+    size_t delta = rel_offset - aligned_rel;
+    if (length > SIZE_MAX - delta) {
+        return SALTS_MMAP_EINVAL;
+    }
     int flags = async ? MS_ASYNC : MS_SYNC;
-    if (msync(base + offset_diff + offset, length, flags) != 0) {
+    if (msync(base + aligned_rel, length + delta, flags) != 0) {
         return SALTS_MMAP_EIO;
     }
     return SALTS_MMAP_OK;
 #endif
 }
 
-SALTS_C_API void mmap_unmap(mmap_t *mmap_ptr) {
+SALTS_API void mmap_unmap(mmap_t *mmap_ptr) {
     if (!mmap_ptr || !mmap_ptr->is_mapped) {
         return;
     }
@@ -357,7 +370,7 @@ SALTS_C_API void mmap_unmap(mmap_t *mmap_ptr) {
     mmap_ptr->is_mapped = false;
 }
 
-SALTS_C_API void mmap_close(mmap_t *mmap_ptr) {
+SALTS_API void mmap_close(mmap_t *mmap_ptr) {
     if (!mmap_ptr) return;
 
     mmap_unmap(mmap_ptr);
@@ -380,7 +393,7 @@ SALTS_C_API void mmap_close(mmap_t *mmap_ptr) {
 // Utilities
 // =============================================================================
 
-SALTS_C_API int mmap_advise(mmap_t *mmap_ptr, mmap_advice_t advice) {
+SALTS_API int mmap_advise(mmap_t *mmap_ptr, mmap_advice_t advice) {
     if (!mmap_ptr || !mmap_ptr->is_mapped) {
         return SALTS_MMAP_EINVAL;
     }
@@ -409,7 +422,7 @@ SALTS_C_API int mmap_advise(mmap_t *mmap_ptr, mmap_advice_t advice) {
 #endif
 }
 
-SALTS_C_API int mmap_lock(mmap_t *mmap_ptr) {
+SALTS_API int mmap_lock(mmap_t *mmap_ptr) {
     if (!mmap_ptr || !mmap_ptr->is_mapped) {
         return SALTS_MMAP_EINVAL;
     }
@@ -430,7 +443,7 @@ SALTS_C_API int mmap_lock(mmap_t *mmap_ptr) {
 #endif
 }
 
-SALTS_C_API int mmap_unlock(mmap_t *mmap_ptr) {
+SALTS_API int mmap_unlock(mmap_t *mmap_ptr) {
     if (!mmap_ptr || !mmap_ptr->is_mapped) {
         return SALTS_MMAP_EINVAL;
     }
@@ -455,12 +468,12 @@ SALTS_C_API int mmap_unlock(mmap_t *mmap_ptr) {
 // Group Mapping Implementation
 // =============================================================================
 
-SALTS_C_API void mmap_group_init(mmap_group_t *group) {
+SALTS_API void mmap_group_init(mmap_group_t *group) {
     if (!group) return;
     memset(group, 0, sizeof(*group));
 }
 
-SALTS_C_API int mmap_group_open(mmap_group_t *group, const char **paths,
+SALTS_API int mmap_group_open(mmap_group_t *group, const char **paths,
                                      size_t count, int access) {
     if (!group || !paths || count == 0) return SALTS_MMAP_EINVAL;
     if (group->data) return SALTS_MMAP_EEXIST;
@@ -629,7 +642,7 @@ cleanup:
     return result;
 }
 
-SALTS_C_API void mmap_group_close(mmap_group_t *group) {
+SALTS_API void mmap_group_close(mmap_group_t *group) {
     if (!group || !group->data) return;
 
 #ifdef _WIN32
@@ -653,7 +666,7 @@ SALTS_C_API void mmap_group_close(mmap_group_t *group) {
     memset(group, 0, sizeof(*group));
 }
 
-SALTS_C_API const char *mmap_strerror(int err) {
+SALTS_API const char *mmap_strerror(int err) {
     switch (err) {
         case SALTS_MMAP_OK:     return "Success";
         case SALTS_MMAP_EINVAL: return "Invalid argument";

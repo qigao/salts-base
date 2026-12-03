@@ -24,9 +24,9 @@ extern void macos_screen_destroy(capture_t *capture);
 
 int capture_start(capture_t *capture) {
     if (!capture) return -1;
-    if (capture->state == SALTS_CAPTURE_STATE_RUNNING) return 0;
+    if (capture_get_state(capture) == SALTS_CAPTURE_STATE_RUNNING) return 0;
 
-    capture->state = SALTS_CAPTURE_STATE_STARTING;
+    __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STARTING, __ATOMIC_RELEASE);
 
     int res = -1;
     switch (capture->type) {
@@ -44,21 +44,21 @@ int capture_start(capture_t *capture) {
     }
 
     if (res == 0) {
-        capture->state = SALTS_CAPTURE_STATE_RUNNING;
+        __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_RUNNING, __ATOMIC_RELEASE);
         if (capture->state_cb) {
-            capture->state_cb(capture, capture->state, capture->user_data);
+            capture->state_cb(capture, SALTS_CAPTURE_STATE_RUNNING, capture->user_data);
         }
     } else {
-        capture->state = SALTS_CAPTURE_STATE_ERROR;
+        __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_ERROR, __ATOMIC_RELEASE);
     }
 
     return res;
 }
 
 void capture_stop(capture_t *capture) {
-    if (!capture || capture->state == SALTS_CAPTURE_STATE_STOPPED) return;
+    if (!capture || capture_get_state(capture) == SALTS_CAPTURE_STATE_STOPPED) return;
 
-    capture->state = SALTS_CAPTURE_STATE_STOPPING;
+    __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STOPPING, __ATOMIC_RELEASE);
 
     switch (capture->type) {
         case SALTS_CAPTURE_TYPE_AUDIO:
@@ -72,9 +72,9 @@ void capture_stop(capture_t *capture) {
             break;
     }
 
-    capture->state = SALTS_CAPTURE_STATE_STOPPED;
+    __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STOPPED, __ATOMIC_RELEASE);
     if (capture->state_cb) {
-        capture->state_cb(capture, capture->state, capture->user_data);
+        capture->state_cb(capture, SALTS_CAPTURE_STATE_STOPPED, capture->user_data);
     }
 }
 
@@ -95,7 +95,8 @@ void capture_destroy(capture_t *capture) {
 }
 
 capture_state_t capture_get_state(capture_t *capture) {
-    return capture ? capture->state : SALTS_CAPTURE_STATE_STOPPED;
+    return capture ? __atomic_load_n(&capture->state, __ATOMIC_ACQUIRE)
+                   : SALTS_CAPTURE_STATE_STOPPED;
 }
 
 void capture_on_state(capture_t *capture, capture_state_cb cb) {

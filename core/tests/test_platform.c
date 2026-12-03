@@ -120,13 +120,31 @@ static int test_original_time_and_system_surface(void) {
   return 0;
 }
 
+static atomic_int timer_rearm_first_fired;
+static atomic_int timer_rearm_second_fired;
+static atomic_int timer_rearm_spurious;
+
+static void rearm_spurious_cb(native_timer_t *timer) {
+  (void)timer;
+  atomic_fetch_add(&timer_rearm_spurious, 1);
+}
+
+static void rearm_final_cb(native_timer_t *timer) {
+  (void)timer;
+  atomic_fetch_add(&timer_rearm_second_fired, 1);
+}
+
+static void rearm_outer_cb(native_timer_t *timer) {
+  atomic_fetch_add(&timer_rearm_first_fired, 1);
+  if (native_timer_start(timer, rearm_spurious_cb, 0u, 0u) == 0) {
+    sleep_ms(5u);
+    (void)native_timer_start(timer, rearm_final_cb, 40u, 0u);
+  }
+}
+
 static int test_original_thread_policy(void) {
-  sync_set_single_threaded(0);
-  if (sync_is_single_threaded() != 0) return 30;
-  sync_set_single_threaded(1);
-  if (sync_is_single_threaded() != 1) return 31;
-  sync_set_single_threaded(0);
   if (process_id() <= 0) return 32;
+  (void)uptime_ms();
   return 0;
 }
 
@@ -185,6 +203,24 @@ static int test_original_native_timer(void) {
   }
   if (atomic_load(&timer_self_destroy_done) != 1) return 53;
   sleep_ms(20u);
+
+  /* Re-entrant start replacement inside callback must not fire replaced callback or fire early. */
+  atomic_store(&timer_rearm_first_fired, 0);
+  atomic_store(&timer_rearm_second_fired, 0);
+  atomic_store(&timer_rearm_spurious, 0);
+  timer = native_timer_create(NULL);
+  if (!timer) return 54;
+  if (native_timer_start(timer, rearm_outer_cb, 5u, 0u) != 0) {
+    native_timer_destroy(timer);
+    return 55;
+  }
+  for (int wait_tick = 0; wait_tick < 200 && atomic_load(&timer_rearm_second_fired) == 0; ++wait_tick) {
+    sleep_ms(5u);
+  }
+  native_timer_destroy(timer);
+  if (atomic_load(&timer_rearm_first_fired) != 1 ||
+      atomic_load(&timer_rearm_second_fired) != 1)
+    return 56;
   return 0;
 }
 

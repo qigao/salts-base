@@ -1,8 +1,38 @@
 {
   "include": [
-    "ltv_parser/module.json",
-    "modbus_parser/module.json",
-    "soa_parser/module.json",
-    "tlv_parser/module.json" 
-  ]
+    "examples/module.json",
+    "tests/module.json",
+    "benchmarks/module.json"
+  ],
+  "name": "binary_parser",
+  "kind": "static",
+  "sources": {
+    "files": [
+      "src/ltv_parser.c",
+      "src/modbus_parser.c",
+      "src/soa_parser.c",
+      "src/tlv/crc32.c",
+      "src/tlv/frame.c",
+      "src/tlv/frame_parser.c",
+      "src/tlv/parser_error.c",
+      "src/tlv/parser_stats.c",
+      "src/tlv/stream_parser.c"
+    ]
+  },
+  "install": {
+    "headers": [
+      {
+        "from": "include",
+        "to": "include"
+      }
+    ]
+  },
+  "public": {
+    "includeDirs": [
+      "include"
+    ],
+    "deps": [
+      "salts"
+    ]
+  }
 }

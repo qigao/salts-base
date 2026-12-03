@@ -576,7 +576,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $readelf = Join-Path $env:ANDROID_NDK_HOME 'toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf'
-          foreach ($library in @('libsalts.so', 'libunicode.so', 'libmedia.so')) {
+          foreach ($library in @('libsalts.so', 'libunicode.so', 'libmedia.so', 'libsalts_parser_regex.so')) {
             $path = "build/slate-${{ matrix.id }}/stage/lib/$library"
             $headers = & $readelf --program-headers --wide $path
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -140,7 +140,7 @@ typedef struct fmt_enum_desc {
   size_t count;
 } fmt_enum_desc;
 
-SALTS_C_API const fmt_enum_desc *fmt_type_t_meta(void);
+SALTS_API const fmt_enum_desc *fmt_type_t_meta(void);
 static inline const char *fmt_type_t_to_string(fmt_type_t value) {
   const fmt_enum_desc *meta = fmt_type_t_meta();
   for (size_t i=0; i<meta->count; ++i)
@@ -379,9 +379,9 @@ extern "C" { /* Re-open extern "C" */
  * arg_count > 0, or an invalid/incompatible specifier. On valid buf/size,
  * failures leave buf as an empty string.
  */
-SALTS_C_API int fmt_print_v(char *buf, size_t size, vstr pattern, const fmt_arg_t *args,
+SALTS_API int fmt_print_v(char *buf, size_t size, vstr pattern, const fmt_arg_t *args,
                           size_t arg_count);
-SALTS_C_API int fmt_print(char *buf, size_t size, const char *fmt, const fmt_arg_t *args,
+SALTS_API int fmt_print(char *buf, size_t size, const char *fmt, const fmt_arg_t *args,
                         size_t arg_count);
 
 #define fmt_text(buf, size, text) fmt_print((buf), (size), (text), NULL, 0U)
@@ -406,9 +406,9 @@ SALTS_C_API int fmt_print(char *buf, size_t size, const char *fmt, const fmt_arg
  * @return Updated tstr. Callers must assign the return value. Invalid input
  *         or an incompatible specifier leaves the existing string unchanged.
  */
-SALTS_C_API tstr fmt_print_tstr_v(tstr s, vstr pattern, const fmt_arg_t *args,
+SALTS_API tstr fmt_print_tstr_v(tstr s, vstr pattern, const fmt_arg_t *args,
                                  size_t arg_count);
-SALTS_C_API tstr fmt_print_tstr(tstr s, const char *fmt, const fmt_arg_t *args, size_t arg_count);
+SALTS_API tstr fmt_print_tstr(tstr s, const char *fmt, const fmt_arg_t *args, size_t arg_count);
 
 /* ============================================================================
  * tstr Integration

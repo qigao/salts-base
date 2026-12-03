@@ -33,13 +33,12 @@ Slate module manifests declare each target and its link dependencies.
 
 | Module | Slate target | Public entry point |
 | --- | --- | --- |
-| Core | `salts` | [`salts.h`](core/include/salts.h), `<core/...>`, `<atomic/...>`, `<threads/...>` |
+| Core | `salts` | [`salts.h`](core/include/salts.h), `<core/...>`, `<atomic/...>`, `<threads/...>`, [`<coro/...>`](core/include/coro/coro.h) |
 | Native I/O | `native_io` | [`native_io.h`](native-io/include/native_io.h), `readiness.h`, `fs_file.h` |
-| Coroutines | `coroutine` | [`salts/coro.h`](coroutine/include/salts/coro.h), `salts/coro_executor.h` |
 | Parsers | `json_parser`, `ini_parser`, `xml_parser`, [and more](parser/) | `json_parser.h`, `ini_parser.h`, `xml_parser/xml_parser.h` |
 | Serialization | `cserde` | [`cserde/cserde.h`](cserde/include/cserde/cserde.h) |
 | Unicode | `unicode` | [`unicode.h`](unicode/include/unicode.h) |
-| ASN.1 BER/DER, X.509 and MIB/OID tooling | `asn1` | [`asn1.h`](asn1/include/asn1.h), `asn1_value.h`, `asn1/x509_cert.h`, [`mib_compiler.h`](asn1/include/mib_compiler.h) |
+| ASN.1 BER/DER and MIB/OID tooling | `asn1` | [asn1.h](parser/asn1/include/asn1.h), `asn1_value.h`, [mib_compiler.h](parser/asn1/include/mib_compiler.h) |
 | SIMD | `simd` | [`simd.h`](simd/include/simd.h) |
 | Serial ports | `serial` | [`serial.h`](serial/include/serial.h) |
 | Media | `media` | [`capture.h`](media/include/capture.h), `playback.h` |
@@ -298,7 +297,7 @@ Benchmark results depend on the compiler, CPU and workload.
 - [Public Core umbrella](core/include/salts.h) and [Slate project manifest](slate.json)
 - [NativeIO backends, lifetime and progress contracts](native-io/README.md)
 - [Unicode API and pinned data](unicode/README.md)
-- [ASN.1 BER/DER reader and owned values](asn1/README.md)
+- [ASN.1 BER/DER reader and owned values](parser/asn1/README.md)
 - [Portable SIMD API](simd/README.md)
 - [Markdown](parser/markdown/README.md), [XML](parser/data/xml_parser/README.md),
   [YAML](parser/data/cyaml/README.md), [TOML](parser/utils/toml/README.md) and [TOON](parser/utils/toon/README.md)
@@ -464,32 +463,17 @@ The long-initializer benchmark measures the waiting thread's
 CPU time separately. Darwin provides a direct pthread baseline for conditions
 and untimed mutex acquisition.
 
-## Thread-pool callback identity
+## Thread-pool callback identity and admission
 
 `<threads/thread_pool.h>` exposes `threadpool_is_current(pool)` for consumers
 that must reject a synchronous wait on their current pool. It returns 1 during
 that pool's run/cancel/finalize callback and 0 for other live pools, outside
 callbacks or for NULL. It borrows the pool for the call and performs no work
 submission or ownership transfer. The existing Core thread-local owner remains
-the sole authority across linked DSOs. Both ordinary and Leader/Followers pool
-profiles have formal run/cancel/finalize and foreign-pool controls.
+the sole authority across linked DSOs.
 
-## Thread-pool concurrent admission
-
-The ordinary bounded pool serializes its short Disruptor claim/copy/publication
-transfer with the existing dispatch monitor. Disruptor's one-shot try-claim may
-lose a publisher CAS while capacity is available; the pool must not translate
-that producer contention into its documented queue-full `SALTS_ENOBUFS` result.
-The monitor is released before waiting for capacity, waking workers, or executing
-run/cancel/finalize callbacks. Queued-work capacity, callback identity, terminal
-ownership and the explicit Leader/Followers implementation are unchanged.
-
-This keeps the change inside the pool instead of changing shared Disruptor
-try-claim semantics or adding consumer retries. It serializes fixed-size metadata
-transfer, not business work; contention cost needs measurement rather than a
-lock-free or throughput claim. The thread-pool regression test includes
-four producers, each with one unsettled submission, against capacity 16. Every
-admission must succeed once and every accepted callback must settle; rejected
-admissions are recorded without retries. Existing actual-full and callback
-self-blocking controls remain in the same suite. Reverting this fix restores the
-old false-full risk; consumers must not hide it with retry or executor fallback.
+The unified Leader/Followers bounded pool (`threadpool_create_leader_followers`)
+serializes admission, shutdown, queue occupancy and Disruptor slot publication
+under its monitor while releasing the monitor before invoking `run`, `cancel`
+or `finalize` callbacks. Successor election precedes callback execution so
+independent workers progress concurrently.

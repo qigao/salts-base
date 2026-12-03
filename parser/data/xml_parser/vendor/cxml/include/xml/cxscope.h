@@ -13,6 +13,8 @@ struct _cxml_scope_table{
     cxml_table symbols;
     /* outer/enclosing scope */
     struct _cxml_scope_table *enclosing_scope;
+    /* element that owns this scope (NULL for document global scope) */
+    void *owner_elem;
 };
 
 void _cxml_scope_table_init(struct _cxml_scope_table *table);
@@ -22,6 +24,8 @@ void _cxml_scope_table_free(struct _cxml_scope_table *scope);
 struct _cxml_scope_table * _cxml_scope_table_new();
 
 void* _cxml_scope_table_lookup(struct _cxml_scope_table *table, const char *name);
+
+void* _cxml_scope_table_lookup_len(struct _cxml_scope_table *table, const char *name, int len);
 
 int _cxml_scope_table_insert(struct _cxml_scope_table *table, const char *name, void *symbol);
 

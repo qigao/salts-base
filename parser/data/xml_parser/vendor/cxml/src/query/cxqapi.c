@@ -530,25 +530,6 @@ inline static int link_child_to_parent(void *child, void *parent, const int *ind
 }
 
 /*
- * Obtain the cxml_literal_t type of a cxml_string object
- */
-inline static cxml_literal_t _get_literal_type(cxml_string *v){
-    int ret;
-    char *raw = cxml_string_as_raw(v);
-    int len = _cxml_int_cast cxml_string_len(v);
-    if (!raw || len <= 0) {
-        return CXML_STRING_LITERAL;
-    }
-    if ((ret = _cxml_is_integer(raw, len))){
-        return ret == 1 ? CXML_INTEGER_LITERAL : CXML_XINTEGER_LITERAL;
-    }else if (_cxml_is_double(raw, len)){
-        return CXML_DOUBLE_LITERAL;
-    }else{
-        return CXML_STRING_LITERAL;
-    }
-}
-
-/*
  * Find all elements in root (including root itself) by name that matches
  * the tag name specified in the _cxml_query object `q_obj`
  *
@@ -1670,7 +1651,7 @@ int cxml_set_attribute_value(cxml_attribute_node *node, const char *value){
     if (!node || !value || node->_type != CXML_ATTR_NODE) return 0;
     cxml_string_free(&node->value);
     cxml_string_append(&node->value, value, _cxml_int_cast strlen(value));
-    cxml_set_literal(&node->number_value, _get_literal_type(&node->value), &node->value);
+    cxml_number_init(&node->number_value);
     return 1;
 }
 
@@ -1695,7 +1676,7 @@ int cxml_set_attribute_data(
     if (cxml_set_name(node, pname, lname)){
         cxml_string_free(&node->value);
         cxml_string_append(&node->value, value, _cxml_int_cast strlen(value));
-        cxml_set_literal(&node->number_value, _get_literal_type(&node->value), &node->value);
+        cxml_number_init(&node->number_value);
         return 1;
     }
     return 0;
@@ -1708,8 +1689,9 @@ int cxml_set_text_value(cxml_text_node *text, const char *value, bool is_cdata){
     if (!text || !value || text->_type != CXML_TEXT_NODE) return 0;
     cxml_string_free(&text->value);
     cxml_string_append(&text->value, value, _cxml_int_cast strlen(value));
-    cxml_set_literal(&text->number_value, _get_literal_type(&text->value), &text->value);
+    cxml_number_init(&text->number_value);
     text->is_cdata = is_cdata;
+    text->ws_cache = 0u;
     return 1;
 }
 
@@ -2470,9 +2452,11 @@ double cxml_get_number(void *node){
          && _cxml_node_type(node) != CXML_ATTR_NODE))
         return 0;
     if (_cxml_node_type(node) == CXML_ATTR_NODE){
-        return _unwrap__cxnode(attr, node)->number_value.dec_val;
+        cxml_attr_node *attr = _unwrap__cxnode(attr, node);
+        return cxml_node_resolve_number(&attr->number_value, &attr->value).dec_val;
     }else{
-        return _unwrap__cxnode(text, node)->number_value.dec_val;
+        cxml_text_node *text = _unwrap__cxnode(text, node);
+        return cxml_node_resolve_number(&text->number_value, &text->value).dec_val;
     }
 }
 

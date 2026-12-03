@@ -47,9 +47,12 @@ char *cxml_document_to_rstring(cxml_root_node *root);
 
 /* Return a parseable XML document without diagnostic wrapper text. */
 char *cxml_document_to_xml_rstring(cxml_root_node *root);
+char *cxml_document_to_xml_rstring_len(cxml_root_node *root, size_t *out_len);
 
 /* Return every child of an element as one compact XML fragment. */
 char *cxml_element_children_to_xml_rstring(cxml_element_node *node);
+char *cxml_element_children_to_xml_rstring_len(cxml_element_node *node,
+                                               size_t *out_len);
 
 void cxml_xhdr_to_string(cxml_xhdr_node *hdr, cxml_string *str);
 

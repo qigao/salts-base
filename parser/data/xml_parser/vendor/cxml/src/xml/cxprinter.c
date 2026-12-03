@@ -56,7 +56,9 @@ inline static bool _is_valid_ent_reference(const char *start, int len){
 }
 
 inline static void _remove_newline(cxml_string *str){
-    if (str->_raw_chars[str->_len - 2] == '\r'
+    if (!str || !str->_raw_chars || str->_len == 0u) return;
+    if (str->_len >= 2u
+        && str->_raw_chars[str->_len - 2] == '\r'
         && str->_raw_chars[str->_len - 1] == '\n')
     {
         str->_raw_chars[str->_len - 2] = '\0';
@@ -341,21 +343,24 @@ static void _cxml_print_attrs(
     }
 
     int len = cxml_table_size(attributes) + cxml_list_size(namespaces);
-    void **arr = ALLOC(void *, len);
+    if (len <= 0) return;
+    void *inline_arr[32];
+    void **arr = (len <= 32) ? inline_arr : ALLOC(void *, len);
     int i = 0, j;
 
-    cxml_for_each(k, &attributes->keys){
-        arr[i++] = cxml_table_get(attributes, k);
+    for (int slot = 0; slot < attributes->capacity; slot++) {
+        if (attributes->entries[slot].key != NULL) {
+            arr[i++] = attributes->entries[slot].value;
+        }
     }
 
     if (!namespaces){
-        qsort(arr, len, sizeof(void *), _cxml_cmp_node);
+        if (i > 1) qsort(arr, (size_t)i, sizeof(void *), _cxml_cmp_node);
         for (j = 0; j < i; j++) {
             attr_node = arr[j];
             cxml_string_append(str_acc, " ", 1);
             cxml_string_str_append(str_acc, &attr_node->name.qname);  // attr1
-            cxml_string_append(str_acc, "=", 1); // =
-            cxml_string_append(str_acc, "\"", 1);
+            cxml_string_append(str_acc, "=\"", 2);
             if (cfg->strict_transpose) {
                 _transpose_text_entities(&attr_node->value, str_acc, true, false, cfg);
             } else {
@@ -363,22 +368,21 @@ static void _cxml_print_attrs(
             }
             cxml_string_append(str_acc, "\"", 1);
         }
-        FREE(arr);
+        if (arr != inline_arr) FREE(arr);
         return;
     }
 
     cxml_for_each(ns, namespaces){
         arr[i++] = ns;
     }
-    qsort(arr, len, sizeof(void *), _cxml_cmp_node);
+    if (i > 1) qsort(arr, (size_t)i, sizeof(void *), _cxml_cmp_node);
 
     for (j = 0; j < i; j++){
         if (_cxml_node_type(arr[j]) == CXML_ATTR_NODE){
             attr_node = arr[j];
             cxml_string_append(str_acc, " ", 1);
             cxml_string_str_append(str_acc, &attr_node->name.qname);  // attr1
-            cxml_string_append(str_acc, "=", 1); // =
-            cxml_string_append(str_acc, "\"", 1);
+            cxml_string_append(str_acc, "=\"", 2);
             if (cfg->strict_transpose){
                 _transpose_text_entities(&attr_node->value, str_acc, true, false, cfg);
             }else{
@@ -398,13 +402,12 @@ static void _cxml_print_attrs(
                 cxml_string_append(str_acc, "xmlns:", 6);
                 cxml_string_str_append(str_acc, &ns_node->prefix);
             }
-            cxml_string_append(str_acc, "=", 1); // =
-            cxml_string_append(str_acc, "\"", 1);
+            cxml_string_append(str_acc, "=\"", 2);
             cxml_string_str_append(str_acc, &ns_node->uri);  // 'uri'
             cxml_string_append(str_acc, "\"", 1);
         }
     }
-    FREE(arr);
+    if (arr != inline_arr) FREE(arr);
 }
 
 static void _cxml_print_elem_otag(
@@ -840,9 +843,11 @@ char* cxml_document_to_rstring(cxml_root_node *root){
     return cxml_string_as_raw(&str);
 }
 
-char* cxml_document_to_xml_rstring(cxml_root_node *root){
+char* cxml_document_to_xml_rstring_len(cxml_root_node *root, size_t *out_len){
+    if (out_len) *out_len = 0u;
     if (!root) return NULL;
     cxml_string str = new_cxml_string();
+    cxml_string_reserve(&str, 256u);
     cxml_config cfg = cxml_get_config();
     int level = 0;
     cfg.print_fancy = false;
@@ -852,10 +857,17 @@ char* cxml_document_to_xml_rstring(cxml_root_node *root){
     cfg.indent_space_size = -1;
     _cxml_node_tostring(&str, root, &level, &cfg);
     _remove_newline(&str);
+    if (out_len) *out_len = (size_t)str._len;
     return cxml_string_as_raw(&str);
 }
 
-char* cxml_element_children_to_xml_rstring(cxml_element_node *node){
+char* cxml_document_to_xml_rstring(cxml_root_node *root){
+    return cxml_document_to_xml_rstring_len(root, NULL);
+}
+
+char* cxml_element_children_to_xml_rstring_len(cxml_element_node *node,
+                                               size_t *out_len){
+    if (out_len) *out_len = 0u;
     if (!node) return NULL;
     cxml_string str = new_cxml_string();
     cxml_config cfg = cxml_get_config();
@@ -892,11 +904,15 @@ char* cxml_element_children_to_xml_rstring(cxml_element_node *node){
         }
     }
     if (!str._cap) {
-        char *empty = malloc(1u);
-        if (empty) empty[0] = '\0';
+        char *empty = CALLOC(char, 1u);
         return empty;
     }
+    if (out_len) *out_len = (size_t)str._len;
     return cxml_string_as_raw(&str);
+}
+
+char* cxml_element_children_to_xml_rstring(cxml_element_node *node){
+    return cxml_element_children_to_xml_rstring_len(node, NULL);
 }
 
 void cxml_node_to_string(void* node, cxml_string *str){

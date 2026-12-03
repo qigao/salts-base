@@ -44,30 +44,25 @@ void* pool_alloc_aligned(MemoryPool *pool, size_t size, size_t alignment) {
         return NULL;
     }
 
-    if (pool->used > SIZE_MAX - (alignment - 1U)) {
+    uintptr_t current_addr = (uintptr_t)pool->pool + pool->used;
+    uintptr_t mask = (uintptr_t)(alignment - 1U);
+    if (current_addr > UINTPTR_MAX - mask) {
         return NULL;
     }
 
-    size_t mask = alignment - 1U;
-    size_t aligned_offset = (pool->used + mask) & ~mask;
+    uintptr_t aligned_addr = (current_addr + mask) & ~mask;
+    size_t padding = (size_t)(aligned_addr - current_addr);
+    size_t remaining = pool->size - pool->used;
 
-    if (aligned_offset > pool->size) {
+    if (padding > remaining || size > remaining - padding) {
         return NULL;
     }
 
-    if (size > pool->size - aligned_offset) {
-        return NULL;
-    }
-
-    size_t new_used = aligned_offset + size;
-
-    if (new_used < pool->used) return NULL;
-
-    void *ptr = (char *)pool->pool + aligned_offset;
+    size_t new_used = pool->used + padding + size;
+    void *ptr = (void *)aligned_addr;
     pool->used = new_used;
     pool->alloc_count++;
     
-    // Update peak usage
     if (pool->used > pool->peak_used) {
         pool->peak_used = pool->used;
     }

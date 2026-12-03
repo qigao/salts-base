@@ -47,7 +47,7 @@ typedef struct {
 
     HANDLE capture_thread;
     HANDLE stop_event;
-    int running;
+    volatile LONG running;
 
     /* Configuration */
     int monitor_index;
@@ -116,10 +116,56 @@ int capture_list_gpu_devices(capture_device_t *devices, int max_count) {
     return count;
 }
 
+static void cleanup_dxgi(dxgi_screen_capture_ctx_t *ctx);
+
+static int select_dxgi_output(int monitor_index,
+                              IDXGIAdapter1 **out_adapter,
+                              IDXGIOutput **out_output) {
+    IDXGIFactory1 *factory = NULL;
+    IDXGIAdapter1 *adapter = NULL;
+    HRESULT hr;
+    int target = monitor_index >= 0 ? monitor_index : 0;
+    int current = 0;
+
+    *out_adapter = NULL;
+    *out_output = NULL;
+
+    hr = CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&factory);
+    if (FAILED(hr) || !factory) return -1;
+
+    for (UINT adapter_idx = 0;
+         SUCCEEDED(IDXGIFactory1_EnumAdapters1(factory, adapter_idx, &adapter));
+         ++adapter_idx) {
+        IDXGIOutput *output = NULL;
+        for (UINT output_idx = 0;
+             SUCCEEDED(IDXGIAdapter1_EnumOutputs(adapter, output_idx, &output));
+             ++output_idx) {
+            if (current == target) {
+                *out_adapter = adapter;
+                *out_output = output;
+                IDXGIFactory1_Release(factory);
+                return 0;
+            }
+            IDXGIOutput_Release(output);
+            output = NULL;
+            ++current;
+        }
+        IDXGIAdapter1_Release(adapter);
+        adapter = NULL;
+    }
+
+    IDXGIFactory1_Release(factory);
+    return -1;
+}
+
 static int init_dxgi(dxgi_screen_capture_ctx_t *ctx) {
     HRESULT hr;
+    IDXGIAdapter1 *adapter = NULL;
+    IDXGIOutput *output = NULL;
+    IDXGIOutput1 *output1 = NULL;
+    DXGI_OUTPUT_DESC desc;
 
-    /* Create D3D11 device */
+    /* Create D3D11 device on the adapter owning the target output */
     D3D_FEATURE_LEVEL feature_levels[] = {
         D3D_FEATURE_LEVEL_11_1,
         D3D_FEATURE_LEVEL_11_0,
@@ -127,57 +173,61 @@ static int init_dxgi(dxgi_screen_capture_ctx_t *ctx) {
         D3D_FEATURE_LEVEL_10_0
     };
 
-    hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
+    if (select_dxgi_output(ctx->monitor_index, &adapter, &output) != 0) {
+        return -1;
+    }
+
+    hr = D3D11CreateDevice((IDXGIAdapter *)adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL,
                             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                             feature_levels, 4,
                             D3D11_SDK_VERSION,
                             &ctx->device, NULL, &ctx->context);
-    if (FAILED(hr)) return -1;
-
-    /* Get DXGI device */
-    IDXGIDevice *dxgi_device = NULL;
-    hr = ID3D11Device_QueryInterface(ctx->device, &IID_IDXGIDevice,
-                                      (void **)&dxgi_device);
-    if (FAILED(hr)) return -1;
-
-    /* Get adapter */
-    IDXGIAdapter *adapter = NULL;
-    hr = IDXGIDevice_GetAdapter(dxgi_device, &adapter);
-    IDXGIDevice_Release(dxgi_device);
-    if (FAILED(hr)) return -1;
-
-    /* Get output (monitor) */
-    IDXGIOutput *output = NULL;
-    hr = IDXGIAdapter_EnumOutputs(adapter, ctx->monitor_index >= 0 ? ctx->monitor_index : 0,
-                                   &output);
-    IDXGIAdapter_Release(adapter);
-    if (FAILED(hr)) return -1;
+    IDXGIAdapter1_Release(adapter);
+    if (FAILED(hr)) {
+        IDXGIOutput_Release(output);
+        cleanup_dxgi(ctx);
+        return -1;
+    }
 
     /* Get output1 for duplication */
-    IDXGIOutput1 *output1 = NULL;
     hr = IDXGIOutput_QueryInterface(output, &IID_IDXGIOutput1, (void **)&output1);
     if (FAILED(hr)) {
         IDXGIOutput_Release(output);
+        cleanup_dxgi(ctx);
         return -1;
     }
 
     /* Get output description */
-    DXGI_OUTPUT_DESC desc;
-    IDXGIOutput_GetDesc(output, &desc);
+    hr = IDXGIOutput_GetDesc(output, &desc);
+    IDXGIOutput_Release(output);
+    if (FAILED(hr)) {
+        IDXGIOutput1_Release(output1);
+        cleanup_dxgi(ctx);
+        return -1;
+    }
     ctx->width = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
     ctx->height = desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top;
-    IDXGIOutput_Release(output);
+    if (ctx->width <= 0 || ctx->height <= 0 ||
+        (size_t)ctx->width > SIZE_MAX / 4u ||
+        (size_t)ctx->height > (SIZE_MAX / 4u) / (size_t)ctx->width) {
+        IDXGIOutput1_Release(output1);
+        cleanup_dxgi(ctx);
+        return -1;
+    }
 
     /* Create duplication */
     hr = IDXGIOutput1_DuplicateOutput(output1, (IUnknown *)ctx->device,
                                        &ctx->duplication);
     IDXGIOutput1_Release(output1);
-    if (FAILED(hr)) return -1;
+    if (FAILED(hr)) {
+        cleanup_dxgi(ctx);
+        return -1;
+    }
 
     /* Create staging texture for CPU access */
     D3D11_TEXTURE2D_DESC tex_desc = {0};
-    tex_desc.Width = ctx->width;
-    tex_desc.Height = ctx->height;
+    tex_desc.Width = (UINT)ctx->width;
+    tex_desc.Height = (UINT)ctx->height;
     tex_desc.MipLevels = 1;
     tex_desc.ArraySize = 1;
     tex_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -187,12 +237,18 @@ static int init_dxgi(dxgi_screen_capture_ctx_t *ctx) {
 
     hr = ID3D11Device_CreateTexture2D(ctx->device, &tex_desc, NULL,
                                        &ctx->staging_texture);
-    if (FAILED(hr)) return -1;
+    if (FAILED(hr)) {
+        cleanup_dxgi(ctx);
+        return -1;
+    }
 
     /* Allocate frame buffer */
-    ctx->frame_buffer_size = ctx->width * ctx->height * 4;  /* BGRA */
+    ctx->frame_buffer_size = (size_t)ctx->width * (size_t)ctx->height * 4u;  /* BGRA */
     ctx->frame_buffer = (uint8_t *)malloc(ctx->frame_buffer_size);
-    if (!ctx->frame_buffer) return -1;
+    if (!ctx->frame_buffer) {
+        cleanup_dxgi(ctx);
+        return -1;
+    }
 
     return 0;
 }
@@ -228,18 +284,13 @@ static DWORD WINAPI dxgi_screen_capture_thread(LPVOID param) {
     capture_t *capture = (capture_t *)param;
     dxgi_screen_capture_ctx_t *ctx = (dxgi_screen_capture_ctx_t *)capture->platform_ctx;
 
-    capture->state = SALTS_CAPTURE_STATE_RUNNING;
-    if (capture->state_cb) {
-        capture->state_cb(capture, capture->state, capture->user_data);
-    }
-
     QueryPerformanceFrequency(&ctx->freq);
 
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     ctx->last_frame_time = now.QuadPart;
 
-    while (ctx->running) {
+    while (InterlockedCompareExchange(&ctx->running, 0, 0) != 0) {
         DWORD result = WaitForSingleObject(ctx->stop_event, 0);
         if (result == WAIT_OBJECT_0) break;
 
@@ -265,10 +316,13 @@ static DWORD WINAPI dxgi_screen_capture_thread(LPVOID param) {
         }
 
         if (FAILED(hr)) {
+            if (WaitForSingleObject(ctx->stop_event, 0) == WAIT_OBJECT_0) {
+                break;
+            }
             /* Need to reinitialize (e.g., mode change) */
             cleanup_dxgi(ctx);
             if (init_dxgi(ctx) != 0) {
-                capture->state = SALTS_CAPTURE_STATE_ERROR;
+                InterlockedExchange(&ctx->running, 0);
                 break;
             }
             continue;
@@ -294,31 +348,38 @@ static DWORD WINAPI dxgi_screen_capture_thread(LPVOID param) {
 
             if (SUCCEEDED(hr)) {
                 /* Copy frame data */
-                uint8_t *src = (uint8_t *)mapped.pData;
+                const uint8_t *src = (const uint8_t *)mapped.pData;
                 uint8_t *dst = ctx->frame_buffer;
-                size_t row_size = ctx->width * 4;
+                size_t row_size = (size_t)ctx->width * 4u;
 
-                for (int y = 0; y < ctx->height; y++) {
-                    memcpy(dst, src, row_size);
-                    src += mapped.RowPitch;
-                    dst += row_size;
+                if (src && (size_t)mapped.RowPitch >= row_size) {
+                    for (int y = 0; y < ctx->height; y++) {
+                        memcpy(dst, src, row_size);
+                        src += mapped.RowPitch;
+                        dst += row_size;
+                    }
                 }
 
                 ID3D11DeviceContext_Unmap(ctx->context,
                                            (ID3D11Resource *)ctx->staging_texture, 0);
 
-                /* Calculate timestamp */
-                uint64_t timestamp = (now.QuadPart * 1000000) / ctx->freq.QuadPart;
+                if (src && (size_t)mapped.RowPitch >= row_size) {
+                    /* Calculate timestamp without signed 64-bit overflow */
+                    uint64_t ticks = now.QuadPart > 0 ? (uint64_t)now.QuadPart : 0ULL;
+                    uint64_t freq = ctx->freq.QuadPart > 0 ? (uint64_t)ctx->freq.QuadPart : 1ULL;
+                    uint64_t timestamp = (ticks / freq) * 1000000ULL +
+                                         ((ticks % freq) * 1000000ULL) / freq;
 
-                /* Deliver frame */
-                if (capture->video_cb) {
-                    capture->video_cb(capture, ctx->frame_buffer,
-                                       ctx->frame_buffer_size,
-                                       ctx->width, ctx->height,
-                                       timestamp, capture->user_data);
+                    /* Deliver frame */
+                    if (capture->video_cb) {
+                        capture->video_cb(capture, ctx->frame_buffer,
+                                           ctx->frame_buffer_size,
+                                           ctx->width, ctx->height,
+                                           timestamp, capture->user_data);
+                    }
+
+                    ctx->last_frame_time = now.QuadPart;
                 }
-
-                ctx->last_frame_time = now.QuadPart;
             }
 
             ID3D11Texture2D_Release(desktop_texture);
@@ -391,6 +452,10 @@ int capture_list_screens(capture_device_t *devices, int max_count) {
  * ============================================================================= */
 
 capture_t *screen_capture_create(const screen_capture_config_t *config) {
+    if (config && config->framerate <= 0) {
+        return NULL;
+    }
+
     capture_t *capture = (capture_t *)calloc(1, sizeof(capture_t));
     if (!capture) return NULL;
 
@@ -432,7 +497,7 @@ capture_t *screen_capture_create(const screen_capture_config_t *config) {
 void screen_capture_set_callback(capture_t *capture,
                                          video_capture_cb cb,
                                          void *user_data) {
-    if (!capture) return;
+    if (!capture || capture->type != SALTS_CAPTURE_TYPE_SCREEN) return;
     capture->video_cb = cb;
     capture->user_data = user_data;
 }
@@ -445,21 +510,27 @@ int dxgi_screen_start(capture_t *capture) {
     dxgi_screen_capture_ctx_t *ctx = (dxgi_screen_capture_ctx_t *)capture->platform_ctx;
 
     ResetEvent(ctx->stop_event);
-    ctx->running = 1;
+    InterlockedExchange(&ctx->running, 1);
 
     ctx->capture_thread = CreateThread(NULL, 0, dxgi_screen_capture_thread,
                                          capture, 0, NULL);
-    return ctx->capture_thread ? 0 : -1;
+    if (!ctx->capture_thread) {
+        InterlockedExchange(&ctx->running, 0);
+        return -1;
+    }
+    return 0;
 }
 
 void dxgi_screen_stop(capture_t *capture) {
     dxgi_screen_capture_ctx_t *ctx = (dxgi_screen_capture_ctx_t *)capture->platform_ctx;
 
-    ctx->running = 0;
-    SetEvent(ctx->stop_event);
+    InterlockedExchange(&ctx->running, 0);
+    if (ctx->stop_event) {
+        SetEvent(ctx->stop_event);
+    }
 
     if (ctx->capture_thread) {
-        WaitForSingleObject(ctx->capture_thread, 5000);
+        WaitForSingleObject(ctx->capture_thread, INFINITE);
         CloseHandle(ctx->capture_thread);
         ctx->capture_thread = NULL;
     }

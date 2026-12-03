@@ -1,6 +1,7 @@
 #include <tinytest.h>
 #include <file/fs.h>
 #include <memory/mmap.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -63,14 +64,25 @@ static int legacy_test_fs_c(void) {
     }
 
     mmap_init(&map);
-    if (mmap_open(&map, utf8_path, SALTS_MMAP_READ) != SALTS_MMAP_OK) {
+    if (mmap_open_range(&map, utf8_path, 2, 0, SALTS_MMAP_WRITE) != SALTS_MMAP_OK) {
       fs_unlink(utf8_path);
       return 18;
     }
-    if (map.length != sizeof(body) - 1u || memcmp(map.data, body, map.length) != 0) {
+    if (mmap_from_fd(&map, 0, 0, 0, SALTS_MMAP_READ) != SALTS_MMAP_EEXIST) {
+      mmap_close(&map);
+      fs_unlink(utf8_path);
+      return 180;
+    }
+    if (map.length != sizeof(body) - 3u || memcmp(map.data, body + 2, map.length) != 0) {
       mmap_close(&map);
       fs_unlink(utf8_path);
       return 19;
+    }
+    if (mmap_sync(&map, false) != SALTS_MMAP_OK ||
+        mmap_sync_range(&map, 1u, 3u, false) != SALTS_MMAP_OK) {
+      mmap_close(&map);
+      fs_unlink(utf8_path);
+      return 195;
     }
     if (mmap_sync_range(&map, 1u, SIZE_MAX, false) != SALTS_MMAP_EINVAL) {
       mmap_close(&map);
@@ -78,6 +90,33 @@ static int legacy_test_fs_c(void) {
       return 20;
     }
     mmap_close(&map);
+
+    {
+      char dir_buf[64] = {0};
+      char base_buf[64] = {0};
+      if (fs_path_dirname("/a/b/", dir_buf, sizeof(dir_buf)) != 0 ||
+          strcmp(dir_buf, "/a") != 0) {
+        fs_unlink(utf8_path);
+        return 24;
+      }
+      if (fs_path_basename("/a/b/", base_buf, sizeof(base_buf)) != 0 ||
+          strcmp(base_buf, "b") != 0) {
+        fs_unlink(utf8_path);
+        return 25;
+      }
+      if (fs_path_dirname("", dir_buf, 1u) != -ENAMETOOLONG ||
+          fs_path_basename("", base_buf, 1u) != -ENAMETOOLONG) {
+        fs_unlink(utf8_path);
+        return 26;
+      }
+#ifdef _WIN32
+      if (fs_path_dirname("C:\\foo", dir_buf, sizeof(dir_buf)) != 0 ||
+          strcmp(dir_buf, "C:\\") != 0) {
+        fs_unlink(utf8_path);
+        return 27;
+      }
+#endif
+    }
 
     mmap_group_init(&group);
     group_paths[0] = utf8_path;

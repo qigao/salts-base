@@ -39,6 +39,8 @@ void cxml_table_init(cxml_table *);
 
 int cxml_table_put(cxml_table *table, const char *key, void *value);
 
+int cxml_table_put_if_absent(cxml_table *table, const char *key, void *value);
+
 int cxml_table_put_raw(cxml_table *set, const void *key, void *value);
 
 void cxml_table_remove(cxml_table *table, const char *key);
@@ -46,6 +48,8 @@ void cxml_table_remove(cxml_table *table, const char *key);
 void cxml_table_remove_raw(cxml_table *table, const void *key);
 
 void *cxml_table_get(cxml_table *table, const char *key);
+
+void *cxml_table_get_len(cxml_table *table, const char *key, int len);
 
 void* cxml_table_get_raw(cxml_table *table, const void *key);
 

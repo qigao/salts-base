@@ -5,6 +5,7 @@
  * replacement for CGDisplayStream on current macOS SDKs.
  */
 #import "capture.h"
+#import "capture_apple_pixels.h"
 
 #if defined(__APPLE__) && defined(__MACH__)
 
@@ -12,7 +13,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
-#import <mach/mach_time.h>
+#import <time.h>
 #import <stdlib.h>
 #import <string.h>
 #import <dispatch/dispatch.h>
@@ -24,9 +25,8 @@ struct screen_ctx_s {
     SCStream *stream;
     SaltsScreenStreamOutput *stream_output;
     dispatch_queue_t capture_queue;
+    dispatch_semaphore_t stream_completion;
     CGDirectDisplayID display_id;
-
-    volatile int running;
 
     int monitor_index;
     int framerate;
@@ -34,8 +34,7 @@ struct screen_ctx_s {
     int width;
     int height;
 
-    uint8_t *frame_buffer;
-    size_t frame_buffer_size;
+    capture_pixel_storage_t pixels;
 
     capture_t *capture;
 };
@@ -46,26 +45,7 @@ struct screen_ctx_s {
 }
 @end
 
-static uint64_t get_timestamp_us(void) {
-    static mach_timebase_info_data_t timebase = {0};
-    if (timebase.denom == 0) {
-        mach_timebase_info(&timebase);
-    }
-    uint64_t time = mach_absolute_time();
-    return (time * timebase.numer / timebase.denom) / 1000;
-}
-
-static int ensure_frame_buffer(screen_ctx_t *ctx, size_t required_size) {
-    if (!ctx) return -1;
-    if (required_size <= ctx->frame_buffer_size) return 0;
-
-    uint8_t *new_buffer = (uint8_t *)realloc(ctx->frame_buffer, required_size);
-    if (!new_buffer) return -1;
-
-    ctx->frame_buffer = new_buffer;
-    ctx->frame_buffer_size = required_size;
-    return 0;
-}
+static char screen_queue_key;
 
 @implementation SaltsScreenStreamOutput
 
@@ -74,68 +54,30 @@ didOutputSampleBuffer:(CMSampleBufferRef)sample_buffer
         ofType:(SCStreamOutputType)type {
     (void)stream;
 
-    if (type != SCStreamOutputTypeScreen || !ctx || !ctx->running) return;
-    if (!CMSampleBufferIsValid(sample_buffer) ||
+    if (type != SCStreamOutputTypeScreen || !ctx || !ctx->capture->video_cb ||
+        !sample_buffer || !CMSampleBufferIsValid(sample_buffer) ||
         !CMSampleBufferDataIsReady(sample_buffer)) {
         return;
     }
 
-    CVImageBufferRef image_buffer = CMSampleBufferGetImageBuffer(sample_buffer);
-    if (!image_buffer) return;
-
-    CVPixelBufferRef pixel_buffer = (CVPixelBufferRef)image_buffer;
-    if (CVPixelBufferGetPixelFormatType(pixel_buffer) != kCVPixelFormatType_32BGRA) {
+    CVPixelBufferRef pixel = CMSampleBufferGetImageBuffer(sample_buffer);
+    if (!pixel ||
+        CVPixelBufferLockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly) !=
+            kCVReturnSuccess) {
         return;
     }
 
-    CVReturn lock_result =
-        CVPixelBufferLockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
-    if (lock_result != kCVReturnSuccess) return;
-
-    void *base_address = CVPixelBufferGetBaseAddress(pixel_buffer);
-    size_t bytes_per_row = CVPixelBufferGetBytesPerRow(pixel_buffer);
-    size_t width = CVPixelBufferGetWidth(pixel_buffer);
-    size_t height = CVPixelBufferGetHeight(pixel_buffer);
-
-    if (!base_address || width == 0 || height == 0 ||
-        width > SIZE_MAX / 4 || height > SIZE_MAX / (width * 4)) {
-        CVPixelBufferUnlockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
-        return;
-    }
-
-    size_t packed_bytes_per_row = width * 4;
-    size_t frame_size = packed_bytes_per_row * height;
-    const uint8_t *frame_data = (const uint8_t *)base_address;
-
-    if (bytes_per_row != packed_bytes_per_row) {
-        if (ensure_frame_buffer(ctx, frame_size) != 0) {
-            CVPixelBufferUnlockBaseAddress(pixel_buffer,
-                                           kCVPixelBufferLock_ReadOnly);
-            return;
-        }
-
-        const uint8_t *src = (const uint8_t *)base_address;
-        uint8_t *dst = ctx->frame_buffer;
-        for (size_t y = 0; y < height; ++y) {
-            memcpy(dst, src, packed_bytes_per_row);
-            src += bytes_per_row;
-            dst += packed_bytes_per_row;
-        }
-        frame_data = ctx->frame_buffer;
-    }
-
-    capture_t *capture = ctx->capture;
-    if (capture && capture->video_cb && ctx->running) {
-        capture->video_cb(capture,
-                          frame_data,
-                          frame_size,
-                          (int)width,
-                          (int)height,
-                          get_timestamp_us(),
+    size_t size;
+    const uint8_t *frame = capture_pixel_bgra(pixel, &ctx->pixels, &size);
+    if (frame) {
+        capture_t *capture = ctx->capture;
+        capture->video_cb(capture, frame, size,
+                          (int)CVPixelBufferGetWidth(pixel),
+                          (int)CVPixelBufferGetHeight(pixel),
+                          clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000,
                           capture->user_data);
     }
-
-    CVPixelBufferUnlockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
+    CVPixelBufferUnlockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly);
 }
 
 @end
@@ -220,30 +162,32 @@ capture_t *screen_capture_create(
         ctx->display_id = display_ids[ctx->monitor_index];
     }
 
-    ctx->width = (int)CGDisplayPixelsWide(ctx->display_id);
-    ctx->height = (int)CGDisplayPixelsHigh(ctx->display_id);
-    if (ctx->width <= 0 || ctx->height <= 0) {
+    size_t width = CGDisplayPixelsWide(ctx->display_id);
+    size_t height = CGDisplayPixelsHigh(ctx->display_id);
+    if (width == 0 || height == 0 || width > INT_MAX || height > INT_MAX) {
         free(ctx);
         free(capture);
         return NULL;
     }
-
-    ctx->frame_buffer_size = (size_t)ctx->width * (size_t)ctx->height * 4;
-    ctx->frame_buffer = (uint8_t *)malloc(ctx->frame_buffer_size);
-    if (!ctx->frame_buffer) {
-        free(ctx);
-        free(capture);
-        return NULL;
-    }
+    ctx->width = (int)width;
+    ctx->height = (int)height;
 
     ctx->capture_queue =
         dispatch_queue_create("salts.screen.capture", DISPATCH_QUEUE_SERIAL);
     if (!ctx->capture_queue) {
-        free(ctx->frame_buffer);
         free(ctx);
         free(capture);
         return NULL;
     }
+    ctx->stream_completion = dispatch_semaphore_create(0);
+    if (!ctx->stream_completion) {
+        dispatch_release(ctx->capture_queue);
+        free(ctx);
+        free(capture);
+        return NULL;
+    }
+    dispatch_queue_set_specific(ctx->capture_queue, &screen_queue_key, ctx,
+                                NULL);
 
     return capture;
 }
@@ -251,9 +195,17 @@ capture_t *screen_capture_create(
 void screen_capture_set_callback(capture_t *capture,
                                        video_capture_cb cb,
                                        void *user_data) {
-    if (!capture) return;
-    capture->video_cb = cb;
-    capture->user_data = user_data;
+    if (!capture || capture->type != SALTS_CAPTURE_TYPE_SCREEN) return;
+    screen_ctx_t *ctx = capture->platform_ctx;
+    void (^set_callback)(void) = ^{
+        capture->video_cb = cb;
+        capture->user_data = user_data;
+    };
+    if (dispatch_get_specific(&screen_queue_key) == ctx) {
+        set_callback();
+    } else {
+        dispatch_sync(ctx->capture_queue, set_callback);
+    }
 }
 
 static SCDisplay *find_shareable_display(CGDirectDisplayID display_id) {
@@ -283,9 +235,7 @@ static SCDisplay *find_shareable_display(CGDirectDisplayID display_id) {
                                 }];
 
     dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
-#if !OS_OBJECT_USE_OBJC
     dispatch_release(semaphore);
-#endif
     return selected_display;
 }
 
@@ -317,7 +267,6 @@ int macos_screen_start(capture_t *capture) {
 
     SaltsScreenStreamOutput *output =
         [[SaltsScreenStreamOutput alloc] init];
-    output->ctx = ctx;
 
     SCStream *stream =
         [[SCStream alloc] initWithFilter:filter
@@ -326,8 +275,8 @@ int macos_screen_start(capture_t *capture) {
     [configuration release];
     [filter release];
 
-    if (!stream) {
-        output->ctx = NULL;
+    if (!stream || !output) {
+        [stream release];
         [output release];
         return -1;
     }
@@ -339,42 +288,25 @@ int macos_screen_start(capture_t *capture) {
              sampleHandlerQueue:ctx->capture_queue
                           error:&add_error];
     if (!added || add_error) {
-        output->ctx = NULL;
         [stream release];
         [output release];
         return -1;
     }
 
-    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-    if (!semaphore) {
-        NSError *remove_error = nil;
-        [stream removeStreamOutput:output
-                              type:SCStreamOutputTypeScreen
-                             error:&remove_error];
-        output->ctx = NULL;
-        [stream release];
-        [output release];
-        return -1;
-    }
-
+    dispatch_semaphore_t completion = ctx->stream_completion;
     __block int start_failed = 0;
-    ctx->running = 1;
     [stream startCaptureWithCompletionHandler:^(NSError *error) {
         start_failed = error ? 1 : 0;
-        dispatch_semaphore_signal(semaphore);
+        dispatch_semaphore_signal(completion);
     }];
-    dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
-#if !OS_OBJECT_USE_OBJC
-    dispatch_release(semaphore);
-#endif
+    dispatch_semaphore_wait(completion, DISPATCH_TIME_FOREVER);
 
     if (start_failed) {
-        ctx->running = 0;
         NSError *remove_error = nil;
         [stream removeStreamOutput:output
                               type:SCStreamOutputTypeScreen
                              error:&remove_error];
-        output->ctx = NULL;
+        dispatch_sync(ctx->capture_queue, ^{});
         [stream release];
         [output release];
         return -1;
@@ -382,6 +314,9 @@ int macos_screen_start(capture_t *capture) {
 
     ctx->stream = stream;
     ctx->stream_output = output;
+    dispatch_sync(ctx->capture_queue, ^{
+        output->ctx = ctx;
+    });
     return 0;
 }
 
@@ -389,51 +324,39 @@ void macos_screen_stop(capture_t *capture) {
     if (!capture || !capture->platform_ctx) return;
     screen_ctx_t *ctx = (screen_ctx_t *)capture->platform_ctx;
 
-    ctx->running = 0;
+    if (!ctx->stream) return;
 
-    if (ctx->stream) {
-        dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-        if (semaphore) {
-            [ctx->stream stopCaptureWithCompletionHandler:^(NSError *error) {
-                (void)error;
-                dispatch_semaphore_signal(semaphore);
-            }];
-            dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
-#if !OS_OBJECT_USE_OBJC
-            dispatch_release(semaphore);
-#endif
-        }
-
-        if (ctx->stream_output) {
-            NSError *remove_error = nil;
-            [ctx->stream removeStreamOutput:ctx->stream_output
-                                       type:SCStreamOutputTypeScreen
-                                      error:&remove_error];
-        }
-
-        [ctx->stream release];
-        ctx->stream = nil;
-    }
-
-    if (ctx->stream_output) {
+    /* Detach on the sample queue and wait for any admitted callback to exit. */
+    dispatch_sync(ctx->capture_queue, ^{
         ctx->stream_output->ctx = NULL;
-        [ctx->stream_output release];
-        ctx->stream_output = nil;
-    }
+    });
+
+    dispatch_semaphore_t completion = ctx->stream_completion;
+    [ctx->stream stopCaptureWithCompletionHandler:^(NSError *error) {
+        (void)error;
+        dispatch_semaphore_signal(completion);
+    }];
+    dispatch_semaphore_wait(completion, DISPATCH_TIME_FOREVER);
+
+    [ctx->stream removeStreamOutput:ctx->stream_output
+                               type:SCStreamOutputTypeScreen
+                              error:NULL];
+    dispatch_sync(ctx->capture_queue, ^{});
+    [ctx->stream release];
+    [ctx->stream_output release];
+    ctx->stream = nil;
+    ctx->stream_output = nil;
 }
 
 void macos_screen_destroy(capture_t *capture) {
     if (!capture) return;
+    screen_ctx_t *ctx = capture->platform_ctx;
 
     macos_screen_stop(capture);
-
-    screen_ctx_t *ctx = (screen_ctx_t *)capture->platform_ctx;
-    if (ctx) {
-        free(ctx->frame_buffer);
-        ctx->frame_buffer = NULL;
-        free(ctx);
-    }
-
+    dispatch_release(ctx->stream_completion);
+    dispatch_release(ctx->capture_queue);
+    free(ctx->pixels.data);
+    free(ctx);
     free(capture);
 }
 

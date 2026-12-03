@@ -41,21 +41,21 @@ typedef struct {
  * `capacity_per_bucket` is the initial entry capacity for each priority.
  * 0 means lazy allocation on first push.
  */
-SALTS_C_API bool bucket_priority_queue_init(bucket_priority_queue_t *queue,
+SALTS_API bool bucket_priority_queue_init(bucket_priority_queue_t *queue,
                                           size_t capacity_per_bucket);
 
 /* Releases all memory owned by queue. Safe to call on zero-initialized queue. */
-SALTS_C_API void bucket_priority_queue_destroy(bucket_priority_queue_t *queue);
+SALTS_API void bucket_priority_queue_destroy(bucket_priority_queue_t *queue);
 
 /* Removes all items but keeps allocated memory. */
-SALTS_C_API void bucket_priority_queue_clear(bucket_priority_queue_t *queue);
+SALTS_API void bucket_priority_queue_clear(bucket_priority_queue_t *queue);
 
 /* Ensures each bucket has at least `capacity_per_bucket` entries of capacity. */
-SALTS_C_API bool bucket_priority_queue_reserve(bucket_priority_queue_t *queue,
+SALTS_API bool bucket_priority_queue_reserve(bucket_priority_queue_t *queue,
                                              size_t capacity_per_bucket);
 
 /* FIFO push in selected priority bucket. Returns false on invalid input or OOM. */
-SALTS_C_API bool bucket_priority_queue_push(bucket_priority_queue_t *queue,
+SALTS_API bool bucket_priority_queue_push(bucket_priority_queue_t *queue,
                                           bucket_priority_t priority,
                                           bucket_priority_value_t value);
 
@@ -63,30 +63,30 @@ SALTS_C_API bool bucket_priority_queue_push(bucket_priority_queue_t *queue,
  * Pops highest-priority available item into `out_value`.
  * Returns false when queue is empty or arguments are invalid.
  */
-SALTS_C_API bool bucket_priority_queue_pop(bucket_priority_queue_t *queue,
+SALTS_API bool bucket_priority_queue_pop(bucket_priority_queue_t *queue,
                                          bucket_priority_value_t *out_value);
 
 /*
  * Reads highest-priority available item without removing it.
  * Returns false when queue is empty or arguments are invalid.
  */
-SALTS_C_API bool bucket_priority_queue_peek(const bucket_priority_queue_t *queue,
+SALTS_API bool bucket_priority_queue_peek(const bucket_priority_queue_t *queue,
                                           bucket_priority_value_t *out_value);
 
 /*
  * Pops up to `max_items` values into `out_values`.
  * Returns actual popped count.
  */
-SALTS_C_API size_t bucket_priority_queue_pop_batch(bucket_priority_queue_t *queue,
+SALTS_API size_t bucket_priority_queue_pop_batch(bucket_priority_queue_t *queue,
                                                  size_t max_items,
                                                  bucket_priority_value_t *out_values);
 
 /* Query helpers */
-SALTS_C_API bool bucket_priority_queue_empty(const bucket_priority_queue_t *queue);
-SALTS_C_API size_t bucket_priority_queue_size(const bucket_priority_queue_t *queue);
-SALTS_C_API size_t bucket_priority_queue_size_at(const bucket_priority_queue_t *queue,
+SALTS_API bool bucket_priority_queue_empty(const bucket_priority_queue_t *queue);
+SALTS_API size_t bucket_priority_queue_size(const bucket_priority_queue_t *queue);
+SALTS_API size_t bucket_priority_queue_size_at(const bucket_priority_queue_t *queue,
                                                bucket_priority_t priority);
-SALTS_C_API size_t bucket_priority_queue_capacity_at(const bucket_priority_queue_t *queue,
+SALTS_API size_t bucket_priority_queue_capacity_at(const bucket_priority_queue_t *queue,
                                                    bucket_priority_t priority);
 
 #ifdef __cplusplus

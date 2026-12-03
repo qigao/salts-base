@@ -44,10 +44,15 @@ suite("capture Android audio device identity") {
     audio_capture_config_t config = {48000, 1, 32, 20};
     check_null(audio_capture_create(NULL, &config));
   }
+
+  it("rejects a stereo PCM period larger than the bounded queue accepts") {
+    audio_capture_config_t config = {48000, 2, 16, INT32_MAX};
+    check_null(audio_capture_create(NULL, &config));
+  }
 }
 
 suite("capture Android lifecycle") {
-  it("starts the native screen lifecycle before Java produces frames") {
+  it("restarts the native screen lifecycle before Java produces frames") {
     screen_capture_config_t config = {0, 30, 1, 0};
     capture_t *capture = screen_capture_create(&config);
     uint64_t frame_count = UINT64_MAX;
@@ -72,6 +77,10 @@ suite("capture Android lifecycle") {
                     capture, &frame_count),
                 SALTS_CAPTURE_OK);
     check_equal(frame_count, 0);
+    check_equal(capture_start(capture), SALTS_CAPTURE_OK);
+    check_equal(capture_get_state(capture), SALTS_CAPTURE_STATE_RUNNING);
+    capture_stop(capture);
+    check_equal(capture_get_state(capture), SALTS_CAPTURE_STATE_STOPPED);
     capture_destroy(capture);
   }
 }

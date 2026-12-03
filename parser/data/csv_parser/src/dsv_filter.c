@@ -9,7 +9,9 @@
 
 typedef struct {
     char *name;
+    size_t name_len;
     char *raw_name;
+    size_t raw_name_len;
     enum { COL_UNUSED = 0, COL_NUMBER, COL_STRING, COL_DYNAMIC } type;
     size_t index;
 } dsv_col_t;
@@ -448,12 +450,11 @@ static int eval_num(dsv_op_t op, double lhs, double rhs) {
 }
 
 static int eval_str(dsv_op_t op, vstr lhs, const char *rhs, size_t rhs_len) {
-    int c;
     if (!lhs.data) lhs = vstr_from_buf("", 0);
-    c = cmp_bytes(lhs.data, lhs.len, rhs, rhs_len);
+    if (op == DSV_OP_EQ) return lhs.len == rhs_len && (lhs.len == 0 || memcmp(lhs.data, rhs, lhs.len) == 0);
+    if (op == DSV_OP_NE) return lhs.len != rhs_len || (lhs.len > 0 && memcmp(lhs.data, rhs, lhs.len) != 0);
+    int c = cmp_bytes(lhs.data, lhs.len, rhs, rhs_len);
     switch (op) {
-        case DSV_OP_EQ: return c == 0;
-        case DSV_OP_NE: return c != 0;
         case DSV_OP_GT: return c > 0;
         case DSV_OP_GE: return c >= 0;
         case DSV_OP_LT: return c < 0;
@@ -467,8 +468,8 @@ static int find_col(const dsv_filter_t *filter, const char *name, size_t len) {
     for (i = 0; i < filter->col_count; i++) {
         const dsv_col_t *c = &filter->cols[i];
         if (c->type == COL_UNUSED) continue;
-        if (c->name && strlen(c->name) == len && memcmp(c->name, name, len) == 0) return (int)i;
-        if (c->raw_name && strlen(c->raw_name) == len && memcmp(c->raw_name, name, len) == 0) return (int)i;
+        if (c->name && c->name_len == len && memcmp(c->name, name, len) == 0) return (int)i;
+        if (c->raw_name && c->raw_name_len == len && memcmp(c->raw_name, name, len) == 0) return (int)i;
     }
     return -1;
 }
@@ -962,20 +963,18 @@ typedef struct {
 
 static void dsv_qvm_make_invalid(void *opaque, qvm_value_t *out) {
     (void)opaque;
-    memset(out, 0, sizeof(*out));
     out->type = DSV_QVM_INVALID;
+    out->num = 0;
 }
 
 static void dsv_qvm_make_bool(void *opaque, int value, qvm_value_t *out) {
     (void)opaque;
-    memset(out, 0, sizeof(*out));
     out->type = DSV_QVM_BOOL;
     out->num = value ? 1 : 0;
 }
 
 static void dsv_qvm_make_number(void *opaque, double value, qvm_value_t *out) {
     (void)opaque;
-    memset(out, 0, sizeof(*out));
     out->type = DSV_QVM_NUMBER;
     out->number = value;
 }
@@ -983,10 +982,22 @@ static void dsv_qvm_make_number(void *opaque, double value, qvm_value_t *out) {
 static void dsv_qvm_make_string(void *opaque, const char *value, size_t len,
                                 qvm_value_t *out) {
     (void)opaque;
-    memset(out, 0, sizeof(*out));
     out->type = DSV_QVM_STRING;
     out->str = value ? value : "";
     out->length = value ? len : 0;
+}
+
+static inline double dsv_ctx_number_at(const dsv_qvm_ctx_t *ctx, size_t col_idx) {
+    if (ctx->fields)
+        return dsv_value_double_at(ctx->fields, ctx->field_count, col_idx);
+    vstr v = csv_get_v(ctx->filter->doc, ctx->row_index, col_idx);
+    return dsv_fast_atof(v.data, v.len);
+}
+
+static inline vstr dsv_ctx_string_at(const dsv_qvm_ctx_t *ctx, size_t col_idx) {
+    if (ctx->fields)
+        return dsv_value_at(ctx->fields, ctx->field_count, col_idx);
+    return csv_get_v(ctx->filter->doc, ctx->row_index, col_idx);
 }
 
 static int dsv_qvm_resolve_value(const dsv_qvm_ctx_t *ctx, uint32_t operand,
@@ -998,18 +1009,9 @@ static int dsv_qvm_resolve_value(const dsv_qvm_ctx_t *ctx, uint32_t operand,
     switch (op->kind) {
         case DSV_OPERAND_COLUMN:
             if (op->as_number) {
-                double value;
-                if (ctx->fields)
-                    value = dsv_value_double_at(ctx->fields, ctx->field_count, op->col_idx);
-                else
-                    value = csv_get_double(filter->doc, ctx->row_index, op->col_idx, 0.0);
-                dsv_qvm_make_number(NULL, value, out);
+                dsv_qvm_make_number(NULL, dsv_ctx_number_at(ctx, op->col_idx), out);
             } else {
-                vstr value;
-                if (ctx->fields)
-                    value = dsv_value_at(ctx->fields, ctx->field_count, op->col_idx);
-                else
-                    value = csv_get_v(filter->doc, ctx->row_index, op->col_idx);
+                vstr value = dsv_ctx_string_at(ctx, op->col_idx);
                 dsv_qvm_make_string(NULL, value.data, value.len, out);
             }
             return 1;
@@ -1100,11 +1102,35 @@ static int dsv_qvm_unary(void *opaque, qvm_opcode_t op, const qvm_value_t *input
 static int dsv_qvm_leaf(void *opaque, qvm_opcode_t op, uint32_t arg,
                         uint32_t src1, uint32_t src2, qvm_value_t *out) {
     const dsv_qvm_ctx_t *ctx = (const dsv_qvm_ctx_t *)opaque;
+    const dsv_filter_t *filter;
+    if (!ctx || !ctx->filter) return 0;
+    filter = ctx->filter;
+    if (src1 >= filter->operand_count || src2 >= filter->operand_count) return 0;
+
+    const dsv_operand_t *lhs_op = &filter->operands[src1];
+    const dsv_operand_t *rhs_op = &filter->operands[src2];
+
+    if (op == QVM_OP_CMP_LEAF_NUMBER) {
+        if (lhs_op->kind == DSV_OPERAND_COLUMN && lhs_op->as_number &&
+            rhs_op->kind == DSV_OPERAND_NUMBER) {
+            double lhs_val = dsv_ctx_number_at(ctx, lhs_op->col_idx);
+            dsv_qvm_make_bool(NULL, eval_num((dsv_op_t)arg, lhs_val, rhs_op->num), out);
+            return 1;
+        }
+    } else if (op == QVM_OP_CMP_LEAF_STRING) {
+        if (lhs_op->kind == DSV_OPERAND_COLUMN && !lhs_op->as_number &&
+            rhs_op->kind == DSV_OPERAND_STRING) {
+            vstr lhs_val = dsv_ctx_string_at(ctx, lhs_op->col_idx);
+            dsv_qvm_make_bool(NULL, eval_str((dsv_op_t)arg, lhs_val, rhs_op->str, rhs_op->str_len), out);
+            return 1;
+        }
+    } else {
+        return 0;
+    }
+
     qvm_value_t lhs;
     qvm_value_t rhs;
     int result;
-    if (!ctx || (op != QVM_OP_CMP_LEAF_NUMBER && op != QVM_OP_CMP_LEAF_STRING))
-        return 0;
     if (!dsv_qvm_resolve_value(ctx, src1, &lhs)) return 0;
     if (!dsv_qvm_resolve_value(ctx, src2, &rhs)) return 0;
     if (op == QVM_OP_CMP_LEAF_NUMBER) {
@@ -1146,21 +1172,25 @@ dsv_filter_t *dsv_filter_create(const csv_doc_t *doc, size_t header_row_index) {
     }
 
     for (size_t i = 0; i < f->col_count; ++i) {
-        const char *raw_name = csv_get(doc, header_row_index, i);
-        if (!raw_name) raw_name = "";
+        vstr hv = csv_get_v(doc, header_row_index, i);
+        const char *raw_name = hv.data ? hv.data : "";
+        size_t name_len = hv.data ? hv.len : 0;
 
-        size_t name_len = strlen(raw_name);
         f->cols[i].raw_name = dsv_strndup(raw_name, name_len);
+        f->cols[i].raw_name_len = name_len;
         f->cols[i].index = i;
         if (dsv_ends_with(raw_name, "_n")) {
             f->cols[i].type = COL_NUMBER;
             f->cols[i].name = dsv_strndup(raw_name, name_len - 2);
+            f->cols[i].name_len = name_len - 2;
         } else if (dsv_ends_with(raw_name, "_s")) {
             f->cols[i].type = COL_STRING;
             f->cols[i].name = dsv_strndup(raw_name, name_len - 2);
+            f->cols[i].name_len = name_len - 2;
         } else {
             f->cols[i].type = COL_DYNAMIC;
             f->cols[i].name = dsv_strndup(raw_name, name_len);
+            f->cols[i].name_len = name_len;
         }
     }
 
@@ -1421,47 +1451,51 @@ void dsv_filter_set_output_delimiter(dsv_filter_t *filter, char delimiter) {
     if (filter) filter->output_delim = delimiter;
 }
 
-static int dsv_field_needs_quote(vstr value, char delimiter) {
-    size_t i;
-    if (!value.data) return 0;
-    for (i = 0; i < value.len; i++) {
+static int dsv_measure_field(vstr value, char delimiter, size_t *out_quotes) {
+    size_t quotes = 0;
+    int needs_quote = 0;
+    if (!value.data) {
+        *out_quotes = 0;
+        return 0;
+    }
+    for (size_t i = 0; i < value.len; i++) {
         char ch = value.data[i];
-        if (ch == delimiter || ch == '"' || ch == '\r' || ch == '\n') return 1;
+        if (ch == '"') {
+            needs_quote = 1;
+            ++quotes;
+        } else if (ch == delimiter || ch == '\r' || ch == '\n') {
+            needs_quote = 1;
+        }
     }
-    return 0;
+    *out_quotes = quotes;
+    return needs_quote;
 }
 
-static size_t dsv_rendered_field_len(vstr value, char delimiter) {
-    size_t i;
-    size_t len = value.len;
-    if (!dsv_field_needs_quote(value, delimiter)) return len;
-    len = 2;
-    for (i = 0; i < value.len; i++) len += value.data[i] == '"' ? 2 : 1;
-    return len;
-}
-
-static void dsv_render_field(char *dst, size_t *offset, vstr value, char delimiter) {
-    size_t i;
-    int quote = dsv_field_needs_quote(value, delimiter);
-    if (!value.data) value = vstr_from_buf("", 0);
-    if (quote) dst[(*offset)++] = '"';
-    for (i = 0; i < value.len; i++) {
-        if (quote && value.data[i] == '"') dst[(*offset)++] = '"';
-        dst[(*offset)++] = value.data[i];
+static void dsv_render_quoted_field(char *dst, size_t *offset, vstr value) {
+    size_t pos = *offset;
+    dst[pos++] = '"';
+    for (size_t i = 0; i < value.len; i++) {
+        if (value.data[i] == '"') dst[pos++] = '"';
+        dst[pos++] = value.data[i];
     }
-    if (quote) dst[(*offset)++] = '"';
+    dst[pos++] = '"';
+    *offset = pos;
 }
 
 static int dsv_render_values(const dsv_filter_t *filter, const vstr *fields,
                              size_t field_count, tstr *buffer) {
     size_t total = 0;
     size_t col;
+    uint64_t quote_mask = 0;
     tstr next;
 
     for (col = 0; col < filter->col_count; ++col) {
         vstr value = dsv_value_at(fields, field_count, col);
-        size_t field_len = dsv_rendered_field_len(value, filter->output_delim);
-        size_t separator_len = col > 0 ? 1 : 0;
+        size_t quotes = 0;
+        int quote = dsv_measure_field(value, filter->output_delim, &quotes);
+        size_t field_len = quote ? (2U + value.len + quotes) : value.len;
+        size_t separator_len = col > 0 ? 1U : 0U;
+        if (quote && col < 64U) quote_mask |= (UINT64_C(1) << col);
         if (field_len > (size_t)-1 - separator_len ||
             total > (size_t)-1 - separator_len - field_len) {
             return 0;
@@ -1474,11 +1508,24 @@ static int dsv_render_values(const dsv_filter_t *filter, const vstr *fields,
     *buffer = next;
 
     {
+        char *dst = *buffer;
         size_t offset = 0;
         for (col = 0; col < filter->col_count; ++col) {
             vstr value = dsv_value_at(fields, field_count, col);
-            if (col > 0) (*buffer)[offset++] = filter->output_delim;
-            dsv_render_field(*buffer, &offset, value, filter->output_delim);
+            if (col > 0) dst[offset++] = filter->output_delim;
+            int quote;
+            if (col < 64U) {
+                quote = (quote_mask & (UINT64_C(1) << col)) != 0;
+            } else {
+                size_t dummy = 0;
+                quote = dsv_measure_field(value, filter->output_delim, &dummy);
+            }
+            if (quote) {
+                dsv_render_quoted_field(dst, &offset, value);
+            } else if (value.len > 0 && value.data) {
+                memcpy(dst + offset, value.data, value.len);
+                offset += value.len;
+            }
         }
         if (!tstr_set_len_checked(*buffer, offset)) return 0;
     }
@@ -1492,6 +1539,11 @@ static int dsv_filter_check_row_native(dsv_filter_t *filter, size_t row_index) {
     if (row_index >= csv_row_count(filter->doc)) return -1;
 
     for (i = 0; i < filter->clause_count; i++) {
+        if (i > 0) {
+            dsv_join_t join = filter->joins[i - 1];
+            if (join == DSV_JOIN_AND && !result) continue;
+            if (join == DSV_JOIN_OR && result) continue;
+        }
         dsv_clause_t *c = &filter->clauses[i];
         int clause_ok;
 
@@ -1505,14 +1557,7 @@ static int dsv_filter_check_row_native(dsv_filter_t *filter, size_t row_index) {
             }
             clause_ok = eval_num(c->op, lhs, c->rhs_num);
         }
-
-        if (i == 0) {
-            result = clause_ok;
-        } else if (filter->joins[i - 1] == DSV_JOIN_AND) {
-            result = result && clause_ok;
-        } else {
-            result = result || clause_ok;
-        }
+        result = clause_ok;
     }
 
     return result ? 1 : 0;
@@ -1524,6 +1569,11 @@ static int dsv_filter_check_values_native(dsv_filter_t *filter, const vstr *fiel
     if (!filter || !filter->compiled || !fields) return -1;
 
     for (i = 0; i < filter->clause_count; i++) {
+        if (i > 0) {
+            dsv_join_t join = filter->joins[i - 1];
+            if (join == DSV_JOIN_AND && !result) continue;
+            if (join == DSV_JOIN_OR && result) continue;
+        }
         dsv_clause_t *c = &filter->clauses[i];
         int clause_ok;
 
@@ -1537,14 +1587,7 @@ static int dsv_filter_check_values_native(dsv_filter_t *filter, const vstr *fiel
             }
             clause_ok = eval_num(c->op, lhs, c->rhs_num);
         }
-
-        if (i == 0) {
-            result = clause_ok;
-        } else if (filter->joins[i - 1] == DSV_JOIN_AND) {
-            result = result && clause_ok;
-        } else {
-            result = result || clause_ok;
-        }
+        result = clause_ok;
     }
 
     return result ? 1 : 0;
@@ -1565,15 +1608,17 @@ static int dsv_qvm_run(dsv_filter_t *filter, dsv_qvm_ctx_t *ctx,
 }
 
 int dsv_filter_check_row(dsv_filter_t *filter, size_t row_index) {
-    dsv_qvm_ctx_t ctx;
-    qvm_value_t result;
     if (!filter || !filter->compiled) return -1;
     if (row_index >= csv_row_count(filter->doc)) return -1;
     if (!filter->qvm_ready || !filter->expr_vm)
         return dsv_filter_check_row_native(filter, row_index);
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.filter = filter;
-    ctx.row_index = row_index;
+    dsv_qvm_ctx_t ctx = {
+        .filter = filter,
+        .fields = NULL,
+        .field_count = 0,
+        .row_index = row_index,
+    };
+    qvm_value_t result;
     if (!dsv_qvm_run(filter, &ctx, &result)) {
         set_error(filter, "filter evaluation failed");
         return -1;
@@ -1583,15 +1628,16 @@ int dsv_filter_check_row(dsv_filter_t *filter, size_t row_index) {
 
 int dsv_filter_check_values(dsv_filter_t *filter, const vstr *fields,
                             size_t field_count) {
-    dsv_qvm_ctx_t ctx;
-    qvm_value_t result;
     if (!filter || !filter->compiled || !fields) return -1;
     if (!filter->qvm_ready || !filter->expr_vm)
         return dsv_filter_check_values_native(filter, fields, field_count);
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.filter = filter;
-    ctx.fields = fields;
-    ctx.field_count = field_count;
+    dsv_qvm_ctx_t ctx = {
+        .filter = filter,
+        .fields = fields,
+        .field_count = field_count,
+        .row_index = 0,
+    };
+    qvm_value_t result;
     if (!dsv_qvm_run(filter, &ctx, &result)) {
         set_error(filter, "filter evaluation failed");
         return -1;

@@ -149,10 +149,10 @@ typedef enum {
   SALTS_SINK_OWNED = 1
 } sink_ownership_t;
 
-SALTS_C_API int sink_set_min_level(log_sink_t *sink, log_level_t level);
-SALTS_C_API log_level_t sink_get_min_level(const log_sink_t *sink);
-SALTS_C_API int sink_set_user_data(log_sink_t *sink, void *user_data);
-SALTS_C_API void *sink_get_user_data(const log_sink_t *sink);
+SALTS_API int sink_set_min_level(log_sink_t *sink, log_level_t level);
+SALTS_API log_level_t sink_get_min_level(const log_sink_t *sink);
+SALTS_API int sink_set_user_data(log_sink_t *sink, void *user_data);
+SALTS_API void *sink_get_user_data(const log_sink_t *sink);
 
 // =============================================================================
 // Built-in Sinks
@@ -217,11 +217,6 @@ typedef struct {
   const char *pattern; // Format pattern (default: "[{time}] [{level}] {message}")
 } file_sink_opts_t;
 
-/**
- * @brief Callback sink - custom log handling
- */
-typedef void (*log_callback_fn)(const log_entry_t *entry, void *user_data);
-
 typedef struct {
   sink_custom_write_fn write;
   sink_custom_flush_fn flush;
@@ -232,25 +227,19 @@ typedef struct {
 /**
  * @brief Create console sink (stdout/stderr with optional colors)
  */
-SALTS_C_API log_sink_t *sink_console_create(const console_sink_opts_t *opts);
+SALTS_API log_sink_t *sink_console_create(const console_sink_opts_t *opts);
 
 /**
  * @brief Create file sink with optional rotation
  *
- * Uses fs_pwrite for atomic append operations without mutex locks
+ * Uses fs_pwrite for atomic positional writes without mutex locks
  * on the POSIX write path. Windows uses serialized positional I/O behind
  * fs_pwrite to preserve the same offset semantics with CRT file handles.
- * Rotation is protected by mutex but happens rarely.
+ * Rotation is protected by rwlock.
  *
  * Best for: All file logging scenarios, especially high-concurrency
  */
-SALTS_C_API log_sink_t *sink_file_create(const file_sink_opts_t *opts);
-
-/**
- * @brief Create callback sink for custom handling
- */
-SALTS_C_API log_sink_t *sink_callback_create(log_callback_fn callback,
-                                                       void *user_data);
+SALTS_API log_sink_t *sink_file_create(const file_sink_opts_t *opts);
 
 /**
  * @brief Create an opaque custom sink with optional flush/destroy callbacks.
@@ -258,7 +247,7 @@ SALTS_C_API log_sink_t *sink_callback_create(log_callback_fn callback,
  * Ownership of opts->user_data remains with the returned sink only after this
  * function succeeds. On failure, the caller still owns opts->user_data.
  */
-SALTS_C_API log_sink_t *sink_custom_create(const sink_custom_opts_t *opts);
+SALTS_API log_sink_t *sink_custom_create(const sink_custom_opts_t *opts);
 
 typedef struct {
   log_level_t min_level;
@@ -277,7 +266,7 @@ typedef struct {
  * SALTS_SINK_FILTER_OPTS_DEFAULT before overriding selected fields.
  * Ownership of inner is transferred only after this function succeeds.
  */
-SALTS_C_API log_sink_t *sink_filter_create(log_sink_t *inner,
+SALTS_API log_sink_t *sink_filter_create(log_sink_t *inner,
                                                      sink_ownership_t ownership,
                                                      const sink_filter_opts_t *opts);
 
@@ -288,7 +277,7 @@ SALTS_C_API log_sink_t *sink_filter_create(log_sink_t *inner,
  * stack buffer valid only for the duration of the inner write call.
  * Ownership of inner is transferred only after this function succeeds.
  */
-SALTS_C_API log_sink_t *sink_format_create(log_sink_t *inner,
+SALTS_API log_sink_t *sink_format_create(log_sink_t *inner,
                                                      sink_ownership_t ownership,
                                                      const char *pattern);
 
@@ -306,19 +295,19 @@ typedef struct {
  * is SALTS_SINK_OWNED, destroying the decorator also destroys inner.
  * Ownership of inner is transferred only after this function succeeds.
  */
-SALTS_C_API log_sink_t *sink_metrics_create(log_sink_t *inner,
+SALTS_API log_sink_t *sink_metrics_create(log_sink_t *inner,
                                                       sink_ownership_t ownership);
 
 /**
  * @brief Read metrics from a sink created by sink_metrics_create.
  * @return 0 on success, -1 if sink is not a metrics decorator or args are invalid.
  */
-SALTS_C_API int sink_metrics_snapshot(log_sink_t *sink, sink_metrics_t *out);
+SALTS_API int sink_metrics_snapshot(log_sink_t *sink, sink_metrics_t *out);
 
 /**
  * @brief Destroy a sink
  */
-SALTS_C_API void sink_destroy(log_sink_t *sink);
+SALTS_API void sink_destroy(log_sink_t *sink);
 
 // =============================================================================
 // Logger
@@ -338,12 +327,12 @@ typedef struct {
 /**
  * @brief Create logger with configuration
  */
-SALTS_C_API tlog_t *tlog_create(const tlog_config_t *config);
+SALTS_API tlog_t *tlog_create(const tlog_config_t *config);
 
 /**
  * @brief Destroy logger and all attached sinks
  */
-SALTS_C_API void tlog_destroy(tlog_t *logger);
+SALTS_API void tlog_destroy(tlog_t *logger);
 
 /**
  * @brief Add sink to logger and transfer ownership
@@ -357,8 +346,8 @@ SALTS_C_API void tlog_destroy(tlog_t *logger);
  * - On FAILURE (returns -1): Caller retains ownership. MUST call sink_destroy(sink)
  *                           to avoid memory leak.
  * 
- * THREAD SAFETY: NOT thread-safe. Do not call concurrently with other tlog_*
- *                functions on the same logger.
+ * THREAD SAFETY: Thread-safe with respect to logging and other sink operations
+ *                on a live logger; synchronize against tlog_destroy(logger).
  * 
  * CORRECT USAGE:
  *   log_sink_t *sink = sink_console_create(NULL);
@@ -393,7 +382,7 @@ SALTS_C_API void tlog_destroy(tlog_t *logger);
  *   }
  *   // Both sinks now owned by logger
  */
-SALTS_C_API int tlog_add_sink(tlog_t *logger, log_sink_t *sink);
+SALTS_API int tlog_add_sink(tlog_t *logger, log_sink_t *sink);
 
 /**
  * @brief Remove sink from logger without destroying it
@@ -401,12 +390,12 @@ SALTS_C_API int tlog_add_sink(tlog_t *logger, log_sink_t *sink);
  * Call tlog_flush(logger) before removing when logs already published before
  * removal must still be delivered to this sink.
  */
-SALTS_C_API void tlog_remove_sink(tlog_t *logger, log_sink_t *sink);
+SALTS_API void tlog_remove_sink(tlog_t *logger, log_sink_t *sink);
 
 /**
  * @brief Flush all sinks (blocks until async queue is drained)
  */
-SALTS_C_API void tlog_flush(tlog_t *logger);
+SALTS_API void tlog_flush(tlog_t *logger);
 
 // =============================================================================
 // Logging Functions
@@ -415,13 +404,13 @@ SALTS_C_API void tlog_flush(tlog_t *logger);
 /**
  * @brief Log a pre-formatted string directly
  */
-SALTS_C_API void log_str(tlog_t *logger, log_level_t level, vstr component,
+SALTS_API void log_str(tlog_t *logger, log_level_t level, vstr component,
                              vstr file, int line, vstr message);
 
 /**
  * @brief Log a message using typed arguments (auto-detects types for {})
  */
-SALTS_C_API void log_typed(tlog_t *logger, log_level_t level,
+SALTS_API void log_typed(tlog_t *logger, log_level_t level,
                                vstr component, vstr file, int line, vstr pattern,
                                const fmt_arg_t *args, size_t arg_count);
 
@@ -433,13 +422,8 @@ SALTS_C_API void log_typed(tlog_t *logger, log_level_t level,
  * @brief Set logger minimum level.
  * @return 0 on success, -1 if logger is NULL or level is invalid.
  */
-SALTS_C_API int tlog_set_level_ex(tlog_t *logger, log_level_t level);
-
-/**
- * @brief Backward-compatible level setter. Invalid inputs are ignored.
- */
-SALTS_C_API void tlog_set_level(tlog_t *logger, log_level_t level);
-SALTS_C_API log_level_t tlog_get_level(const tlog_t *logger);
+SALTS_API int tlog_set_level_ex(tlog_t *logger, log_level_t level);
+SALTS_API log_level_t tlog_get_level(const tlog_t *logger);
 
 // =============================================================================
 // Default Logger
@@ -451,9 +435,9 @@ SALTS_C_API log_level_t tlog_get_level(const tlog_t *logger);
  * installed logger alive while any thread may log through the default and
  * must quiesce those callers before replacing and destroying that logger.
  */
-SALTS_C_API void tlog_set_default(tlog_t *logger);
-SALTS_C_API tlog_t *tlog_get_default(void);
-SALTS_C_API tlog_t *tlog_peek_default(void);
+SALTS_API void tlog_set_default(tlog_t *logger);
+SALTS_API tlog_t *tlog_get_default(void);
+SALTS_API tlog_t *tlog_peek_default(void);
 
 // =============================================================================
 // Statistics (for monitoring)
@@ -462,24 +446,24 @@ SALTS_C_API tlog_t *tlog_peek_default(void);
 /**
  * @brief Get total logs written
  */
-SALTS_C_API uint64_t tlog_get_written(const tlog_t *logger);
+SALTS_API uint64_t tlog_get_written(const tlog_t *logger);
 
 /**
  * @brief Get total logs dropped (on async payload allocation failure or re-entrant overflow)
  */
-SALTS_C_API uint64_t tlog_get_dropped(const tlog_t *logger);
+SALTS_API uint64_t tlog_get_dropped(const tlog_t *logger);
 
 /**
  * @brief Get current async queue size
  */
-SALTS_C_API int tlog_get_queue_size(const tlog_t *logger);
+SALTS_API int tlog_get_queue_size(const tlog_t *logger);
 
 // =============================================================================
 // Utility Functions
 // =============================================================================
 
-SALTS_C_API const char *log_level_name(log_level_t level);
-SALTS_C_API log_level_t log_level_from_name(const char *name);
+SALTS_API const char *log_level_name(log_level_t level);
+SALTS_API log_level_t log_level_from_name(const char *name);
 
 #ifdef __cplusplus
 }

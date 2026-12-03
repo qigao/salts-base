@@ -216,6 +216,7 @@ static void test_parse_and_query(const char *json_str, size_t json_len, int iter
 
     json_free(obj);
   }
+  (void)total_queries;
 
   double elapsed = get_time_ms() - start;
   double ops_per_sec = iterations / (elapsed / 1000.0);

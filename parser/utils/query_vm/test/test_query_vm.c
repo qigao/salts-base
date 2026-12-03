@@ -113,7 +113,17 @@ static int test_leaf(void *ctx, qvm_opcode_t op, uint32_t arg,
                      uint32_t src1, uint32_t src2, qvm_value_t *out) {
   test_backend_t *backend = ctx;
   backend->leaf_count++;
-  if (op != QVM_OP_CMP_LEAF_NUMBER || src1 >= 4 || src2 >= 4) return 0;
+  if (src1 >= 4 || src2 >= 4) return 0;
+  if (op == QVM_OP_MATCH_LEAF || op == QVM_OP_MATCH_FULL_LEAF ||
+      op == QVM_OP_CONTAINS_LEAF || op == QVM_OP_CONTAINS_CI_LEAF) {
+    memset(out, 0, sizeof(*out));
+    out->type = TEST_BOOL;
+    out->boolean = (backend->operands[src1].type == TEST_STRING &&
+                    backend->operands[src2].type == TEST_STRING &&
+                    backend->operands[src1].length >= backend->operands[src2].length);
+    return 1;
+  }
+  if (op != QVM_OP_CMP_LEAF_NUMBER) return 0;
   return test_binary(ctx, QVM_OP_CMP, arg, &backend->operands[src1],
                      &backend->operands[src2], out);
 }
@@ -503,8 +513,38 @@ suite("query vm") {
       check_equal(qvm_opcode_name(QVM_OP_NOT), "NOT");
       check_equal(qvm_opcode_name(QVM_OP_BAND), "BAND");
       check_equal(qvm_opcode_name(QVM_OP_SELECT), "SELECT");
+      check_equal(qvm_opcode_name(QVM_OP_MATCH_LEAF), "MATCH_LEAF");
+      check_equal(qvm_opcode_name(QVM_OP_MATCH_FULL_LEAF), "MATCH_FULL_LEAF");
+      check_equal(qvm_opcode_name(QVM_OP_CONTAINS_LEAF), "CONTAINS_LEAF");
+      check_equal(qvm_opcode_name(QVM_OP_CONTAINS_CI_LEAF), "CONTAINS_CI_LEAF");
       check_equal(qvm_opcode_name((qvm_opcode_t)QVM_OP_COUNT_VALUE),
                    "UNKNOWN");
+
+      {
+        qvm_instruction_t leaf_ok[] = {
+            {QVM_OP_MATCH_LEAF, 0, 0, 0, 0, 1},
+        };
+        qvm_instruction_t leaf_bad_regex[] = {
+            {QVM_OP_MATCH_LEAF, 0, 0, 2, 0, 1},
+        };
+        test_backend_t backend = {0};
+        qvm_exec_ops_t ops = test_ops();
+        qvm_value_t out;
+        backend.operands[0].type = TEST_STRING;
+        backend.operands[0].str = "item-001";
+        backend.operands[0].length = 8;
+        backend.operands[1].type = TEST_STRING;
+        backend.operands[1].str = "item";
+        backend.operands[1].length = 4;
+        check_equal(qvm_verify_slice(leaf_ok, 1, 0, 1, 1, 2, 1, NULL),
+                     QVM_STATUS_OK);
+        check_equal(qvm_verify_slice(leaf_bad_regex, 1, 0, 1, 1, 2, 1, NULL),
+                     QVM_STATUS_INVALID_PROGRAM);
+        check_equal(qvm_execute(leaf_ok, 1, 0, 1, &ops, &backend, NULL, &out),
+                     QVM_STATUS_OK);
+        check_true(out.boolean);
+        check_equal(backend.leaf_count, 1);
+      }
     }
   }
 }

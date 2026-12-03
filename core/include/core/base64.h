@@ -46,16 +46,16 @@ typedef struct {
 
 /* Original owned result ABI: successful allocations must be freed with free().
  * CSPRNG and cryptography are NOT implemented by this encoding module. */
-SALTS_C_API tn_base64_string_result_t tn_base64_encode_ex(const uint8_t *data,
+SALTS_API tn_base64_string_result_t tn_base64_encode_ex(const uint8_t *data,
                                                             size_t len);
-SALTS_C_API tn_base64_error_t tn_base64_encode_buf_ex(const uint8_t *data,
+SALTS_API tn_base64_error_t tn_base64_encode_buf_ex(const uint8_t *data,
                                                       size_t len, char *out,
                                                       size_t out_cap);
-SALTS_C_API tn_base64_bytes_result_t tn_base64_decode_ex(const char *input);
-SALTS_C_API int tn_base64_encode(const uint8_t *data, size_t len, char **output);
-SALTS_C_API int tn_base64_encode_buf(const uint8_t *data, size_t len,
+SALTS_API tn_base64_bytes_result_t tn_base64_decode_ex(const char *input);
+SALTS_API int tn_base64_encode(const uint8_t *data, size_t len, char **output);
+SALTS_API int tn_base64_encode_buf(const uint8_t *data, size_t len,
                                      char *out, size_t out_cap);
-SALTS_C_API int tn_base64_decode(const char *input, uint8_t **output,
+SALTS_API int tn_base64_decode(const char *input, uint8_t **output,
                                  size_t *output_len);
 
 /* Counted, strict RFC 4648 Base64 for MIME/SMTP/websocket and binary fields.
@@ -65,7 +65,7 @@ SALTS_C_API int tn_base64_decode(const char *input, uint8_t **output,
  * after full validation; written must be non-NULL in every case.
  * Non-NULL output must hold exactly the decoded count; no NUL is appended.
  * Does not allocate or own either buffer. Overlapping ranges are forbidden. */
-SALTS_C_API tn_base64_error_t tn_base64_decode_buf_ex(const char *input,
+SALTS_API tn_base64_error_t tn_base64_decode_buf_ex(const char *input,
                                                        size_t input_len,
                                                        uint8_t *output,
                                                        size_t output_capacity,

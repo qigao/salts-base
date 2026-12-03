@@ -2,7 +2,7 @@
 #include "native_io_internal.h"
 
 #include <threads/threads.h>
-#include <salts/coro_executor.h>
+#include <coro/coro_executor.h>
 
 #include <limits.h>
 #include <stdatomic.h>

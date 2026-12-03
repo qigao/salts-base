@@ -210,18 +210,17 @@ int fs_watch_backend_open(fs_watch_impl *impl,
     return SALTS_OK;
 }
 
+static void watch_macos_noop(void *user) {
+    (void)user;
+}
+
 void fs_watch_backend_request_close(fs_watch_impl *impl) {
     fs_watch_macos *backend =
         (fs_watch_macos *)fs_watch_backend_get(impl);
     if (backend == NULL)
         return;
-    if (dispatch_get_specific(&watch_macos_queue_key) != NULL) {
-        dispatch_async_f(backend->queue, backend,
-                         watch_macos_stop_and_mark_done);
-        return;
-    }
-    dispatch_sync_f(backend->queue, backend,
-                    watch_macos_stop_and_mark_done);
+    dispatch_async_f(backend->queue, backend,
+                     watch_macos_stop_and_mark_done);
 }
 
 int fs_watch_backend_destroy(fs_watch_impl *impl) {
@@ -229,6 +228,8 @@ int fs_watch_backend_destroy(fs_watch_impl *impl) {
         (fs_watch_macos *)fs_watch_backend_get(impl);
     if (backend == NULL)
         return SALTS_EINVAL;
+    if (dispatch_get_specific(&watch_macos_queue_key) == NULL)
+        dispatch_sync_f(backend->queue, NULL, watch_macos_noop);
     FSEventStreamRelease(backend->stream);
     dispatch_release(backend->queue);
     free(backend->root);

@@ -12,11 +12,15 @@
 #include "miniaudio.h"
 
 #include <capture.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#if defined(__APPLE__) && defined(__MACH__)
+#include <pthread.h>
+#endif
 
 /* =============================================================================
  * Context Structure
@@ -36,14 +40,19 @@ typedef struct {
      * miniaudio callback concurrently with start/stop writes. This private
      * atomic does not change the published capture_t ABI. */
     atomic_bool callback_admitted;
+#if defined(__APPLE__) && defined(__MACH__)
+    pthread_mutex_t callback_mutex;
+#endif
 
     /* Monotonic sample counter for timestamp derivation, owned per device. */
     uint64_t sample_counter;
 
     /* Device selection */
-    ma_device_id *device_id;
+    ma_device_id selected_device_id;
     char device_id_str[128];
 } miniaudio_capture_ctx_t;
+
+#define SALTS_AUDIO_MAX_FRAME_SIZE_MS 2000
 
 /* =============================================================================
  * miniaudio Capture Callback
@@ -57,20 +66,24 @@ static void audio_capture_callback(ma_device *pDevice, void *pOutput,
     if (!ctx || !ctx->capture) return;
     if (!atomic_load_explicit(&ctx->callback_admitted,
                               memory_order_acquire)) return;
-    /* Hosts install callbacks before start and do not mutate their callback
-     * registration while a native device callback is in flight. */
+#if defined(__APPLE__) && defined(__MACH__)
+    pthread_mutex_lock(&ctx->callback_mutex);
+#endif
     audio_capture_cb cb = ctx->capture->audio_cb;
+    void *user_data = ctx->capture->user_data;
+#if defined(__APPLE__) && defined(__MACH__)
+    pthread_mutex_unlock(&ctx->callback_mutex);
+#endif
     if (!cb) return;
 
-    size_t bytes_per_sample = (ctx->config.bits_per_sample == 32) ? 4 : 2;
-    size_t len = frameCount * ctx->config.channels * bytes_per_sample;
+    size_t bytes_per_sample = (ctx->config.bits_per_sample == 32) ? 4u : 2u;
+    size_t len = (size_t)frameCount * (size_t)ctx->config.channels * bytes_per_sample;
 
     /* Get timestamp in microseconds */
-    uint64_t timestamp = (ctx->sample_counter * 1000000ULL) / ctx->config.sample_rate;
+    uint64_t timestamp = (ctx->sample_counter * 1000000ULL) / (uint64_t)ctx->config.sample_rate;
     ctx->sample_counter += frameCount;
 
-    cb(ctx->capture, (const uint8_t *)pInput, len,
-       timestamp, ctx->capture->user_data);
+    cb(ctx->capture, (const uint8_t *)pInput, len, timestamp, user_data);
 }
 
 /* =============================================================================
@@ -129,7 +142,8 @@ capture_t *audio_capture_create(const char *device_id,
           config->sample_rate != 24000 && config->sample_rate != 48000) ||
          (config->channels != 1 && config->channels != 2) ||
          (config->bits_per_sample != 16 && config->bits_per_sample != 32) ||
-         config->frame_size_ms <= 0)) {
+         config->frame_size_ms <= 0 ||
+         config->frame_size_ms > SALTS_AUDIO_MAX_FRAME_SIZE_MS)) {
         return NULL;
     }
 
@@ -183,7 +197,9 @@ capture_t *audio_capture_create(const char *device_id,
 
     /* Calculate period size from frame_size_ms */
     ctx->device_config.periodSizeInFrames =
-        (ctx->config.sample_rate * ctx->config.frame_size_ms) / 1000;
+        (ma_uint32)(((uint64_t)ctx->config.sample_rate *
+                     (uint64_t)ctx->config.frame_size_ms) /
+                    1000ULL);
 
     /* Select exactly the enumerated device index when specified. */
     if (device_id && device_id[0]) {
@@ -202,8 +218,10 @@ capture_t *audio_capture_create(const char *device_id,
                 return NULL;
             }
         }
+        errno = 0;
         idx = strtoul(device_id, NULL, 10);
-        if (ma_context_get_devices(&ctx->context, &playback_infos, &playback_count,
+        if (errno == ERANGE ||
+            ma_context_get_devices(&ctx->context, &playback_infos, &playback_count,
                                    &capture_infos, &capture_count) != MA_SUCCESS ||
             idx >= (unsigned long)capture_count) {
             ma_context_uninit(&ctx->context);
@@ -211,7 +229,8 @@ capture_t *audio_capture_create(const char *device_id,
             free(capture);
             return NULL;
         }
-        ctx->device_config.capture.pDeviceID = &capture_infos[idx].id;
+        ctx->selected_device_id = capture_infos[idx].id;
+        ctx->device_config.capture.pDeviceID = &ctx->selected_device_id;
     }
 
     /* Initialize device */
@@ -221,6 +240,15 @@ capture_t *audio_capture_create(const char *device_id,
         free(capture);
         return NULL;
     }
+#if defined(__APPLE__) && defined(__MACH__)
+    if (pthread_mutex_init(&ctx->callback_mutex, NULL) != 0) {
+        ma_device_uninit(&ctx->device);
+        ma_context_uninit(&ctx->context);
+        free(ctx);
+        free(capture);
+        return NULL;
+    }
+#endif
 
     return capture;
 }
@@ -232,9 +260,16 @@ capture_t *audio_capture_create(const char *device_id,
 void audio_capture_set_callback(capture_t *capture,
                                        audio_capture_cb cb,
                                        void *user_data) {
-    if (!capture) return;
+    if (!capture || capture->type != SALTS_CAPTURE_TYPE_AUDIO) return;
+#if defined(__APPLE__) && defined(__MACH__)
+    miniaudio_capture_ctx_t *ctx = capture->platform_ctx;
+    pthread_mutex_lock(&ctx->callback_mutex);
+#endif
     capture->audio_cb = cb;
     capture->user_data = user_data;
+#if defined(__APPLE__) && defined(__MACH__)
+    pthread_mutex_unlock(&ctx->callback_mutex);
+#endif
 }
 
 /* =============================================================================
@@ -282,6 +317,9 @@ void miniaudio_audio_destroy(capture_t *capture) {
         atomic_store_explicit(&ctx->callback_admitted, false,
                               memory_order_release);
         ma_device_uninit(&ctx->device);
+#if defined(__APPLE__) && defined(__MACH__)
+        pthread_mutex_destroy(&ctx->callback_mutex);
+#endif
         if (ctx->context_initialized) {
             ma_context_uninit(&ctx->context);
         }

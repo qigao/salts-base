@@ -7,6 +7,7 @@ typedef struct {
     int (*open_device)(const char *device_id, void **backend_ctx);
     void (*close_device)(void *backend_ctx);
     int (*list_modes)(void *backend_ctx,
+                      int standard_fps_only,
                       video_native_mode_t *modes,
                       size_t capacity,
                       size_t *out_count);

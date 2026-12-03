@@ -175,14 +175,10 @@ bool json_object_add_n(json_value_t *obj, const char *key, size_t key_len, json_
  */
 bool json_array_add_checked(json_value_t *arr, json_value_t *val);
 
-/* Compatibility wrappers. Prefer the checked APIs in new code. */
-void json_object_add(json_value_t *obj, const char *key, json_value_t *val);
-void json_array_add(json_value_t *arr, json_value_t *val);
-
-void json_object_set_string(json_value_t *obj, const char *key, const char *val);
-void json_object_set_number(json_value_t *obj, const char *key, double val);
-void json_object_set_bool(json_value_t *obj, const char *key, bool val);
-void json_object_set_null(json_value_t *obj, const char *key);
+bool json_object_set_string(json_value_t *obj, const char *key, const char *val);
+bool json_object_set_number(json_value_t *obj, const char *key, double val);
+bool json_object_set_bool(json_value_t *obj, const char *key, bool val);
+bool json_object_set_null(json_value_t *obj, const char *key);
 
 /* ============================================================================
  * SAX/Stream API - callback-based parsing without a retained DOM
@@ -221,8 +217,10 @@ typedef struct json_sax_handler_raw_s {
  * the matching value's event, and on_match_end() is called after its closing
  * event. The embedded SAX callbacks are borrowed-event callbacks: strings,
  * object keys, and raw numbers are valid only for the duration of the callback.
- * Stream programs support root/key/index/wildcard paths and key/index unions;
- * filter and recursive expressions must use the DOM JSONPath API.
+ * Stream programs support root/key/index/wildcard paths, key/index unions, and
+ * terminal scalar filters (`[?@ <op> <const>]`); member-path filters, boolean
+ * filter combinations, slices, and recursive expressions must use the DOM
+ * JSONPath API.
  */
 typedef struct json_path_stream_handler_s {
   int (*on_match_start)(void *ctx, json_type_t type);

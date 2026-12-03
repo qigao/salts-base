@@ -26,6 +26,8 @@ uint8_t *ring_write_acquire(ring_data_type *inst, const size_t free_required) {
   assert(inst != NULL);
   assert(inst->data != NULL);
 
+  inst->write_wrapped = false;
+
   /* Load variables (no atomic operations needed in single-threaded) */
   const size_t w = inst->w;
   const size_t r = inst->r;
@@ -91,6 +93,8 @@ uint8_t *ring_read_acquire(ring_data_type *inst, size_t *available) {
   assert(inst != NULL);
   assert(inst->data != NULL);
   assert(available != NULL);
+
+  inst->read_wrapped = false;
 
   /* Load variables (no atomic operations needed) */
   const size_t r = inst->r;

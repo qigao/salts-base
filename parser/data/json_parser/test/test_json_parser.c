@@ -6,6 +6,7 @@
 #include <json_parser.h>
 #include "tinytest.h"
 #include <threads/threads.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,14 @@ static void json_parse_success_on_thread(void *user) {
   json_value_t *value = json_parse("{}", 2u);
   probe->status = value != NULL && json_get_error() == NULL ? 0 : 1;
   json_free(value);
+}
+
+static void json_path_success_on_thread(void *user) {
+  json_error_thread_probe *probe = (json_error_thread_probe *)user;
+  json_value_t *root = json_parse("{\"k\":7}", 7u);
+  json_value_t *hit = root ? json_path_get(root, "$.k") : NULL;
+  probe->status = (hit != NULL && (int)json_number(hit) == 7 && json_path_get_error() == NULL) ? 0 : 1;
+  json_free(root);
 }
 
 typedef struct {
@@ -620,16 +629,54 @@ spec("json_parser") {
       json_free(parent);
     }
 
-    it("should keep legacy builder wrappers working") {
+    it("should reject self-insertion, duplicate attachment, and same-arena cycles") {
       json_value_t *obj = json_create_object();
       json_value_t *array = json_create_array();
+      json_value_t *flag = json_create_bool(true);
 
       check_not_null(obj);
       check_not_null(array);
-      json_array_add(array, json_create_bool(true));
-      json_object_add(obj, "items", array);
+      check_not_null(flag);
+
+      check_false(json_array_add_checked(array, array));
+      check_false(json_object_add_checked(obj, "self", obj));
+      check_true(json_array_add_checked(array, flag));
+      check_false(json_array_add_checked(array, flag));
+      check_true(json_object_add_checked(obj, "items", array));
+      check_false(json_object_add_checked(obj, "items_dup", array));
+
+      check_true(json_object_set_string(obj, "label", "ok"));
+      check_true(json_object_set_bool(obj, "enabled", true));
+      check_true(json_object_set_null(obj, "empty"));
+      check_false(json_object_set_string(array, "bad", "x"));
+
       check_equal(json_array_size(json_object_get(obj, "items")), 1);
       check_true(json_bool(json_array_get(json_object_get(obj, "items"), 0)));
+      check_equal(json_get_string(obj, "label"), "ok");
+      check_true(json_get_bool(obj, "enabled", false));
+      check_true(json_is_null(json_object_get(obj, "empty")));
+      json_free(obj);
+
+      json_value_t *parsed = json_parse("{\"nested\":[]}", 13);
+      check_not_null(parsed);
+      json_value_t *nested = json_object_get(parsed, "nested");
+      check_not_null(nested);
+      check_false(json_array_add_checked(nested, parsed));
+      check_false(json_array_add_checked(nested, nested));
+      json_free(parsed);
+    }
+
+    it("should deduplicate parsed duplicate keys when mutated via builder setters") {
+      const char *raw = "{\"dup\":1,\"keep\":2,\"dup\":3}";
+      json_value_t *obj = json_parse(raw, strlen(raw));
+      check_not_null(obj);
+      check_true(json_object_set_number(obj, "dup", 99.0));
+      check_equal(json_object_size(obj), 2);
+      check_equal(json_get_int(obj, "dup", -1), 99);
+      char *serialized = json_serialize(obj, NULL);
+      check_not_null(serialized);
+      check_equal(serialized, "{\"dup\":99,\"keep\":2}");
+      json_serialize_free(serialized);
       json_free(obj);
     }
 
@@ -2345,6 +2392,267 @@ spec("json_parser") {
       sax_test_ctx_t ctx = {0};
       int ret = json_parse_sax("true false", strlen("true false"), &test_handler, &ctx);
       check_equal(ret, -1);
+    }
+
+    it("should keep clean SAX parser error NULL and stream large chunked strings") {
+      json_value_t *bad = json_parse("invalid", 7);
+      check_null(bad);
+      check_not_null(json_get_error());
+
+      sax_test_ctx_t ctx = {0};
+      json_sax_parser_t *parser = json_sax_parser_create(&test_handler, &ctx);
+      check_not_null(parser);
+      check_null(json_sax_parser_error(parser));
+
+      enum { PAYLOAD_LEN = 8192 };
+      char *doc = (char *)malloc(PAYLOAD_LEN + 16);
+      check_not_null(doc);
+      doc[0] = '"';
+      memset(doc + 1, 'a', PAYLOAD_LEN);
+      memcpy(doc + 1 + PAYLOAD_LEN, "\\nend\"", 7);
+      size_t total = PAYLOAD_LEN + 7;
+      for (size_t off = 0; off < total; off += 64) {
+        size_t chunk = total - off < 64 ? total - off : 64;
+        check_equal(json_sax_parser_feed(parser, doc + off, chunk), 0);
+      }
+      check_equal(json_sax_parser_finish(parser), 0);
+      check_null(json_sax_parser_error(parser));
+      check_equal(ctx.string_count, 1);
+
+      json_sax_parser_destroy(parser);
+      free(doc);
+    }
+  }
+
+  describe("Review Regressions") {
+    it("should precompile multiple ~, match(), and search() regexes without pool overflow") {
+      const char *json = "{\"items\":["
+                         "{\"a\":\"x1\",\"c\":\"y1\",\"d\":\"zz\"},"
+                         "{\"a\":\"x2\",\"c\":\"no\",\"d\":\"hit-me\"},"
+                         "{\"a\":\"no\",\"c\":\"y3\",\"d\":\"zz\"}"
+                         "]}";
+      json_value_t *root = json_parse(json, strlen(json));
+      check_not_null(root);
+
+      json_path_program_t *prog1 =
+          json_path_compile("$.items[?@.a ~ '^x' && 'lit' && @.c ~ '^y'].a");
+      check_not_null(prog1);
+      json_path_result_t *res1 = json_path_query_compiled(root, prog1);
+      check_not_null(res1);
+      check_equal(json_path_result_size(res1), 0);
+      json_path_result_free(res1);
+      json_path_program_free(prog1);
+
+      json_path_program_t *prog2 = json_path_compile(
+          "$.items[?@.a ~ '^x' && (match(@.c, 'y[0-9]') || search(@.d, 'hit'))].a");
+      check_not_null(prog2);
+      json_path_result_t *res2 = json_path_query_compiled(root, prog2);
+      check_not_null(res2);
+      check_equal(json_path_result_size(res2), 2);
+      check_equal(json_string(json_path_result_get(res2, 0)), "x1");
+      check_equal(json_string(json_path_result_get(res2, 1)), "x2");
+      json_path_result_free(res2);
+      json_path_program_free(prog2);
+
+      json_free(root);
+    }
+
+    it("should preserve embedded NUL bytes across JSONPath comparisons and functions") {
+      const char *json = "{\"a\\u0000b\":7,\"items\":["
+                         "{\"s\":\"a\\u0000b\"},"
+                         "{\"s\":\"a\"},"
+                         "{\"s\":\"A\\u0000B\"}"
+                         "]}";
+      json_value_t *root = json_parse(json, strlen(json));
+      check_not_null(root);
+
+      json_value_t *key_hit = json_path_get(root, "$['a\\u0000b']");
+      check_not_null(key_hit);
+      check_equal((int)json_number(key_hit), 7);
+      check_null(json_path_get(root, "$['a']"));
+
+      json_path_result_t *eq_short = json_path_query(root, "$.items[?@.s == 'a']");
+      check_not_null(eq_short);
+      check_equal(json_path_result_size(eq_short), 1);
+      check_equal(json_string_len(json_object_get(json_path_result_get(eq_short, 0), "s")), 1);
+      json_path_result_free(eq_short);
+
+      json_path_result_t *eq_nul = json_path_query(root, "$.items[?@.s == 'a\\u0000b']");
+      check_not_null(eq_nul);
+      check_equal(json_path_result_size(eq_nul), 1);
+      check_equal(json_string_len(json_object_get(json_path_result_get(eq_nul, 0), "s")), 3);
+      json_path_result_free(eq_nul);
+
+      json_path_result_t *ci_nul = json_path_query(root, "$.items[?contains_ci(@.s, 'a\\x00b')]");
+      check_not_null(ci_nul);
+      check_equal(json_path_result_size(ci_nul), 2);
+      json_path_result_free(ci_nul);
+
+      json_free(root);
+    }
+
+    it("should handle >64-byte numbers, out-of-int32 JSONPath literals, and reject NaN/Inf serialization") {
+      char long_num[96];
+      long_num[0] = '1';
+      long_num[1] = '.';
+      memset(long_num + 2, '0', 65);
+      memcpy(long_num + 67, "e20", 4);
+      json_value_t *parsed_num = json_parse(long_num, strlen(long_num));
+      check_not_null(parsed_num);
+      check_within(json_number(parsed_num), 1e20, 1e10);
+      json_free(parsed_num);
+
+      char stream_doc[128];
+      snprintf(stream_doc, sizeof(stream_doc), "{\"nums\":[%s]}", long_num);
+      json_path_stream_test_ctx_t capture = {0};
+      json_path_stream_handler_t handler = json_path_stream_test_handler();
+      json_path_program_t *sprog = json_path_compile("$.nums[?@ > 1e19]");
+      check_not_null(sprog);
+      json_path_stream_t *stream = json_path_stream_create(sprog, &handler, &capture);
+      check_not_null(stream);
+      check_equal(json_path_stream_feed(stream, stream_doc, strlen(stream_doc)), 0);
+      check_equal(json_path_stream_finish(stream), 0);
+      check_equal(json_path_stream_match_count(stream), 1);
+      json_path_stream_destroy(stream);
+      json_path_program_free(sprog);
+
+      const char *ts_json = "{\"events\":[{\"ts\":1700000000001},{\"ts\":500}],\"huge\":1e400,\"arr\":[10,20]}";
+      json_value_t *ts_root = json_parse(ts_json, strlen(ts_json));
+      check_not_null(ts_root);
+      check_equal(json_get_int(ts_root, "huge", -42), -42);
+
+      json_path_result_t *ts_hits = json_path_query(ts_root, "$.events[?@.ts > 1700000000000]");
+      check_not_null(ts_hits);
+      check_equal(json_path_result_size(ts_hits), 1);
+      json_path_result_free(ts_hits);
+
+      check_null(json_path_get(ts_root, "$.arr[1.5]"));
+      check_null(json_path_compile("$.arr[1.5:2]"));
+      check_null(json_path_compile("foo = $.arr"));
+      check_null(json_path_compile("$.events[?@.ts = 500]"));
+      json_free(ts_root);
+
+      json_value_t *inf_val = json_create_number(INFINITY);
+      json_value_t *nan_obj = json_create_object();
+      check_not_null(inf_val);
+      check_not_null(nan_obj);
+      check_true(json_object_set_number(nan_obj, "nan", NAN));
+      check_null(json_serialize(inf_val, NULL));
+      check_null(json_serialize_pretty(nan_obj, NULL));
+      json_free(nan_obj);
+      json_free(inf_val);
+    }
+
+    it("should evaluate deep recursive fallback expressions and isolate thread-local JSONPath errors") {
+      char expr[4096];
+      size_t pos = 0;
+      pos += (size_t)snprintf(expr + pos, sizeof(expr) - pos, "$.items[?contains_ci(@.name, 'alph') && ");
+      for (int i = 0; i < 68; ++i)
+        pos += (size_t)snprintf(expr + pos, sizeof(expr) - pos, "(true == ");
+      pos += (size_t)snprintf(expr + pos, sizeof(expr) - pos, "true");
+      for (int i = 0; i < 68; ++i)
+        pos += (size_t)snprintf(expr + pos, sizeof(expr) - pos, ")");
+      pos += (size_t)snprintf(expr + pos, sizeof(expr) - pos, "].name");
+
+      const char *json = "{\"items\":[{\"name\":\"Alpha\"},{\"name\":\"Beta\"}]}";
+      json_value_t *v = json_parse(json, strlen(json));
+      check_not_null(v);
+      json_path_program_t *program = json_path_compile(expr);
+      check_not_null(program);
+      json_path_result_t *result = json_path_query_compiled(v, program);
+      check_not_null(result);
+      check_equal(json_path_result_size(result), 1);
+      check_equal(json_string(json_path_result_get(result, 0)), "Alpha");
+      json_path_result_free(result);
+      json_path_program_free(program);
+      json_free(v);
+
+      check_null(json_path_compile("$.bad["));
+      check_not_null(json_path_get_error());
+      json_error_thread_probe probe = {0};
+      sync_thread_t thread = NULL;
+      check_equal(sync_thread_create(&thread, json_path_success_on_thread, &probe), 0);
+      check_equal(sync_thread_join(&thread), 0);
+      sync_thread_destroy(&thread);
+      check_equal(probe.status, 0);
+      check_not_null(json_path_get_error());
+    }
+
+    it("should lex non-terminated slices safely and report accurate error line numbers") {
+      const char *joined = "12345";
+      json_value_t *slice = json_parse(joined, 2);
+      check_not_null(slice);
+      check_within(json_number(slice), 12.0, 0.001);
+      json_free(slice);
+
+      const char *multiline_bad = "{\n  \"ok\": 1,\n  @\n}";
+      json_value_t *bad = json_parse(multiline_bad, strlen(multiline_bad));
+      check_null(bad);
+      check_contains(json_get_error(), "line 3");
+    }
+
+    it("preserves IEEE-754 bit identity and contiguous staging stacks across spills") {
+      static const char *num_cases[] = {
+          "0", "-0", "-0.0", "-0e5", "7", "42", "99", "100", "-99",
+          "9007199254740991", "9007199254740992", "9007199254740993",
+          "18446744073709551615", "123456789012345678901234567890",
+          "123.456", "-0.000125", "1e22", "1e-22", "1.23456789012345e22",
+          "1.7976931348623157e308", "2.2250738585072014e-308", "5e-324"};
+      for (size_t i = 0; i < sizeof(num_cases) / sizeof(num_cases[0]); ++i) {
+        double expected = strtod(num_cases[i], NULL);
+        json_value_t *nv = json_parse(num_cases[i], strlen(num_cases[i]));
+        check_not_null(nv);
+        double actual = json_number(nv);
+        uint64_t exp_bits = 0, act_bits = 0;
+        memcpy(&exp_bits, &expected, sizeof(uint64_t));
+        memcpy(&act_bits, &actual, sizeof(uint64_t));
+        check_equal(act_bits, exp_bits);
+        size_t lex_len = 0;
+        const char *lex = json_number_text(nv, &lex_len);
+        check_not_null(lex);
+        check_equal(lex_len, strlen(num_cases[i]));
+        check_equal(lex, num_cases[i]);
+        json_free(nv);
+      }
+
+      char *big = (char *)malloc(32768);
+      check_not_null(big);
+      size_t pos = 0;
+      pos += (size_t)snprintf(big + pos, 32768 - pos, "{");
+      for (int k = 0; k < 96; ++k) {
+        if (k > 0) pos += (size_t)snprintf(big + pos, 32768 - pos, ",");
+        if (k == 40) {
+          pos += (size_t)snprintf(big + pos, 32768 - pos, "\"arr\":[");
+          for (int j = 0; j < 200; ++j) {
+            if (j > 0) pos += (size_t)snprintf(big + pos, 32768 - pos, ",");
+            pos += (size_t)snprintf(big + pos, 32768 - pos, "%d", j);
+          }
+          pos += (size_t)snprintf(big + pos, 32768 - pos, "]");
+        } else {
+          pos += (size_t)snprintf(big + pos, 32768 - pos, "\"k_%d\":%d", k, k);
+        }
+      }
+      pos += (size_t)snprintf(big + pos, 32768 - pos, "}");
+
+      json_value_t *parsed = json_parse(big, pos);
+      check_not_null(parsed);
+      check_equal(json_object_size(parsed), 96);
+      check_equal(json_get_int(parsed, "k_0", -1), 0);
+      check_equal(json_get_int(parsed, "k_95", -1), 95);
+      json_value_t *arr = json_object_get(parsed, "arr");
+      check_not_null(arr);
+      check_equal(json_array_size(arr), 200);
+      check_within(json_number(json_array_get(arr, 199)), 199.0, 0.001);
+
+      json_value_t *cloned = json_clone(parsed);
+      check_not_null(cloned);
+      check_equal(json_object_size(cloned), 96);
+      check_equal(json_get_int(cloned, "k_95", -1), 95);
+      check_equal(json_array_size(json_object_get(cloned, "arr")), 200);
+
+      json_free(cloned);
+      json_free(parsed);
+      free(big);
     }
   }
 }

@@ -18,7 +18,8 @@ static const char *const qvm_opcode_names[QVM_OP_COUNT_VALUE] = {
     "JMP",             "TRUE",            "FALSE",
     "BAND",            "BOR",             "BXOR",
     "LSHIFT",          "RSHIFT",          "BNOT",
-    "CAT",             "SELECT",
+    "CAT",             "SELECT",          "MATCH_LEAF",
+    "MATCH_FULL_LEAF", "CONTAINS_LEAF",   "CONTAINS_CI_LEAF",
 };
 
 
@@ -84,7 +85,9 @@ static int qvm_is_binary(uint8_t op) {
 static int qvm_is_leaf(uint8_t op) {
   return op == QVM_OP_CMP_LEAF || op == QVM_OP_CMP_LEAF_NUMBER ||
          op == QVM_OP_CMP_LEAF_STRING || op == QVM_OP_CMP_LENGTH_LEAF ||
-         op == QVM_OP_CMP_COUNT_LEAF;
+         op == QVM_OP_CMP_COUNT_LEAF || op == QVM_OP_MATCH_LEAF ||
+         op == QVM_OP_MATCH_FULL_LEAF || op == QVM_OP_CONTAINS_LEAF ||
+         op == QVM_OP_CONTAINS_CI_LEAF;
 }
 
 static int qvm_reads_uninitialized(const qvm_instruction_t *insn,
@@ -195,8 +198,9 @@ int qvm_verify_slice_ex(const qvm_instruction_t *instructions,
     }
 
     if ((insn->op == QVM_OP_MATCH || insn->op == QVM_OP_MATCH_FULL ||
-         insn->op == QVM_OP_SEARCH) && insn->arg != QVM_NO_OPERAND &&
-        insn->arg >= regex_count)
+         insn->op == QVM_OP_SEARCH || insn->op == QVM_OP_MATCH_LEAF ||
+         insn->op == QVM_OP_MATCH_FULL_LEAF) &&
+        insn->arg != QVM_NO_OPERAND && insn->arg >= regex_count)
       return qvm_fail(diagnostic, QVM_STATUS_INVALID_PROGRAM, pc, insn->op,
                       insn->arg, "regex operand is out of range");
 
@@ -389,13 +393,23 @@ static int qvm_store_exists(const qvm_exec_ops_t *ops, void *ctx,
   return QVM_STATUS_OK;
 }
 
+static inline const qvm_value_t *qvm_read_reg(qvm_value_t *registers,
+                                              uint64_t *init_mask,
+                                              uint32_t reg) {
+  uint64_t bit = UINT64_C(1) << reg;
+  if (!(*init_mask & bit)) {
+    memset(&registers[reg], 0, sizeof(registers[reg]));
+    *init_mask |= bit;
+  }
+  return &registers[reg];
+}
+
 int qvm_execute_ex(const qvm_instruction_t *instructions,
                    uint32_t instruction_count, uint32_t offset, uint32_t len,
                    const qvm_exec_ops_t *ops, void *ctx,
                    const qvm_exec_input_t *input, qvm_value_t *out,
                    const qvm_limits_t *limits,
                    qvm_diagnostic_t *diagnostic) {
-  qvm_value_t registers[QVM_MAX_REGISTERS];
   uint32_t pc = offset;
   uint32_t end;
   uint32_t steps = 0;
@@ -413,7 +427,6 @@ int qvm_execute_ex(const qvm_instruction_t *instructions,
                     QVM_NO_OPCODE, len,
                     "QVM instruction limit exceeded");
   end = offset + len;
-  memset(registers, 0, sizeof(registers));
 
   if (len == 1) {
     const qvm_instruction_t *insn = &instructions[offset];
@@ -422,162 +435,198 @@ int qvm_execute_ex(const qvm_instruction_t *instructions,
     if (limits->max_steps == 0)
       return qvm_fail(diagnostic, QVM_STATUS_RESOURCE_LIMIT, offset, insn->op,
                       0, "QVM execution step limit exceeded");
-    if (qvm_is_leaf(insn->op)) {
-      status = qvm_exec_leaf(ops, ctx, insn, &registers[0]);
-      if (status != QVM_STATUS_OK)
-        return qvm_fail(diagnostic, (qvm_status_t)status, offset, insn->op,
-                        insn->src1, "QVM leaf backend failed");
-      *out = registers[0];
-      return QVM_STATUS_OK;
-    }
-    if (insn->op == QVM_OP_EXISTS || insn->op == QVM_OP_NOT_EXISTS) {
-      status = qvm_store_exists(ops, ctx, insn->src1,
-                                insn->op == QVM_OP_NOT_EXISTS, &registers[0]);
-      if (status != QVM_STATUS_OK)
-        return qvm_fail(diagnostic, (qvm_status_t)status, offset, insn->op,
-                        insn->src1, "QVM exists backend failed");
-      *out = registers[0];
-      return QVM_STATUS_OK;
-    }
-    if (insn->op == QVM_OP_TRUE || insn->op == QVM_OP_FALSE) {
-      ops->make_bool(ctx, insn->op == QVM_OP_TRUE, &registers[0]);
-      *out = registers[0];
-      return QVM_STATUS_OK;
+    if (insn->dst == 0) {
+      if (qvm_is_leaf(insn->op)) {
+        memset(out, 0, sizeof(*out));
+        status = qvm_exec_leaf(ops, ctx, insn, out);
+        if (status != QVM_STATUS_OK)
+          return qvm_fail(diagnostic, (qvm_status_t)status, offset, insn->op,
+                          insn->src1, "QVM leaf backend failed");
+        return QVM_STATUS_OK;
+      }
+      if (insn->op == QVM_OP_EXISTS || insn->op == QVM_OP_NOT_EXISTS) {
+        memset(out, 0, sizeof(*out));
+        status = qvm_store_exists(ops, ctx, insn->src1,
+                                  insn->op == QVM_OP_NOT_EXISTS, out);
+        if (status != QVM_STATUS_OK)
+          return qvm_fail(diagnostic, (qvm_status_t)status, offset, insn->op,
+                          insn->src1, "QVM exists backend failed");
+        return QVM_STATUS_OK;
+      }
+      if (insn->op == QVM_OP_TRUE || insn->op == QVM_OP_FALSE) {
+        ops->make_bool(ctx, insn->op == QVM_OP_TRUE, out);
+        return QVM_STATUS_OK;
+      }
     }
   }
 
-  while (pc < end) {
-    const qvm_instruction_t *insn = &instructions[pc];
-    qvm_value_t *value;
-    status = qvm_validate_exec_instruction(insn, pc, end, diagnostic);
-    if (status != QVM_STATUS_OK) return status;
-    if (steps >= limits->max_steps)
-      return qvm_fail(diagnostic, QVM_STATUS_RESOURCE_LIMIT, pc, insn->op,
-                      steps, "QVM execution step limit exceeded");
-    ++steps;
-    switch (insn->op) {
-    case QVM_OP_LOAD_PATH:
-    case QVM_OP_LOAD_CONST:
-      value = &registers[insn->dst];
-      memset(value, 0, sizeof(*value));
-      if (!ops->resolve(ctx, insn->src1, value)) ops->make_invalid(ctx, value);
-      break;
-    case QVM_OP_LOAD_KEY:
-      value = &registers[insn->dst];
-      if (input && input->key)
-        ops->make_string(ctx, input->key, input->key_len, value);
-      else
-        ops->make_invalid(ctx, value);
-      break;
-    case QVM_OP_LOAD_INDEX:
-      value = &registers[insn->dst];
-      if (input && input->array_index >= 0)
-        ops->make_number(ctx, (double)input->array_index, value);
-      else
-        ops->make_invalid(ctx, value);
-      break;
-    case QVM_OP_LOAD_INVALID:
-      ops->make_invalid(ctx, &registers[insn->dst]);
-      break;
-    case QVM_OP_EXISTS:
-    case QVM_OP_NOT_EXISTS:
-      status = qvm_store_exists(ops, ctx, insn->src1,
-                                insn->op == QVM_OP_NOT_EXISTS,
-                                &registers[insn->dst]);
-      if (status != QVM_STATUS_OK)
-        return qvm_fail(diagnostic, (qvm_status_t)status, pc, insn->op,
-                        insn->src1, "QVM exists backend failed");
-      break;
-    case QVM_OP_LENGTH:
-      if (!ops->length || !ops->length(ctx, insn->src1, &registers[insn->dst]))
-        return qvm_fail(diagnostic, QVM_STATUS_BACKEND_ERROR, pc, insn->op,
-                        insn->src1, "QVM length backend failed");
-      break;
-    case QVM_OP_COUNT:
-      if (!ops->count || !ops->count(ctx, insn->src1, &registers[insn->dst]))
-        return qvm_fail(diagnostic, QVM_STATUS_BACKEND_ERROR, pc, insn->op,
-                        insn->src1, "QVM count backend failed");
-      break;
-    case QVM_OP_CMP_LEAF:
-    case QVM_OP_CMP_LEAF_NUMBER:
-    case QVM_OP_CMP_LEAF_STRING:
-    case QVM_OP_CMP_LENGTH_LEAF:
-    case QVM_OP_CMP_COUNT_LEAF:
-      status = qvm_exec_leaf(ops, ctx, insn, &registers[insn->dst]);
-      if (status != QVM_STATUS_OK)
-        return qvm_fail(diagnostic, (qvm_status_t)status, pc, insn->op,
-                        insn->src1, "QVM leaf backend failed");
-      break;
-    case QVM_OP_CMP:
-    case QVM_OP_MATCH:
-    case QVM_OP_CONTAINS:
-    case QVM_OP_CONTAINS_CI:
-    case QVM_OP_MATCH_FULL:
-    case QVM_OP_SEARCH:
-    case QVM_OP_ADD:
-    case QVM_OP_SUB:
-    case QVM_OP_MUL:
-    case QVM_OP_DIV:
-    case QVM_OP_MOD:
-    case QVM_OP_UNION:
-    case QVM_OP_BAND:
-    case QVM_OP_BOR:
-    case QVM_OP_BXOR:
-    case QVM_OP_LSHIFT:
-    case QVM_OP_RSHIFT:
-    case QVM_OP_CAT:
-      if (!ops->binary(ctx, (qvm_opcode_t)insn->op, insn->arg,
-                       &registers[insn->src1], &registers[insn->src2],
-                       &registers[insn->dst]))
-        return qvm_fail(diagnostic, QVM_STATUS_BACKEND_ERROR, pc, insn->op,
-                        insn->arg, "QVM binary backend failed");
-      break;
-    case QVM_OP_NEG:
-    case QVM_OP_BNOT:
-      if (!ops->unary || !ops->unary(ctx, (qvm_opcode_t)insn->op,
-                                     &registers[insn->src1],
-                                     &registers[insn->dst]))
-        return qvm_fail(diagnostic, QVM_STATUS_BACKEND_ERROR, pc, insn->op,
-                        insn->src1, "QVM unary backend failed");
-      break;
-    case QVM_OP_SELECT:
-      if (ops->truthy(ctx, &registers[insn->src1]))
-        registers[insn->dst] = registers[insn->src2];
-      else
-        registers[insn->dst] = registers[insn->arg];
-      break;
-    case QVM_OP_NOT:
-      ops->make_bool(ctx, !ops->truthy(ctx, &registers[insn->src1]),
-                     &registers[insn->dst]);
-      break;
-    case QVM_OP_JMP_FALSE:
-      if (!ops->truthy(ctx, &registers[insn->src1])) {
+  {
+    qvm_value_t registers[QVM_MAX_REGISTERS];
+    uint64_t init_mask = 0;
+
+    while (pc < end) {
+      const qvm_instruction_t *insn = &instructions[pc];
+      qvm_value_t *value;
+      status = qvm_validate_exec_instruction(insn, pc, end, diagnostic);
+      if (status != QVM_STATUS_OK) return status;
+      if (steps >= limits->max_steps)
+        return qvm_fail(diagnostic, QVM_STATUS_RESOURCE_LIMIT, pc, insn->op,
+                        steps, "QVM execution step limit exceeded");
+      ++steps;
+      switch (insn->op) {
+      case QVM_OP_LOAD_PATH:
+      case QVM_OP_LOAD_CONST:
+        value = &registers[insn->dst];
+        memset(value, 0, sizeof(*value));
+        if (!ops->resolve(ctx, insn->src1, value)) ops->make_invalid(ctx, value);
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      case QVM_OP_LOAD_KEY:
+        value = &registers[insn->dst];
+        if (input && input->key)
+          ops->make_string(ctx, input->key, input->key_len, value);
+        else
+          ops->make_invalid(ctx, value);
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      case QVM_OP_LOAD_INDEX:
+        value = &registers[insn->dst];
+        if (input && input->array_index >= 0)
+          ops->make_number(ctx, (double)input->array_index, value);
+        else
+          ops->make_invalid(ctx, value);
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      case QVM_OP_LOAD_INVALID:
+        ops->make_invalid(ctx, &registers[insn->dst]);
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      case QVM_OP_EXISTS:
+      case QVM_OP_NOT_EXISTS:
+        status = qvm_store_exists(ops, ctx, insn->src1,
+                                  insn->op == QVM_OP_NOT_EXISTS,
+                                  &registers[insn->dst]);
+        if (status != QVM_STATUS_OK)
+          return qvm_fail(diagnostic, (qvm_status_t)status, pc, insn->op,
+                          insn->src1, "QVM exists backend failed");
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      case QVM_OP_LENGTH:
+        if (!ops->length || !ops->length(ctx, insn->src1, &registers[insn->dst]))
+          return qvm_fail(diagnostic, QVM_STATUS_BACKEND_ERROR, pc, insn->op,
+                          insn->src1, "QVM length backend failed");
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      case QVM_OP_COUNT:
+        if (!ops->count || !ops->count(ctx, insn->src1, &registers[insn->dst]))
+          return qvm_fail(diagnostic, QVM_STATUS_BACKEND_ERROR, pc, insn->op,
+                          insn->src1, "QVM count backend failed");
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      case QVM_OP_CMP_LEAF:
+      case QVM_OP_CMP_LEAF_NUMBER:
+      case QVM_OP_CMP_LEAF_STRING:
+      case QVM_OP_CMP_LENGTH_LEAF:
+      case QVM_OP_CMP_COUNT_LEAF:
+      case QVM_OP_MATCH_LEAF:
+      case QVM_OP_MATCH_FULL_LEAF:
+      case QVM_OP_CONTAINS_LEAF:
+      case QVM_OP_CONTAINS_CI_LEAF:
+        memset(&registers[insn->dst], 0, sizeof(registers[insn->dst]));
+        status = qvm_exec_leaf(ops, ctx, insn, &registers[insn->dst]);
+        if (status != QVM_STATUS_OK)
+          return qvm_fail(diagnostic, (qvm_status_t)status, pc, insn->op,
+                          insn->src1, "QVM leaf backend failed");
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      case QVM_OP_CMP:
+      case QVM_OP_MATCH:
+      case QVM_OP_CONTAINS:
+      case QVM_OP_CONTAINS_CI:
+      case QVM_OP_MATCH_FULL:
+      case QVM_OP_SEARCH:
+      case QVM_OP_ADD:
+      case QVM_OP_SUB:
+      case QVM_OP_MUL:
+      case QVM_OP_DIV:
+      case QVM_OP_MOD:
+      case QVM_OP_UNION:
+      case QVM_OP_BAND:
+      case QVM_OP_BOR:
+      case QVM_OP_BXOR:
+      case QVM_OP_LSHIFT:
+      case QVM_OP_RSHIFT:
+      case QVM_OP_CAT: {
+        qvm_value_t lhs = *qvm_read_reg(registers, &init_mask, insn->src1);
+        qvm_value_t rhs = *qvm_read_reg(registers, &init_mask, insn->src2);
+        if (!ops->binary(ctx, (qvm_opcode_t)insn->op, insn->arg, &lhs, &rhs,
+                         &registers[insn->dst]))
+          return qvm_fail(diagnostic, QVM_STATUS_BACKEND_ERROR, pc, insn->op,
+                          insn->arg, "QVM binary backend failed");
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      }
+      case QVM_OP_NEG:
+      case QVM_OP_BNOT: {
+        qvm_value_t operand = *qvm_read_reg(registers, &init_mask, insn->src1);
+        if (!ops->unary || !ops->unary(ctx, (qvm_opcode_t)insn->op, &operand,
+                                       &registers[insn->dst]))
+          return qvm_fail(diagnostic, QVM_STATUS_BACKEND_ERROR, pc, insn->op,
+                          insn->src1, "QVM unary backend failed");
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      }
+      case QVM_OP_SELECT: {
+        const qvm_value_t *cond = qvm_read_reg(registers, &init_mask, insn->src1);
+        qvm_value_t chosen = ops->truthy(ctx, cond)
+                                 ? *qvm_read_reg(registers, &init_mask, insn->src2)
+                                 : *qvm_read_reg(registers, &init_mask, insn->arg);
+        registers[insn->dst] = chosen;
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      }
+      case QVM_OP_NOT: {
+        const qvm_value_t *operand =
+            qvm_read_reg(registers, &init_mask, insn->src1);
+        ops->make_bool(ctx, !ops->truthy(ctx, operand), &registers[insn->dst]);
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      }
+      case QVM_OP_JMP_FALSE:
+        if (!ops->truthy(ctx, qvm_read_reg(registers, &init_mask, insn->src1))) {
+          pc = insn->arg;
+          continue;
+        }
+        break;
+      case QVM_OP_JMP_TRUE:
+        if (ops->truthy(ctx, qvm_read_reg(registers, &init_mask, insn->src1))) {
+          pc = insn->arg;
+          continue;
+        }
+        break;
+      case QVM_OP_JMP:
         pc = insn->arg;
         continue;
+      case QVM_OP_TRUE:
+        ops->make_bool(ctx, 1, &registers[insn->dst]);
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      case QVM_OP_FALSE:
+        ops->make_bool(ctx, 0, &registers[insn->dst]);
+        init_mask |= UINT64_C(1) << insn->dst;
+        break;
+      default:
+        return qvm_fail(diagnostic, QVM_STATUS_INVALID_PROGRAM, pc, insn->op,
+                        QVM_NO_OPERAND, "unknown QVM opcode");
       }
-      break;
-    case QVM_OP_JMP_TRUE:
-      if (ops->truthy(ctx, &registers[insn->src1])) {
-        pc = insn->arg;
-        continue;
-      }
-      break;
-    case QVM_OP_JMP:
-      pc = insn->arg;
-      continue;
-    case QVM_OP_TRUE:
-      ops->make_bool(ctx, 1, &registers[insn->dst]);
-      break;
-    case QVM_OP_FALSE:
-      ops->make_bool(ctx, 0, &registers[insn->dst]);
-      break;
-    default:
-      return qvm_fail(diagnostic, QVM_STATUS_INVALID_PROGRAM, pc, insn->op,
-                      QVM_NO_OPERAND, "unknown QVM opcode");
+      ++pc;
     }
-    ++pc;
+    if (init_mask & UINT64_C(1)) {
+      *out = registers[0];
+    } else {
+      memset(out, 0, sizeof(*out));
+    }
   }
-  *out = registers[0];
   return QVM_STATUS_OK;
 }
 

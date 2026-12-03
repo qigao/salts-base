@@ -25,7 +25,7 @@ extern "C" {
  * - Maximum performance for non-threaded environments
  *
  * For thread-safe versions, use:
- * - ring_buffer_spsc.h for single-producer single-consumer
+ * - spsc_ring.h for single-producer single-consumer
  * - disruptor.h for multi-producer multi-consumer
  */
 typedef struct {
@@ -47,7 +47,7 @@ typedef struct {
  * @param[in] Size of data array
  * @retval None
  */
-SALTS_C_API void ring_init(ring_data_type *inst, uint8_t *data_array, size_t size);
+SALTS_API void ring_init(ring_data_type *inst, uint8_t *data_array, size_t size);
 
 /**
  * @brief Acquires a linear region in the bipartite buffer for writing
@@ -55,7 +55,7 @@ SALTS_C_API void ring_init(ring_data_type *inst, uint8_t *data_array, size_t siz
  * @param[in] Free linear space in the buffer required
  * @retval Pointer to the beginning of the linear space
  */
-SALTS_C_API uint8_t *ring_write_acquire(ring_data_type *inst, size_t free_required);
+SALTS_API uint8_t *ring_write_acquire(ring_data_type *inst, size_t free_required);
 
 /**
  * @brief Releases the bipartite buffer after a write
@@ -63,7 +63,7 @@ SALTS_C_API uint8_t *ring_write_acquire(ring_data_type *inst, size_t free_requir
  * @param[in] Bytes written to the linear space
  * @retval None
  */
-SALTS_C_API void ring_write_release(ring_data_type *inst, size_t written);
+SALTS_API void ring_write_release(ring_data_type *inst, size_t written);
 
 /**
  * @brief Acquires a linear region in the bipartite buffer for reading
@@ -71,7 +71,7 @@ SALTS_C_API void ring_write_release(ring_data_type *inst, size_t written);
  * @param[out] Available linear data in the buffer
  * @retval Pointer to the beginning of the data
  */
-SALTS_C_API uint8_t *ring_read_acquire(ring_data_type *inst, size_t *available);
+SALTS_API uint8_t *ring_read_acquire(ring_data_type *inst, size_t *available);
 
 /**
  * @brief Releases the bipartite buffer after a read
@@ -79,7 +79,7 @@ SALTS_C_API uint8_t *ring_read_acquire(ring_data_type *inst, size_t *available);
  * @param[in] Bytes read from the linear region
  * @retval None
  */
-SALTS_C_API void ring_read_release(ring_data_type *inst, size_t read);
+SALTS_API void ring_read_release(ring_data_type *inst, size_t read);
 
 #ifdef __cplusplus
 }

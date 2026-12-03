@@ -14,14 +14,21 @@
 extern int ios_audio_start(capture_t *capture);
 extern void ios_audio_stop(capture_t *capture);
 extern void ios_audio_destroy(capture_t *capture);
+extern void ios_audio_set_callback(capture_t *capture, audio_capture_cb callback,
+                                   void *context);
 
 extern int ios_video_start(capture_t *capture);
 extern void ios_video_stop(capture_t *capture);
 extern void ios_video_destroy(capture_t *capture);
+extern void ios_video_set_callback(capture_t *capture, video_capture_cb callback,
+                                   void *context);
 
 extern int ios_screen_start(capture_t *capture);
 extern void ios_screen_stop(capture_t *capture);
 extern void ios_screen_destroy(capture_t *capture);
+extern void ios_screen_set_callback(capture_t *capture, video_capture_cb callback,
+                                    void *context);
+extern void ios_screen_on_state(capture_t *capture, capture_state_cb callback);
 
 static void copy_nsstring(char *dst, size_t dst_size, NSString *value) {
     if (!dst || dst_size == 0) return;
@@ -157,6 +164,7 @@ static void ios_video_device_close(void *backend_ctx) {
 
 static int ios_video_device_list_modes(
     void *backend_ctx,
+    int standard_fps_only,
     video_native_mode_t *modes,
     size_t capacity,
     size_t *out_count) {
@@ -182,17 +190,17 @@ static int ios_video_device_list_modes(
                  range_index < (uint32_t)ranges.count;
                  ++range_index) {
                 AVFrameRateRange *range = ranges[range_index];
-                if (ios_video_make_mode(device, format_index, range_index, 0,
-                                        &modes[count], NULL, NULL) ==
-                    SALTS_CAPTURE_OK) {
-                    if (++count == capacity) goto done;
-                }
-                if (CMTimeCompare(range.minFrameDuration,
-                                  range.maxFrameDuration) != 0 &&
-                    ios_video_make_mode(device, format_index, range_index, 1,
-                                        &modes[count], NULL, NULL) ==
-                        SALTS_CAPTURE_OK) {
-                    if (++count == capacity) goto done;
+                unsigned endpoints = CMTimeCompare(range.minFrameDuration,
+                                                    range.maxFrameDuration) == 0
+                                     ? 1 : 2;
+                for (unsigned endpoint = 0; endpoint < endpoints; ++endpoint) {
+                    video_native_mode_t mode = {0};
+                    if (ios_video_make_mode(device, format_index, range_index, endpoint,
+                                      &mode, NULL, NULL) == SALTS_CAPTURE_OK &&
+                        (!standard_fps_only || video_mode_is_standard_fps(&mode))) {
+                        modes[count++] = mode;
+                        if (count == capacity) goto done;
+                    }
                 }
             }
         }
@@ -260,9 +268,10 @@ int capture_list_screens(capture_device_t *devices, int max_count) {
 
 int capture_start(capture_t *capture) {
     if (!capture) return -1;
-    if (capture->state == SALTS_CAPTURE_STATE_RUNNING) return 0;
+    if (capture->type == SALTS_CAPTURE_TYPE_SCREEN) return ios_screen_start(capture);
+    if (capture_get_state(capture) == SALTS_CAPTURE_STATE_RUNNING) return 0;
 
-    capture->state = SALTS_CAPTURE_STATE_STARTING;
+    __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STARTING, __ATOMIC_RELEASE);
 
     int result = -1;
     switch (capture->type) {
@@ -272,25 +281,27 @@ int capture_start(capture_t *capture) {
         case SALTS_CAPTURE_TYPE_VIDEO:
             result = ios_video_start(capture);
             break;
-        case SALTS_CAPTURE_TYPE_SCREEN:
-            result = ios_screen_start(capture);
-            break;
         default:
             result = -1;
             break;
     }
 
-    capture->state = (result == 0) ? SALTS_CAPTURE_STATE_RUNNING : SALTS_CAPTURE_STATE_ERROR;
-    if (capture->state_cb) {
-        capture->state_cb(capture, capture->state, capture->user_data);
-    }
+    capture_state_t state =
+        result == 0 ? SALTS_CAPTURE_STATE_RUNNING : SALTS_CAPTURE_STATE_ERROR;
+    __atomic_store_n(&capture->state, state, __ATOMIC_RELEASE);
+    if (capture->state_cb) capture->state_cb(capture, state, capture->user_data);
     return result;
 }
 
 void capture_stop(capture_t *capture) {
-    if (!capture || capture->state == SALTS_CAPTURE_STATE_STOPPED) return;
+    if (!capture) return;
+    if (capture->type == SALTS_CAPTURE_TYPE_SCREEN) {
+        ios_screen_stop(capture);
+        return;
+    }
+    if (capture_get_state(capture) == SALTS_CAPTURE_STATE_STOPPED) return;
 
-    capture->state = SALTS_CAPTURE_STATE_STOPPING;
+    __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STOPPING, __ATOMIC_RELEASE);
 
     switch (capture->type) {
         case SALTS_CAPTURE_TYPE_AUDIO:
@@ -299,16 +310,13 @@ void capture_stop(capture_t *capture) {
         case SALTS_CAPTURE_TYPE_VIDEO:
             ios_video_stop(capture);
             break;
-        case SALTS_CAPTURE_TYPE_SCREEN:
-            ios_screen_stop(capture);
-            break;
         default:
             break;
     }
 
-    capture->state = SALTS_CAPTURE_STATE_STOPPED;
+    __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STOPPED, __ATOMIC_RELEASE);
     if (capture->state_cb) {
-        capture->state_cb(capture, capture->state, capture->user_data);
+        capture->state_cb(capture, SALTS_CAPTURE_STATE_STOPPED, capture->user_data);
     }
 }
 
@@ -332,35 +340,38 @@ void capture_destroy(capture_t *capture) {
 }
 
 capture_state_t capture_get_state(capture_t *capture) {
-    return capture ? capture->state : SALTS_CAPTURE_STATE_STOPPED;
+    return capture ? __atomic_load_n(&capture->state, __ATOMIC_ACQUIRE)
+                   : SALTS_CAPTURE_STATE_STOPPED;
 }
 
 void capture_on_state(capture_t *capture, capture_state_cb cb) {
-    if (capture) capture->state_cb = cb;
+    if (!capture) return;
+    if (capture->type == SALTS_CAPTURE_TYPE_SCREEN) {
+        ios_screen_on_state(capture, cb);
+    } else {
+        capture->state_cb = cb;
+    }
 }
 
 void audio_capture_set_callback(capture_t *capture,
                                       audio_capture_cb cb,
                                       void *user_data) {
     if (!capture || capture->type != SALTS_CAPTURE_TYPE_AUDIO) return;
-    capture->audio_cb = cb;
-    capture->user_data = user_data;
+    ios_audio_set_callback(capture, cb, user_data);
 }
 
 void video_capture_set_callback(capture_t *capture,
                                       video_capture_cb cb,
                                       void *user_data) {
     if (!capture || capture->type != SALTS_CAPTURE_TYPE_VIDEO) return;
-    capture->video_cb = cb;
-    capture->user_data = user_data;
+    ios_video_set_callback(capture, cb, user_data);
 }
 
 void screen_capture_set_callback(capture_t *capture,
                                        video_capture_cb cb,
                                        void *user_data) {
     if (!capture || capture->type != SALTS_CAPTURE_TYPE_SCREEN) return;
-    capture->video_cb = cb;
-    capture->user_data = user_data;
+    ios_screen_set_callback(capture, cb, user_data);
 }
 
 /* Explicit iOS platform API contract; no generated CMake compatibility unit. */

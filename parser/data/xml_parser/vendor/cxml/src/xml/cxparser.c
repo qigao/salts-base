@@ -110,9 +110,10 @@ static void _cxml_p__raise_error(_cxml_parser *parser, const char *format, ...)
 }
 
 
-void _cxml_parser_init(
+void _cxml_parser_init_len(
         _cxml_parser *parser,
         const char *src,
+        size_t src_len,
         const char* file_name,
         bool stream)
 {
@@ -120,7 +121,7 @@ void _cxml_parser_init(
     cxml__assert((src || file_name),
             "cxml parser couldn't find any file "
             "name or xml source string.")
-    _cxml_lexer_init(&parser->cxlexer, src, file_name, stream);
+    _cxml_lexer_init_len(&parser->cxlexer, src, src_len, file_name, stream);
     _cxml_token_init(&parser->current_tok);
     _cxml_token_init(&parser->prev_tok);
     parser->err_msg = NULL;
@@ -131,7 +132,10 @@ void _cxml_parser_init(
     parser->root_element = NULL;
     parser->root_node = NULL;
     cxml_list_init(&parser->errors);
-    cxml_list_init(&parser->attr_list);
+    parser->attr_head = 0;
+    parser->attr_count = 0;
+    parser->attr_cap = (int)(sizeof(parser->attr_inline) / sizeof(parser->attr_inline[0]));
+    parser->attr_items = parser->attr_inline;
     cxml_table_init(&parser->attr_checker);
     parser->current_scope = NULL;
     parser->xml_doctype = NULL;
@@ -140,7 +144,7 @@ void _cxml_parser_init(
     parser->cfg = cxml_get_config();
     parser->has_error = false;
     parser->source = src;
-    parser->source_size = src ? strlen(src) : 0u;
+    parser->source_size = src_len;
     parser->limits.max_nodes = SIZE_MAX;
     parser->limits.max_attributes = SIZE_MAX;
     parser->limits.max_retained_string_bytes = SIZE_MAX;
@@ -150,6 +154,33 @@ void _cxml_parser_init(
     parser->pending_node = NULL;
     parser->pending_expanded_name = new_cxml_string();
     memset(&parser->error, 0, sizeof(parser->error));
+}
+
+void _cxml_parser_init(
+        _cxml_parser *parser,
+        const char *src,
+        const char* file_name,
+        bool stream)
+{
+    size_t len = (!stream && src) ? strlen(src) : 0u;
+    _cxml_parser_init_len(parser, src, len, file_name, stream);
+}
+
+static void _cxml_parser_push_attr(_cxml_parser *parser, void *item) {
+    if (parser->attr_count >= parser->attr_cap) {
+        int new_cap = parser->attr_cap * 2;
+        void **next;
+        if (parser->attr_items == parser->attr_inline) {
+            next = ALLOC(void *, new_cap);
+            memcpy(next, parser->attr_inline,
+                   (size_t)parser->attr_count * sizeof(void *));
+        } else {
+            next = RALLOC(void *, parser->attr_items, new_cap);
+        }
+        parser->attr_items = next;
+        parser->attr_cap = new_cap;
+    }
+    parser->attr_items[parser->attr_count++] = item;
 }
 
 static void _cxml_p__track_pending(_cxml_parser *parser, void *node) {
@@ -162,7 +193,6 @@ static void _cxml_p__adopt_pending(_cxml_parser *parser, void *node) {
 
 static void _cxml_p__free_unowned(_cxml_parser *parser) {
     struct _cxml_scope_table *scope;
-    int stack_index;
 
     if (parser->pending_node != NULL) {
         void *pending = parser->pending_node;
@@ -171,14 +201,13 @@ static void _cxml_p__free_unowned(_cxml_parser *parser) {
         if (pending == parser->xml_doctype) parser->xml_doctype = NULL;
         cxml_node_free(pending);
     }
-    while (!cxml_list_is_empty(&parser->attr_list)) {
-        cxml_node_free(cxml_list_safe_delete(&parser->attr_list, false));
+    while (parser->attr_head < parser->attr_count) {
+        cxml_node_free(parser->attr_items[parser->attr_head++]);
     }
-    for (stack_index = 0;
-         stack_index + 1 < _cxml_stack_size(&parser->_cx_stack);
-         ++stack_index) {
-        cxml_elem_node_free(
-            cxml_list_get(&parser->_cx_stack.stack, stack_index));
+    parser->attr_head = 0;
+    parser->attr_count = 0;
+    while (_cxml_stack_size(&parser->_cx_stack) > 1) {
+        cxml_elem_node_free(_cxml_stack__pop(&parser->_cx_stack));
     }
     if (parser->xml_header != NULL && !parser->has_header) {
         cxml_xhdr_node_free(parser->xml_header);
@@ -210,12 +239,16 @@ void _cxml_parser_free(_cxml_parser *cxparser) {
     _cxml_p__free_unowned(cxparser);
     // free stack
     _cxml_stack_free(&(cxparser->_cx_stack));
+    if (cxparser->attr_items != cxparser->attr_inline) {
+        FREE(cxparser->attr_items);
+    }
     cxml_list_free(&cxparser->errors);
     // we do not free the root node as this would be used by other processes
-    cxml_list_free(&cxparser->attr_list);
-    cxml_free_attr_checker(&cxparser->attr_checker);
+    if (cxparser->attr_checker.capacity > 0) {
+        cxml_free_attr_checker(&cxparser->attr_checker);
+    }
     // make freed state definite
-    _cxml_parser_init(cxparser, "", NULL, false);
+    _cxml_parser_init_len(cxparser, "", 0u, NULL, false);
 }
 
 void cxml_free_attr_checker(cxml_table *attr_checker){
@@ -372,6 +405,10 @@ _cxml_p__check_equals(const char *str_val, const char *check, int len1, int len2
     return 1;
 }
 
+static const uint8_t k_cxml_pred_entity[256] = {
+    ['&'] = 1u, ['<'] = 1u, ['>'] = 1u, ['\''] = 1u, ['"'] = 1u
+};
+
 static void
 _cxml_p__check_pred_entity(cxml_string *str, int *has, cxml_config *cfg) {
     /*
@@ -379,8 +416,15 @@ _cxml_p__check_pred_entity(cxml_string *str, int *has, cxml_config *cfg) {
      */
     // "<>&\"'"
     if (cfg->transpose_text) { // transpose forward
-        // check if any untransposed predefined entity (&, <, >) exists in str
-        *has = strpbrk(cxml_string_as_raw(str), _CXML_PRED_ENTITY) ? 1 : 0;
+        const char *raw = str->_raw_chars;
+        unsigned int len = str->_len;
+        for (unsigned int i = 0u; i < len; ++i) {
+            if (k_cxml_pred_entity[(unsigned char)raw[i]]) {
+                *has = 1;
+                return;
+            }
+        }
+        *has = 0;
         return;
     }
     *has = -1;
@@ -422,10 +466,13 @@ int _cxml_is_ns_URI_equal(const char *found, const char *expected, int f_len, in
     return memcmp(start, expected, e_len) == 0;
 }
 
-inline static void _backtrack_ns_scope(_cxml_parser *parser) {
-    struct _cxml_scope_table *scope = parser->current_scope;
-    parser->current_scope = scope->enclosing_scope;
-    _cxml_scope_table_free(scope);
+inline static void _backtrack_ns_scope(_cxml_parser *parser,
+                                       cxml_elem_node *node) {
+    if (parser->current_scope && parser->current_scope->owner_elem == node) {
+        struct _cxml_scope_table *scope = parser->current_scope;
+        parser->current_scope = scope->enclosing_scope;
+        _cxml_scope_table_free(scope);
+    }
 }
 
 inline static void _set_lname(cxml_name *name, int lname_len){
@@ -488,21 +535,48 @@ static void x__name(_cxml_parser *cxparser) {
 
     _cxml_p__reserve_string(cxparser,
                             (size_t)cxparser->current_tok.length);
-    _cxml_append_or_init_tok(&node->name.qname, &cxparser->current_tok, cxparser);
-    _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
-
-    if (cxparser->current_tok.type == CXML_TOKEN_COLON) {
-        pname_len = cxml_string_len(&node->name.qname);  // get the length of the namespace prefix
-        _cxml_p__reserve_string(cxparser, 1u);
-        cxml_string_append(&node->name.qname, ":", 1);
-        _cxml_p__advance(cxparser);     // move past CXML_TOKEN_COLON
+    if (!cxparser->cxlexer._stream) {
+        _cxml_token first_tok = cxparser->current_tok;
         _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
-        _cxml_p__reserve_string(cxparser,
-                                (size_t)cxparser->prev_tok.length);
-        _cxml_append_or_init_tok(&node->name.qname, &cxparser->prev_tok, cxparser);
-        _set_name(&node->name, pname_len, cxparser->prev_tok.length);
-    }else{
-        _set_lname(&node->name, cxparser->prev_tok.length);
+        if (cxparser->current_tok.type == CXML_TOKEN_COLON) {
+            pname_len = first_tok.length;
+            _cxml_p__reserve_string(cxparser, 1u);
+            _cxml_p__advance(cxparser);     // move past CXML_TOKEN_COLON
+            _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
+            _cxml_p__reserve_string(cxparser,
+                                    (size_t)cxparser->prev_tok.length);
+            int lname_len = cxparser->prev_tok.length;
+            unsigned int total_len = (unsigned int)(pname_len + 1 + lname_len);
+            cxml_string_reserve(&node->name.qname, total_len + 1u);
+            memcpy(node->name.qname._raw_chars, first_tok.start, (size_t)pname_len);
+            node->name.qname._raw_chars[pname_len] = ':';
+            memcpy(node->name.qname._raw_chars + pname_len + 1,
+                   cxparser->prev_tok.start, (size_t)lname_len);
+            node->name.qname._len = total_len;
+            node->name.qname._raw_chars[total_len] = '\0';
+            _set_name(&node->name, pname_len, lname_len);
+        } else {
+            cxml_string_append(&node->name.qname, first_tok.start,
+                               (unsigned int)first_tok.length);
+            _set_lname(&node->name, first_tok.length);
+        }
+    } else {
+        _cxml_append_or_init_tok(&node->name.qname, &cxparser->current_tok, cxparser);
+        _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
+
+        if (cxparser->current_tok.type == CXML_TOKEN_COLON) {
+            pname_len = cxml_string_len(&node->name.qname);  // get the length of the namespace prefix
+            _cxml_p__reserve_string(cxparser, 1u);
+            cxml_string_append(&node->name.qname, ":", 1);
+            _cxml_p__advance(cxparser);     // move past CXML_TOKEN_COLON
+            _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
+            _cxml_p__reserve_string(cxparser,
+                                    (size_t)cxparser->prev_tok.length);
+            _cxml_append_or_init_tok(&node->name.qname, &cxparser->prev_tok, cxparser);
+            _set_name(&node->name, pname_len, cxparser->prev_tok.length);
+        } else {
+            _set_lname(&node->name, cxparser->prev_tok.length);
+        }
     }
 
     // obtain root element
@@ -510,10 +584,7 @@ static void x__name(_cxml_parser *cxparser) {
     {
         cxparser->root_element = node;
     }
-    // create a new namespace scope:
-    struct _cxml_scope_table *new_scope = _cxml_scope_table_new();
-    new_scope->enclosing_scope = cxparser->current_scope;
-    cxparser->current_scope = new_scope;
+    /* Namespace scope is allocated lazily in x__ns when xmlns is declared. */
 }
 
 static void x__ns(_cxml_parser *cxparser){
@@ -651,6 +722,13 @@ static void x__ns(_cxml_parser *cxparser){
                                cxparser);
     _cxml_p__consume(cxparser, CXML_TOKEN_STRING);
     namespace->is_default = !is_prefix;
+    if (cxparser->current_scope == NULL ||
+        cxparser->current_scope->owner_elem != namespace->parent) {
+        struct _cxml_scope_table *new_scope = _cxml_scope_table_new();
+        new_scope->owner_elem = namespace->parent;
+        new_scope->enclosing_scope = cxparser->current_scope;
+        cxparser->current_scope = new_scope;
+    }
     // insert the namespace into the current scope
     if (_cxml_scope_table_insert(cxparser->current_scope,
                              is_prefix ?
@@ -663,8 +741,8 @@ static void x__ns(_cxml_parser *cxparser){
         _cxml_p__handle_error(cxparser, NULL);
     }
     namespace->pos = ++cxparser->pos_c;
-    // append to `attr_list` for later resolution
-    cxml_list_append(&cxparser->attr_list, namespace);
+    // append to attr staging for later resolution
+    _cxml_parser_push_attr(cxparser, namespace);
     _cxml_p__adopt_pending(cxparser, namespace);
 }
 
@@ -675,7 +753,8 @@ static void x__attr(_cxml_parser *cxparser) {
      */
     // name="value"
 
-    if (_cxml_p__check_equals(cxparser->current_tok.start,
+    if (cxparser->current_tok.length == 5 &&
+        _cxml_p__check_equals(cxparser->current_tok.start,
                               _cxml_xmlns_name,
                               cxparser->current_tok.length, 5))
     {
@@ -690,24 +769,51 @@ static void x__attr(_cxml_parser *cxparser) {
         _cxml_p__track_pending(cxparser, attr);
         attr->source = _cxml_p__token_location(cxparser,
                                                &cxparser->current_tok);
-        _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
         attr->pos = ++cxparser->pos_c;
-        _cxml_append_or_init_tok(&attr->name.qname, &cxparser->prev_tok, cxparser);
-
-        if (cxparser->current_tok.type == CXML_TOKEN_COLON){  // namespaced attributes
-            pname_len = cxparser->prev_tok.length;
-            _cxml_p__reserve_string(cxparser, 1u);
-            cxml_string_append(&attr->name.qname, ":", 1);
-            _cxml_p__advance(cxparser);     // move past CXML_TOKEN_COLON
+        if (!cxparser->cxlexer._stream) {
+            _cxml_token first_tok = cxparser->current_tok;
             _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
-            _cxml_p__reserve_string(cxparser,
-                                    (size_t)cxparser->prev_tok.length);
-            _cxml_append_or_init_tok(&attr->name.qname,
-                                     &cxparser->prev_tok,
-                                     cxparser);
-            _set_name(&attr->name, pname_len, cxparser->prev_tok.length);
-        }else{
-            _set_lname(&attr->name, cxparser->prev_tok.length);
+            if (cxparser->current_tok.type == CXML_TOKEN_COLON) {
+                pname_len = first_tok.length;
+                _cxml_p__reserve_string(cxparser, 1u);
+                _cxml_p__advance(cxparser);     // move past CXML_TOKEN_COLON
+                _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
+                _cxml_p__reserve_string(cxparser,
+                                        (size_t)cxparser->prev_tok.length);
+                int lname_len = cxparser->prev_tok.length;
+                unsigned int total_len = (unsigned int)(pname_len + 1 + lname_len);
+                cxml_string_reserve(&attr->name.qname, total_len + 1u);
+                memcpy(attr->name.qname._raw_chars, first_tok.start, (size_t)pname_len);
+                attr->name.qname._raw_chars[pname_len] = ':';
+                memcpy(attr->name.qname._raw_chars + pname_len + 1,
+                       cxparser->prev_tok.start, (size_t)lname_len);
+                attr->name.qname._len = total_len;
+                attr->name.qname._raw_chars[total_len] = '\0';
+                _set_name(&attr->name, pname_len, lname_len);
+            } else {
+                cxml_string_append(&attr->name.qname, first_tok.start,
+                                   (unsigned int)first_tok.length);
+                _set_lname(&attr->name, first_tok.length);
+            }
+        } else {
+            _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
+            _cxml_append_or_init_tok(&attr->name.qname, &cxparser->prev_tok, cxparser);
+
+            if (cxparser->current_tok.type == CXML_TOKEN_COLON){  // namespaced attributes
+                pname_len = cxparser->prev_tok.length;
+                _cxml_p__reserve_string(cxparser, 1u);
+                cxml_string_append(&attr->name.qname, ":", 1);
+                _cxml_p__advance(cxparser);     // move past CXML_TOKEN_COLON
+                _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
+                _cxml_p__reserve_string(cxparser,
+                                        (size_t)cxparser->prev_tok.length);
+                _cxml_append_or_init_tok(&attr->name.qname,
+                                         &cxparser->prev_tok,
+                                         cxparser);
+                _set_name(&attr->name, pname_len, cxparser->prev_tok.length);
+            }else{
+                _set_lname(&attr->name, cxparser->prev_tok.length);
+            }
         }
         _cxml_p__consume(cxparser, CXML_TOKEN_EQUAL);
         _cxml_p__reserve_string(cxparser,
@@ -716,12 +822,11 @@ static void x__attr(_cxml_parser *cxparser) {
                                    cxparser->current_tok.start,
                                    cxparser->current_tok.length,
                                    cxparser);
-        cxml_set_literal(&attr->number_value, cxparser->current_tok.literal_type, &attr->value);
         attr->parent = _cxml_stack__get(&cxparser->_cx_stack);
         _cxml_p__consume(cxparser, CXML_TOKEN_STRING);
         attr->parent->has_attribute = true;
-        // add to `attributes` for later namespace resolution
-        cxml_list_append(&cxparser->attr_list, attr);
+        // add to attr staging for later namespace resolution
+        _cxml_parser_push_attr(cxparser, attr);
         _cxml_p__adopt_pending(cxparser, attr);
     }
 }
@@ -1102,9 +1207,6 @@ static void x__text(_cxml_parser *cxparser) {
                 TEXT->has_entity = true; // useful for transposition
             }
         }
-        // literals
-        // set text literal type and numeric val if applicable
-        cxml_set_literal(&TEXT->number_value, cxparser->current_tok.literal_type, &TEXT->value);
         if (_cxml_node_type(TEXT->parent) == CXML_ELEM_NODE){
             cxml_list_append(&_unwrap_cxnode(cxml_elem_node, TEXT->parent)->children, TEXT);
             _unwrap_cxnode(cxml_elem_node, TEXT->parent)->has_text = 1;
@@ -1139,16 +1241,15 @@ static void x__wrap_elem(_cxml_parser *cxparser, cxml_elem_node *node) {
             _cxml_p__consume(cxparser, CXML_TOKEN_IDENTIFIER);
             _cxml_p__consume(cxparser, CXML_TOKEN_COLON);
             int len = pname.length + cxparser->current_tok.length + 1;
-            char *buff = ALLOC(char, len + 1);
-            memcpy(buff, pname.start, pname.length);
-            *(buff + pname.length) = ':';
-            memcpy(buff + pname.length + 1, cxparser->current_tok.start,
-                   cxparser->current_tok.length);
-            buff[len] = '\0';
+            bool eq = ((int)node->name.qname._len == len) &&
+                      (memcmp(node->name.qname._raw_chars, pname.start,
+                              (size_t)pname.length) == 0) &&
+                      (node->name.qname._raw_chars[pname.length] == ':') &&
+                      (memcmp(node->name.qname._raw_chars + pname.length + 1,
+                              cxparser->current_tok.start,
+                              (size_t)cxparser->current_tok.length) == 0);
             // free `pname`
             _cxml_free_unused_tok(&pname, cxparser)
-            bool eq = cxml_string_lraw_equals(&node->name.qname, buff, len);
-            FREE(buff);
             if (eq) goto _if;
             goto _else;
         }
@@ -1181,7 +1282,7 @@ static void x__wrap_elem(_cxml_parser *cxparser, cxml_elem_node *node) {
         node->is_self_enclosing = true;
     }
     _cxml_p__consume(cxparser, CXML_TOKEN_G_THAN);
-    _backtrack_ns_scope(cxparser);
+    _backtrack_ns_scope(cxparser, node);
 }
 
 static void _cxml_ns_error(
@@ -1203,20 +1304,32 @@ static cxml_ns_node *_get_ns(
         const char* _name)
 {
     if (name){
-        char *buff = ALLOC(char, name->pname_len + 1);
-        memcpy(buff, name->pname, name->pname_len);
-        buff[name->pname_len] = '\0';
-        cxml_ns_node *ns = _cxml_scope_table_lookup(parser->current_scope, buff);
-        FREE(buff);
-        return ns;
+        return _cxml_scope_table_lookup_len(
+            parser->current_scope, name->pname, name->pname_len);
     }
     return _cxml_scope_table_lookup(parser->current_scope, _name);
 }
 
+static void _cxml_insert_expanded_attr(_cxml_parser *parser,
+                                       cxml_attr_node *attr,
+                                       cxml_ns_node *ns) {
+    parser->pending_expanded_name = new_cxml_string();
+    cxml_string_reserve(
+        &parser->pending_expanded_name,
+        ns->uri._len + 1u + (unsigned int)attr->name.lname_len + 1u);
+    cxml_string_str_append(&parser->pending_expanded_name, &ns->uri);
+    cxml_string_append(&parser->pending_expanded_name, ":", 1);
+    cxml_string_append(&parser->pending_expanded_name,
+                       attr->name.lname, (unsigned int)attr->name.lname_len);
+    (void)cxml_table_put(
+        &parser->attr_checker,
+        cxml_string_as_raw(&parser->pending_expanded_name),
+        cxml_string_as_raw(&parser->pending_expanded_name));
+    parser->pending_expanded_name = new_cxml_string();
+}
+
 static void _resolve_namespace(_cxml_parser *parser, cxml_elem_node *elem)
 {
-    // one way to optimize this is to not deal with namespace resolution
-    // first try to resolve element
     cxml_ns_node *ns;
     if (elem->name.pname)
     {
@@ -1226,24 +1339,31 @@ static void _resolve_namespace(_cxml_parser *parser, cxml_elem_node *elem)
         }
         elem->namespace = ns;
         elem->is_namespaced = 1;
-    }else if (parser->cfg.allow_default_namespace){ // we need to check for default namespaces
-        // we do not need to check if ns is NULL or not, since ns is a default
-        ns = _get_ns(parser, NULL, _cxml_xmlns_name);
-        // we need to prevent global namespace 'xmlns' or 'xml' from being attached to `elem`
-        // since those aren't default namespaces (xmlns:xml=".../" && xmlns:xmlns=".../")
-        // the global `xml` namespace requires that the element or attribute
-        // explicitly uses the `xml` prefix, and the global `xmlns` namespace cannot be
-        // used as a namespace prefix with an element or attribute
+    }else if (parser->cfg.allow_default_namespace &&
+              parser->current_scope != NULL &&
+              parser->current_scope->enclosing_scope != NULL){
+        ns = _cxml_scope_table_lookup_len(
+            parser->current_scope, _cxml_xmlns_name,
+            _CXML_RESERVED_NS_PREFIX_XMLNS_LEN);
         if (ns && ns->is_default){ // only bind a default namespace to `elem`
             elem->namespace = ns;
             elem->is_namespaced = 1;
         }
     }
+
+    if (parser->attr_head >= parser->attr_count) {
+        parser->attr_head = 0;
+        parser->attr_count = 0;
+        return;
+    }
+
     // next we resolve attributes
     cxml_attr_node *attr;
-    while (!cxml_list_is_empty(&parser->attr_list))
+    cxml_attr_node *seen_prefixed[16];
+    int seen_prefixed_count = 0;
+    while (parser->attr_head < parser->attr_count)
     {
-        void *node = cxml_list_safe_delete(&parser->attr_list, false);
+        void *node = parser->attr_items[parser->attr_head++];
         attr = node;
         _cxml_p__track_pending(parser, node);
         if (attr->_type == CXML_NS_NODE){
@@ -1264,44 +1384,65 @@ static void _resolve_namespace(_cxml_parser *parser, cxml_elem_node *elem)
             }
             attr->namespace = ns;
             if (parser->cfg.ensure_ns_attribute_unique){
-                parser->pending_expanded_name = new_cxml_string();
-                // expand `x:name` to `foo-uri:name`
-                cxml_string_str_append(&parser->pending_expanded_name,
-                                       &ns->uri);
-                cxml_string_append(&parser->pending_expanded_name, ":", 1);
-                cxml_string_append(&parser->pending_expanded_name,
-                                   attr->name.lname, attr->name.lname_len);
+                if (seen_prefixed_count < 16 && parser->attr_checker.capacity == 0) {
+                    for (int k = 0; k < seen_prefixed_count; ++k) {
+                        cxml_attr_node *prev = seen_prefixed[k];
+                        if (prev->name.lname_len == attr->name.lname_len &&
+                            memcmp(prev->name.lname, attr->name.lname,
+                                   (size_t)attr->name.lname_len) == 0 &&
+                            (prev->namespace == ns ||
+                             cxml_string_equals(&prev->namespace->uri, &ns->uri)))
+                        {
+                            goto err;
+                        }
+                    }
+                    seen_prefixed[seen_prefixed_count++] = attr;
+                } else {
+                    if (parser->attr_checker.capacity == 0) {
+                        for (int k = 0; k < seen_prefixed_count; ++k) {
+                            _cxml_insert_expanded_attr(
+                                parser, seen_prefixed[k], seen_prefixed[k]->namespace);
+                        }
+                    }
+                    parser->pending_expanded_name = new_cxml_string();
+                    cxml_string_reserve(
+                        &parser->pending_expanded_name,
+                        ns->uri._len + 1u + (unsigned int)attr->name.lname_len + 1u);
+                    cxml_string_str_append(&parser->pending_expanded_name, &ns->uri);
+                    cxml_string_append(&parser->pending_expanded_name, ":", 1);
+                    cxml_string_append(&parser->pending_expanded_name,
+                                       attr->name.lname,
+                                       (unsigned int)attr->name.lname_len);
 
-                // Constraint (4) Attributes Unique
-                if (cxml_table_get(&parser->attr_checker,
-                                   cxml_string_as_raw(
-                                       &parser->pending_expanded_name)) != NULL)
-                {
-                    cxml_string_free(&parser->pending_expanded_name);
-                    goto err;
+                    // Constraint (4) Attributes Unique
+                    if (cxml_table_get(&parser->attr_checker,
+                                       cxml_string_as_raw(
+                                           &parser->pending_expanded_name)) != NULL)
+                    {
+                        cxml_string_free(&parser->pending_expanded_name);
+                        goto err;
+                    }
+                    (void)cxml_table_put(&parser->attr_checker,
+                                         cxml_string_as_raw(
+                                             &parser->pending_expanded_name),
+                                         cxml_string_as_raw(
+                                             &parser->pending_expanded_name));
+                    parser->pending_expanded_name = new_cxml_string();
                 }
-                (void)cxml_table_put(&parser->attr_checker,
-                                     cxml_string_as_raw(
-                                         &parser->pending_expanded_name),
-                                     cxml_string_as_raw(
-                                         &parser->pending_expanded_name));
-                parser->pending_expanded_name = new_cxml_string();
             }
-            if (cxml_table_get(elem->attributes,
-                               cxml_string_as_raw(&attr->name.qname)) != NULL) {
+            if (cxml_table_put_if_absent(elem->attributes,
+                                         cxml_string_as_raw(&attr->name.qname),
+                                         attr) == 2) {
                 goto err;
             }
-            (void)cxml_table_put(elem->attributes,
-                                 cxml_string_as_raw(&attr->name.qname), attr);
         }
         else{ // Constraint (4) Attributes Unique
-            if (cxml_table_get(elem->attributes,
-                               cxml_string_as_raw(&attr->name.qname)) != NULL)
+            if (cxml_table_put_if_absent(elem->attributes,
+                                         cxml_string_as_raw(&attr->name.qname),
+                                         attr) == 2)
             {
                 goto err;
             }
-            (void)cxml_table_put(elem->attributes,
-                                 cxml_string_as_raw(&attr->name.qname), attr);
         }
         _cxml_p__adopt_pending(parser, node);
         continue;
@@ -1311,11 +1452,11 @@ static void _resolve_namespace(_cxml_parser *parser, cxml_elem_node *elem)
                          parser->cxlexer.line,
                          cxml_string_as_raw(&attr->name.qname))
     }
-    // free attributes stored earlier in x__attr()
-    cxml_list_free(&parser->attr_list);
-    // free any allocated string and the attr_checker,
-    // used in namespace uniqueness validation
-    cxml_free_attr_checker(&parser->attr_checker);
+    parser->attr_head = 0;
+    parser->attr_count = 0;
+    if (parser->attr_checker.capacity > 0) {
+        cxml_free_attr_checker(&parser->attr_checker);
+    }
 }
 
 static void x__elem(_cxml_parser *cxparser) {
@@ -1617,15 +1758,18 @@ cxml_root_node* cxml_parse_xml_lazy(const char *file_name) {
     return root;
 }
 
-cxml_root_node* cxml_parse_xml_limited(const char *src,
-                                       const cxml_parse_limits *limits,
-                                       cxml_parse_error *error) {
+cxml_root_node* cxml_parse_xml_limited_len(const char *src,
+                                           size_t src_len,
+                                           const cxml_parse_limits *limits,
+                                           cxml_arena *arena,
+                                           cxml_parse_error *error) {
     /*
      * parse xml into a root node
      */
     cxml__assert(src, "Expected source string.")
     _cxml_parser cxparser;
-    _cxml_parser_init(&cxparser, src, NULL, false);
+    cxml_set_active_arena(arena);
+    _cxml_parser_init_len(&cxparser, src, src_len, NULL, false);
     if (limits != NULL) cxparser.limits = *limits;
     if (setjmp(cxparser.error_jmp)) {
         // parse error: clean up and return NULL
@@ -1635,6 +1779,8 @@ cxml_root_node* cxml_parse_xml_limited(const char *src,
         _cxml_lexer_close(&cxparser.cxlexer);
         _cxml_parser_free(&cxparser);
         if (root) cxml_root_node_free(root);
+        cxml_set_active_arena(NULL);
+        if (arena) cxml_arena_destroy(arena);
         return NULL;
     }
     cxml_set_failure_handler(_cxml_p__handle_fatal, &cxparser);
@@ -1643,7 +1789,14 @@ cxml_root_node* cxml_parse_xml_limited(const char *src,
     _cxml_lexer_close(&cxparser.cxlexer);
     cxml_root_node *root = cxparser.root_node;
     _cxml_parser_free(&cxparser);
+    cxml_set_active_arena(NULL);
     return root;
+}
+
+cxml_root_node* cxml_parse_xml_limited(const char *src,
+                                       const cxml_parse_limits *limits,
+                                       cxml_parse_error *error) {
+    return cxml_parse_xml_limited_len(src, src ? strlen(src) : 0u, limits, NULL, error);
 }
 
 cxml_root_node* cxml_parse_xml_ex(const char *src, cxml_parse_error *error) {

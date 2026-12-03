@@ -7,12 +7,13 @@
 #include <SLES/OpenSLES.h>
 #include <SLES/OpenSLES_Android.h>
 #include <stdlib.h>
-#include <string.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+#include <stdint.h>
 
 #include <core/tlog.h>
 
 #define BUFFER_COUNT 4
-#define FRAMES_PER_BUFFER 480  /* 10ms @ 48kHz */
 
 /* =============================================================================
  * Audio Context
@@ -32,11 +33,13 @@ typedef struct android_audio_ctx_t {
 
     /* Buffers */
     int16_t *buffers[BUFFER_COUNT];
-    size_t buffer_size;
+    SLuint32 buffer_size;
+    size_t frames_per_buffer;
     int current_buffer;
 
     /* State */
-    int capturing;
+    atomic_bool capturing;
+    atomic_uint queue_error;
 
     /* Callback */
     void (*on_audio)(void *user_data, const int16_t *data, size_t frames);
@@ -52,18 +55,23 @@ int android_audio_stop(android_audio_ctx_t *ctx);
 static void opensles_buffer_queue_callback(SLAndroidSimpleBufferQueueItf bq, void *context) {
     android_audio_ctx_t *ctx = (android_audio_ctx_t *)context;
 
+    if (!atomic_load_explicit(&ctx->capturing, memory_order_acquire)) return;
+
     /* Get current buffer */
     int16_t *buffer = ctx->buffers[ctx->current_buffer];
 
     /* Call user callback */
     if (ctx->on_audio) {
-        ctx->on_audio(ctx->user_data, buffer, FRAMES_PER_BUFFER);
+        ctx->on_audio(ctx->user_data, buffer, ctx->frames_per_buffer);
     }
 
-    /* Enqueue buffer again */
-    (*bq)->Enqueue(bq, buffer, ctx->buffer_size);
-
-    /* Move to next buffer */
+    if (!atomic_load_explicit(&ctx->capturing, memory_order_acquire)) return;
+    SLresult result = (*bq)->Enqueue(bq, buffer, ctx->buffer_size);
+    if (result != SL_RESULT_SUCCESS) {
+        atomic_store_explicit(&ctx->queue_error, result, memory_order_release);
+        atomic_store_explicit(&ctx->capturing, false, memory_order_release);
+        return;
+    }
     ctx->current_buffer = (ctx->current_buffer + 1) % BUFFER_COUNT;
 }
 
@@ -172,52 +180,40 @@ static int opensles_init(android_audio_ctx_t *ctx) {
         return -1;
     }
 
-
     return 0;
 }
 
-static int opensles_start(android_audio_ctx_t *ctx) {
-    /* Enqueue all buffers */
+static SLresult opensles_start(android_audio_ctx_t *ctx) {
+    ctx->current_buffer = 0;
+    atomic_store_explicit(&ctx->queue_error, SL_RESULT_SUCCESS,
+                          memory_order_relaxed);
     for (int i = 0; i < BUFFER_COUNT; i++) {
-        (*ctx->buffer_queue)->Enqueue(ctx->buffer_queue,
-                                      ctx->buffers[i],
-                                      ctx->buffer_size);
+        SLresult result = (*ctx->buffer_queue)->Enqueue(ctx->buffer_queue,
+                                                       ctx->buffers[i],
+                                                       ctx->buffer_size);
+        if (result != SL_RESULT_SUCCESS) return result;
     }
 
-    /* Start recording */
-    SLresult result = (*ctx->recorder)->SetRecordState(ctx->recorder,
-                                                       SL_RECORDSTATE_RECORDING);
-    if (result != SL_RESULT_SUCCESS) {
-        SALTS_LOG_ERROR(tlog_get_default(), "capture", "Failed to start recording");
-        return -1;
-    }
-
-
-    return 0;
-}
-
-static int opensles_stop(android_audio_ctx_t *ctx) {
-    if (ctx->recorder) {
-        (*ctx->recorder)->SetRecordState(ctx->recorder, SL_RECORDSTATE_STOPPED);
-    }
-
-    if (ctx->buffer_queue) {
-        (*ctx->buffer_queue)->Clear(ctx->buffer_queue);
-    }
-
-
-    return 0;
+    atomic_store_explicit(&ctx->capturing, true, memory_order_release);
+    return (*ctx->recorder)->SetRecordState(ctx->recorder,
+                                           SL_RECORDSTATE_RECORDING);
 }
 
 static void opensles_cleanup(android_audio_ctx_t *ctx) {
+    atomic_store_explicit(&ctx->capturing, false, memory_order_release);
     if (ctx->recorder_object) {
+        /* Destroy waits for the native callback to exit. STOPPED and Clear
+         * can generate callbacks, so neither is a restart boundary. */
         (*ctx->recorder_object)->Destroy(ctx->recorder_object);
         ctx->recorder_object = NULL;
+        ctx->recorder = NULL;
+        ctx->buffer_queue = NULL;
     }
 
     if (ctx->engine_object) {
         (*ctx->engine_object)->Destroy(ctx->engine_object);
         ctx->engine_object = NULL;
+        ctx->engine = NULL;
     }
 }
 
@@ -225,17 +221,28 @@ static void opensles_cleanup(android_audio_ctx_t *ctx) {
  * Public API
  * ============================================================================= */
 
-android_audio_ctx_t *android_audio_create(int sample_rate, int channels) {
+android_audio_ctx_t *android_audio_create(int sample_rate, int channels,
+                                           int frame_size_ms) {
+    if (sample_rate <= 0 || (channels != 1 && channels != 2) ||
+        frame_size_ms <= 0) {
+        return NULL;
+    }
+    uint64_t frames = (uint64_t)sample_rate * (uint64_t)frame_size_ms / 1000u;
+    size_t frame_bytes = (size_t)channels * sizeof(int16_t);
+    if (frames == 0 || frames > UINT32_MAX / frame_bytes ||
+        frames > SIZE_MAX / frame_bytes) {
+        return NULL;
+    }
+
     android_audio_ctx_t *ctx = (android_audio_ctx_t *)calloc(1, sizeof(android_audio_ctx_t));
     if (!ctx) return NULL;
 
     ctx->sample_rate = sample_rate;
     ctx->channels = channels;
-    ctx->capturing = 0;
-    ctx->current_buffer = 0;
-
-    /* Allocate buffers */
-    ctx->buffer_size = FRAMES_PER_BUFFER * channels * sizeof(int16_t);
+    atomic_init(&ctx->capturing, false);
+    atomic_init(&ctx->queue_error, SL_RESULT_SUCCESS);
+    ctx->frames_per_buffer = (size_t)frames;
+    ctx->buffer_size = (SLuint32)(ctx->frames_per_buffer * frame_bytes);
     for (int i = 0; i < BUFFER_COUNT; i++) {
         ctx->buffers[i] = (int16_t *)malloc(ctx->buffer_size);
         if (!ctx->buffers[i]) {
@@ -248,9 +255,7 @@ android_audio_ctx_t *android_audio_create(int sample_rate, int channels) {
     }
 
     /* The single configured native backend must initialize successfully. */
-    int ret = opensles_init(ctx);
-
-    if (ret != 0) {
+    if (opensles_init(ctx) != 0) {
         opensles_cleanup(ctx);
         for (int i = 0; i < BUFFER_COUNT; i++) {
             free(ctx->buffers[i]);
@@ -259,46 +264,55 @@ android_audio_ctx_t *android_audio_create(int sample_rate, int channels) {
         return NULL;
     }
 
-
     return ctx;
 }
 
 void android_audio_destroy(android_audio_ctx_t *ctx) {
     if (!ctx) return;
 
-    if (ctx->capturing) {
-        android_audio_stop(ctx);
-    }
-
-    opensles_cleanup(ctx);
-
+    android_audio_stop(ctx);
     for (int i = 0; i < BUFFER_COUNT; i++) {
         free(ctx->buffers[i]);
     }
-
     free(ctx);
 }
 
 int android_audio_start(android_audio_ctx_t *ctx) {
-    if (!ctx || ctx->capturing) return -1;
-
-    int ret = opensles_start(ctx);
-
-    if (ret == 0) {
-        ctx->capturing = 1;
+    if (!ctx || atomic_load_explicit(&ctx->capturing, memory_order_acquire)) {
+        return -1;
     }
 
-    return ret;
+    if (!ctx->recorder_object && opensles_init(ctx) != 0) {
+        opensles_cleanup(ctx);
+        return -1;
+    }
+    SLresult result = opensles_start(ctx);
+    if (result != SL_RESULT_SUCCESS) {
+        opensles_cleanup(ctx);
+        SALTS_LOG_ERRORF(tlog_get_default(), "capture",
+                         "Failed to start OpenSL ES capture queue: {}", result);
+        return -1;
+    }
+    return 0;
 }
 
 int android_audio_stop(android_audio_ctx_t *ctx) {
-    if (!ctx || !ctx->capturing) return -1;
-
-    opensles_stop(ctx);
-
-    ctx->capturing = 0;
-
+    if (!ctx) return -1;
+    opensles_cleanup(ctx);
+    SLresult result = atomic_exchange_explicit(&ctx->queue_error,
+                                                SL_RESULT_SUCCESS,
+                                                memory_order_acq_rel);
+    if (result != SL_RESULT_SUCCESS) {
+        SALTS_LOG_ERRORF(tlog_get_default(), "capture",
+                         "Failed to requeue OpenSL ES capture buffer: {}", result);
+        return -1;
+    }
     return 0;
+}
+
+int android_audio_has_error(const android_audio_ctx_t *ctx) {
+    return atomic_load_explicit(&ctx->queue_error, memory_order_acquire) !=
+           SL_RESULT_SUCCESS;
 }
 
 void android_audio_set_callback(android_audio_ctx_t *ctx,

@@ -376,24 +376,6 @@ static ssize_t fs_write_once(file_t fd, const char *data, size_t len) {
   }
 }
 
-static int fs_read_exact(file_t fd, char *buf, size_t len, size_t *read_out) {
-  size_t total = 0;
-  while (total < len) {
-    ssize_t n = fs_read_once(fd, buf + total, len - total);
-    if (n < 0) {
-      if (read_out) *read_out = total;
-      return err_from_errno();
-    }
-    if (n == 0) {
-      if (read_out) *read_out = total;
-      return -EIO;
-    }
-    total += (size_t)n;
-  }
-  if (read_out) *read_out = total;
-  return 0;
-}
-
 static int fs_write_all(file_t fd, const char *data, size_t len) {
   size_t total = 0;
   while (total < len) {
@@ -572,43 +554,95 @@ int fs_read_file(const char *path, fs_buf_t *buf) {
     return -EINVAL;
   }
 
-  /* stat to get size */
-  native_fs_stat_t st;
-#ifdef _WIN32
-  if (fs_win32_stat64_utf8(path, &st) != 0) {
-#else
-  if (stat(path, &st) != 0) {
-#endif
-    int e = err_from_errno();
-    return e;
-  }
-
-  if (st.st_size < 0 || (uint64_t)st.st_size > (uint64_t)SIZE_MAX - 1) {
-    return -EOVERFLOW;
-  }
-  size_t file_size = (size_t)st.st_size;
-
-  /* open */
   int fd = native_fs_open(path, O_RDONLY
 #ifdef _WIN32
                    | O_BINARY
 #endif
                    , 0);
   if (fd < 0) {
-    int e = err_from_errno();
-    return e;
+    return err_from_errno();
   }
 
-  /* allocate */
-  char *base = (char *)malloc(file_size + 1);
+  native_fs_stat_t st;
+  if (native_fs_fstat(fd, &st) != 0) {
+    int e = err_from_errno();
+    native_fs_close(fd);
+    return e;
+  }
+  if (S_ISDIR(st.st_mode)) {
+    native_fs_close(fd);
+    return -EISDIR;
+  }
+  if (st.st_size < 0 || (uint64_t)st.st_size > (uint64_t)(SIZE_MAX - 1U)) {
+    native_fs_close(fd);
+    return -EOVERFLOW;
+  }
+
+  size_t cap = st.st_size > 0 ? (size_t)st.st_size : 4096U;
+  if (cap > SIZE_MAX - 1U) cap = SIZE_MAX - 1U;
+  char *base = (char *)malloc(cap + 1U);
   if (!base) {
     native_fs_close(fd);
     return -ENOMEM;
   }
 
-  /* read */
-  size_t bytes_read = 0;
-  int rc = fs_read_exact(fd, base, file_size, &bytes_read);
+  size_t total = 0;
+  int rc = 0;
+  for (;;) {
+    if (total == cap) {
+      /* Probe one byte first so exact-sized files hit EOF without doubling. */
+      if (st.st_size > 0 && total == (size_t)st.st_size) {
+        char probe = 0;
+        ssize_t pn = fs_read_once(fd, &probe, 1U);
+        if (pn < 0) {
+          rc = err_from_errno();
+          break;
+        }
+        if (pn == 0) {
+          break;
+        }
+        if (cap >= SIZE_MAX - 1U) {
+          rc = -EOVERFLOW;
+          break;
+        }
+        size_t next_cap = cap > (SIZE_MAX - 1U) / 2U ? (SIZE_MAX - 1U) : (cap * 2U);
+        if (next_cap < 4096U) next_cap = 4096U;
+        char *grown = (char *)realloc(base, next_cap + 1U);
+        if (!grown) {
+          rc = -ENOMEM;
+          break;
+        }
+        base = grown;
+        cap = next_cap;
+        base[total++] = probe;
+        continue;
+      }
+
+      if (cap >= SIZE_MAX - 1U) {
+        rc = -EOVERFLOW;
+        break;
+      }
+      size_t next_cap = cap > (SIZE_MAX - 1U) / 2U ? (SIZE_MAX - 1U) : (cap * 2U);
+      char *grown = (char *)realloc(base, next_cap + 1U);
+      if (!grown) {
+        rc = -ENOMEM;
+        break;
+      }
+      base = grown;
+      cap = next_cap;
+    }
+
+    ssize_t n = fs_read_once(fd, base + total, cap - total);
+    if (n < 0) {
+      rc = err_from_errno();
+      break;
+    }
+    if (n == 0) {
+      break;
+    }
+    total += (size_t)n;
+  }
+
   int close_rc = native_fs_close(fd);
   if (rc != 0) {
     free(base);
@@ -621,8 +655,8 @@ int fs_read_file(const char *path, fs_buf_t *buf) {
   }
 
   buf->base = base;
-  buf->len = bytes_read;
-  buf->base[bytes_read] = '\0';
+  buf->len = total;
+  buf->base[total] = '\0';
   return 0;
 }
 
@@ -1129,6 +1163,28 @@ bool fs_path_is_absolute(const char *path) {
 #endif
 }
 
+static inline bool fs_is_path_sep(char c) {
+#ifdef _WIN32
+  return c == '\\' || c == '/';
+#else
+  return c == '/';
+#endif
+}
+
+static size_t fs_path_root_len(const char *path, size_t len) {
+#ifdef _WIN32
+  if (len >= 2 &&
+      ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+      path[1] == ':') {
+    return (len >= 3 && fs_is_path_sep(path[2])) ? 3U : 2U;
+  }
+#endif
+  if (len >= 1 && fs_is_path_sep(path[0])) {
+    return 1U;
+  }
+  return 0U;
+}
+
 int fs_path_join(char *result, size_t result_size, const char *base, const char *path) {
   if (!result || !base || !path || result_size == 0) {
     return -EINVAL;
@@ -1136,31 +1192,34 @@ int fs_path_join(char *result, size_t result_size, const char *base, const char 
 
   size_t base_len = strlen(base);
   size_t path_len = strlen(path);
-  bool need_sep   = false;
+  bool need_sep   = (base_len > 0 && !fs_is_path_sep(base[base_len - 1]));
+  size_t extra    = (need_sep ? 1U : 0U) + 1U;
 
-  if (base_len > 0) {
-    char last = base[base_len - 1];
-#ifdef _WIN32
-    need_sep = (last != '\\' && last != '/');
-#else
-    need_sep = (last != '/');
-#endif
+  if (base_len > SIZE_MAX - extra || path_len > SIZE_MAX - base_len - extra) {
+    return -ENAMETOOLONG;
   }
 
-  size_t required = base_len + (need_sep ? 1 : 0) + path_len + 1;
+  size_t required = base_len + path_len + extra;
   if (required > result_size) {
     return -ENAMETOOLONG;
   }
 
-  strcpy(result, base);
+  if (base_len > 0) {
+    memcpy(result, base, base_len);
+  }
+  size_t pos = base_len;
   if (need_sep) {
 #ifdef _WIN32
-    strcat(result, "\\");
+    result[pos++] = '\\';
 #else
-    strcat(result, "/");
+    result[pos++] = '/';
 #endif
   }
-  strcat(result, path);
+  if (path_len > 0) {
+    memcpy(result + pos, path, path_len);
+    pos += path_len;
+  }
+  result[pos] = '\0';
   return 0;
 }
 
@@ -1171,34 +1230,53 @@ int fs_path_dirname(const char *path, char *dirname, size_t dirname_size) {
 
   size_t path_len = strlen(path);
   if (path_len == 0) {
-    if (dirname_size < 2) return -ENOMEM;
-    strcpy(dirname, ".");
+    if (dirname_size < 2) return -ENAMETOOLONG;
+    memcpy(dirname, ".", 2);
     return 0;
   }
 
-  const char *last_sep = NULL;
-  for (size_t i = 0; i < path_len; i++) {
+  size_t root_len = fs_path_root_len(path, path_len);
+  size_t end = path_len;
+  while (end > root_len && fs_is_path_sep(path[end - 1])) {
+    --end;
+  }
+
+  if (end == root_len && root_len > 0) {
+    if (root_len + 1 > dirname_size) return -ENAMETOOLONG;
+    memcpy(dirname, path, root_len);
+    dirname[root_len] = '\0';
+    return 0;
+  }
+
+  size_t sep_idx = end;
+  while (sep_idx > 0 && !fs_is_path_sep(path[sep_idx - 1])) {
+    --sep_idx;
+  }
+
+  if (sep_idx == 0) {
 #ifdef _WIN32
-    if (path[i] == '\\' || path[i] == '/') {
-#else
-    if (path[i] == '/') {
-#endif
-      last_sep = &path[i];
+    if (root_len == 2U) {
+      if (dirname_size < 3U) return -ENAMETOOLONG;
+      memcpy(dirname, path, 2U);
+      dirname[2] = '\0';
+      return 0;
     }
-  }
-
-  if (!last_sep) {
-    if (dirname_size < 2) return -ENOMEM;
-    strcpy(dirname, ".");
+#endif
+    if (dirname_size < 2) return -ENAMETOOLONG;
+    memcpy(dirname, ".", 2);
     return 0;
   }
 
-  size_t dlen = (size_t)(last_sep - path);
-  if (dlen == 0) dlen = 1; /* root: "/" or "\" */
+  size_t dlen = sep_idx - 1U;
+  while (dlen > root_len && fs_is_path_sep(path[dlen - 1])) {
+    --dlen;
+  }
+  if (dlen < root_len) {
+    dlen = root_len;
+  }
 
   if (dlen + 1 > dirname_size) return -ENAMETOOLONG;
-
-  strncpy(dirname, path, dlen);
+  memcpy(dirname, path, dlen);
   dirname[dlen] = '\0';
   return 0;
 }
@@ -1210,28 +1288,43 @@ int fs_path_basename(const char *path, char *basename, size_t basename_size) {
 
   size_t path_len = strlen(path);
   if (path_len == 0) {
-    if (basename_size < 2) return -ENOMEM;
-    strcpy(basename, ".");
+    if (basename_size < 2) return -ENAMETOOLONG;
+    memcpy(basename, ".", 2);
     return 0;
   }
 
-  const char *last_sep = NULL;
-  for (size_t i = 0; i < path_len; i++) {
-#ifdef _WIN32
-    if (path[i] == '\\' || path[i] == '/') {
-#else
-    if (path[i] == '/') {
-#endif
-      last_sep = &path[i];
-    }
+  size_t root_len = fs_path_root_len(path, path_len);
+  size_t end = path_len;
+  while (end > root_len && fs_is_path_sep(path[end - 1])) {
+    --end;
   }
 
-  const char *base_start = last_sep ? last_sep + 1 : path;
-  size_t      base_len   = path_len - (size_t)(base_start - path);
+  if (end == root_len && root_len > 0) {
+#ifdef _WIN32
+    if (root_len == 2U) {
+      if (basename_size < 2) return -ENAMETOOLONG;
+      memcpy(basename, ".", 2);
+      return 0;
+    }
+    char root_sep = path[root_len - 1];
+#else
+    char root_sep = '/';
+#endif
+    if (basename_size < 2) return -ENAMETOOLONG;
+    basename[0] = root_sep;
+    basename[1] = '\0';
+    return 0;
+  }
 
+  size_t start = end;
+  while (start > root_len && !fs_is_path_sep(path[start - 1])) {
+    --start;
+  }
+
+  size_t base_len = end - start;
   if (base_len + 1 > basename_size) return -ENAMETOOLONG;
-
-  strcpy(basename, base_start);
+  memcpy(basename, path + start, base_len);
+  basename[base_len] = '\0';
   return 0;
 }
 

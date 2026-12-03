@@ -52,6 +52,12 @@ slot, so size 8 has capacity 7. Successful buffered operations may accept only
 part of a request; callers must inspect the returned byte count. An empty read
 or full write reports `SALTS_SERIAL_WOULD_BLOCK` with a zero count.
 
+For a CR/LF-delimited protocol, scan the returned range with
+`scan_to_any2(buf, buf + bytes_read, '\r', '\n')`. A result equal to
+`buf + bytes_read` means the chunk ended before a delimiter. Keep the partial
+frame in the caller's buffer and complete it with subsequent reads.
+[Core scan API](../core/include/core/scan.h)
+
 Async operation has one pump thread, one application receive consumer and one
 application transmit producer. Applications must synchronize additional
 readers or writers. Blocking port I/O cannot run while the pump is active.

@@ -3,10 +3,9 @@
  * @brief Production-ready multi-sink async logger implementation
  *
  * Design:
- * - Sync mode: Direct write to all sinks
- * - Async mode: Lock-free queue + background thread, fully non-blocking
- * - Thread-safe default logger initialization
- * - Bounded queue with backpressure handling
+ * - Bounded Disruptor ring + dedicated background consumer thread
+ * - Non-blocking drop fallback for re-entrant consumer logging
+ * - Thread-safe default logger pointer synchronization
  * - Proper flush with drain synchronization
  */
 
@@ -112,7 +111,6 @@ static int g_default_logger_mutex_init = 0;
 typedef enum {
   SINK_KIND_CONSOLE = 1,
   SINK_KIND_FILE,
-  SINK_KIND_CALLBACK,
   SINK_KIND_CUSTOM,
   SINK_KIND_FILTER,
   SINK_KIND_FORMAT,
@@ -572,13 +570,17 @@ static void file_sink_rotate_wrlocked(file_sink_t *fs) {
     return;
   }
 
+  bool had_active_file = (fs->fd != SALTS_INVALID_FILE);
+
   // Close current file while holding exclusive lock (no concurrent pwrite on fd)
-  if (fs->fd != SALTS_INVALID_FILE) {
+  if (had_active_file) {
     fs_close(fs->fd);
     fs->fd = SALTS_INVALID_FILE;
   }
 
-  if (fs->max_files > 0) {
+  // Only shift rotated backups when closing a live log file; if a previous
+  // rotation failed to reopen fs->path, retry opening without overwriting .1..N.
+  if (had_active_file && fs->max_files > 0) {
     // Rotate files: file.log.N -> file.log.N+1
     tstr old_path = NULL;
     tstr new_path = NULL;
@@ -635,6 +637,11 @@ static void file_sink_write(log_sink_t *sink, const log_entry_t *entry) {
   if (fs->fd != SALTS_INVALID_FILE) {
     int64_t write_offset = atomic_fetch_add(&fs->offset, len);
     int written = fs_pwrite(fs->fd, line, (size_t)len, write_offset);
+    if (written < len) {
+      int64_t expected_end = write_offset + len;
+      int64_t actual_end = write_offset + (written > 0 ? written : 0);
+      (void)atomic_compare_exchange_strong(&fs->offset, &expected_end, actual_end);
+    }
     if (written > 0 && fs->max_size > 0) {
       int64_t total_written = atomic_fetch_add(&fs->bytes_written, written) + written;
       if (total_written >= (int64_t)fs->max_size) {
@@ -700,8 +707,12 @@ log_sink_t *sink_file_create(const file_sink_opts_t *opts) {
   sink->max_size = opts->max_size;
   sink->max_files = opts->max_files;
 
+  // Omit SALTS_FS_O_APPEND so Linux pwrite(2) honors explicit offsets instead
+  // of forcing EOF append; append mode seeds offset via SEEK_END below.
   int flags = SALTS_FS_O_WRONLY | SALTS_FS_O_CREAT;
-  flags |= opts->append ? SALTS_FS_O_APPEND : SALTS_FS_O_TRUNC;
+  if (!opts->append) {
+    flags |= SALTS_FS_O_TRUNC;
+  }
 
   sink->fd = fs_open(opts->path, flags, SALTS_FS_DEFAULT_MODE);
   if (sink->fd == SALTS_INVALID_FILE) {
@@ -723,43 +734,6 @@ log_sink_t *sink_file_create(const file_sink_opts_t *opts) {
     atomic_store(&sink->bytes_written, 0);
   }
   atomic_store(&sink->rotate_flag, 0);
-
-  return &sink->base;
-}
-
-// =============================================================================
-// Callback Sink
-// =============================================================================
-
-typedef struct {
-  log_sink_t base;
-  log_callback_fn callback;
-} callback_sink_t;
-
-static void callback_sink_write(log_sink_t *sink, const log_entry_t *entry) {
-  callback_sink_t *cs = (callback_sink_t *)sink;
-  if (!sink_accepts_level(sink, entry->level))
-    return;
-  if (cs->callback) {
-    cs->callback(entry, sink_user_data(sink));
-  }
-}
-
-static void callback_sink_flush(log_sink_t *sink) { (void)sink; }
-static void callback_sink_destroy(log_sink_t *sink) { free(sink); }
-
-log_sink_t *sink_callback_create(log_callback_fn callback, void *user_data) {
-  if (!callback)
-    return NULL;
-
-  callback_sink_t *sink = calloc(1, sizeof(callback_sink_t));
-  if (!sink)
-    return NULL;
-
-  sink_base_init(&sink->base, callback_sink_write, callback_sink_flush, callback_sink_destroy,
-                 SINK_KIND_CALLBACK);
-  atomic_store_explicit(&sink->base.user_data, (uintptr_t)user_data, memory_order_relaxed);
-  sink->callback = callback;
 
   return &sink->base;
 }
@@ -1183,7 +1157,7 @@ static void logger_drain_entries(tlog_t *logger, uint64_t first_seq, uint64_t la
 
     logger_write_to_sinks(logger, &entry);
     atomic_fetch_add(&logger->logs_written, 1);
-    mem_release(buffer);
+    mem_buffer_release(buffer);
     atomic_store_explicit(entry_ptr, NULL, memory_order_release);
   }
 }
@@ -1311,14 +1285,14 @@ static int logger_publish_entry(tlog_t *logger, mem_buffer_t *buffer) {
   // must not block waiting for the consumer to drain the ring.
   if (tls_async_consumer_logger == logger) {
     if (!disruptor_publisher_try_claim(logger->disruptor, &cursor)) {
-      mem_release(buffer);
+      mem_buffer_release(buffer);
       atomic_fetch_add(&logger->logs_dropped, 1);
       return -1;
     }
     _Atomic(mem_buffer_t *) *slot =
         (_Atomic(mem_buffer_t *) *)disruptor_acquire_entry(logger->disruptor, &cursor);
     if (!slot || cursor.sequence == 0U) {
-      mem_release(buffer);
+      mem_buffer_release(buffer);
       atomic_fetch_add(&logger->logs_dropped, 1);
       return -1;
     }
@@ -1333,7 +1307,7 @@ static int logger_publish_entry(tlog_t *logger, mem_buffer_t *buffer) {
   _Atomic(mem_buffer_t *) *slot =
       (_Atomic(mem_buffer_t *) *)disruptor_acquire_entry(logger->disruptor, &cursor);
   if (!slot || cursor.sequence == 0U) {
-    mem_release(buffer);
+    mem_buffer_release(buffer);
     atomic_fetch_add(&logger->logs_dropped, 1);
     return -1;
   }
@@ -1564,10 +1538,6 @@ int tlog_set_level_ex(tlog_t *logger, log_level_t level) {
   }
   atomic_store_explicit(&logger->min_level, (int)level, memory_order_relaxed);
   return 0;
-}
-
-void tlog_set_level(tlog_t *logger, log_level_t level) {
-  (void)tlog_set_level_ex(logger, level);
 }
 
 log_level_t tlog_get_level(const tlog_t *logger) {

@@ -5,12 +5,14 @@
  */
 #import "capture.h"
 #import "capture_video_backend.h"
+#import "capture_apple_pixels.h"
 
 #if defined(__APPLE__) && defined(__MACH__)
 
 #import <AVFoundation/AVFoundation.h>
 #import <CoreVideo/CoreVideo.h>
-#import <mach/mach_time.h>
+#import <dispatch/dispatch.h>
+#import <time.h>
 #import <stdlib.h>
 #import <string.h>
 
@@ -18,25 +20,16 @@
  * Helper
  * ============================================================================= */
 
-static uint64_t get_timestamp_us(void) {
-    static mach_timebase_info_data_t timebase = {0};
-    if (timebase.denom == 0) {
-        mach_timebase_info(&timebase);
-    }
-    uint64_t time = mach_absolute_time();
-    return (time * timebase.numer / timebase.denom) / 1000;
-}
+static char video_queue_key;
 
 /* =============================================================================
  * Capture Delegate
  * ============================================================================= */
 
-@interface SaltsVideoCaptureDelegate : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
+@interface SaltsVideoCaptureDelegate : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate> {
+    capture_pixel_storage_t pixels;
+}
 @property (nonatomic, assign) capture_t *capture;
-@property (nonatomic, assign) int width;
-@property (nonatomic, assign) int height;
-@property (nonatomic, assign) uint8_t *convertBuffer;
-@property (nonatomic, assign) size_t convertBufferSize;
 @end
 
 @implementation SaltsVideoCaptureDelegate
@@ -47,57 +40,31 @@ static uint64_t get_timestamp_us(void) {
     (void)output;
     (void)connection;
 
-    if (!self.capture || !self.capture->video_cb) return;
+    capture_t *capture = self.capture;
+    if (!capture || !capture->video_cb) return;
 
-    CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
-    if (!imageBuffer) return;
-
-    CVPixelBufferLockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
-
-    size_t width = CVPixelBufferGetWidth(imageBuffer);
-    size_t height = CVPixelBufferGetHeight(imageBuffer);
-    size_t bytesPerRow = CVPixelBufferGetBytesPerRow(imageBuffer);
-    void *baseAddress = CVPixelBufferGetBaseAddress(imageBuffer);
-
-    self.width = (int)width;
-    self.height = (int)height;
-
-    /* Handle stride mismatch - copy to contiguous buffer */
-    size_t expectedBytesPerRow = width * 4;  /* BGRA */
-    size_t frameSize = width * height * 4;
-
-    uint8_t *frameData;
-    if (bytesPerRow == expectedBytesPerRow) {
-        frameData = (uint8_t *)baseAddress;
-    } else {
-        /* Need to copy with stride handling */
-        if (self.convertBufferSize < frameSize) {
-            self.convertBuffer = realloc(self.convertBuffer, frameSize);
-            self.convertBufferSize = frameSize;
-        }
-        uint8_t *src = (uint8_t *)baseAddress;
-        uint8_t *dst = self.convertBuffer;
-        for (size_t y = 0; y < height; y++) {
-            memcpy(dst, src, expectedBytesPerRow);
-            src += bytesPerRow;
-            dst += expectedBytesPerRow;
-        }
-        frameData = self.convertBuffer;
+    CVPixelBufferRef pixel = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!pixel ||
+        CVPixelBufferLockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly) !=
+            kCVReturnSuccess) {
+        return;
     }
 
-    uint64_t timestamp = get_timestamp_us();
-
-    self.capture->video_cb(self.capture, frameData, frameSize,
-                           (int)width, (int)height,
-                           timestamp, self.capture->user_data);
-
-    CVPixelBufferUnlockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
+    size_t size;
+    const uint8_t *frame = capture_pixel_bgra(pixel, &pixels, &size);
+    if (frame) {
+        capture->video_cb(capture, frame, size,
+                          (int)CVPixelBufferGetWidth(pixel),
+                          (int)CVPixelBufferGetHeight(pixel),
+                          clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000,
+                          capture->user_data);
+    }
+    CVPixelBufferUnlockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly);
 }
 
 - (void)dealloc {
-    if (self.convertBuffer) {
-        free(self.convertBuffer);
-    }
+    free(pixels.data);
+    [super dealloc];
 }
 
 @end
@@ -108,14 +75,9 @@ static uint64_t get_timestamp_us(void) {
 
 typedef struct {
     AVCaptureSession *session;
-    AVCaptureDeviceInput *input;
     AVCaptureVideoDataOutput *output;
     SaltsVideoCaptureDelegate *delegate;
     dispatch_queue_t captureQueue;
-
-    int width;
-    int height;
-    int framerate;
 } avf_video_ctx_t;
 
 typedef struct {
@@ -262,6 +224,7 @@ static void avf_video_device_close(void *backend_ctx) {
 
 static int avf_video_device_list_modes(
     void *backend_ctx,
+    int standard_fps_only,
     video_native_mode_t *modes,
     size_t capacity,
     size_t *out_count) {
@@ -287,17 +250,17 @@ static int avf_video_device_list_modes(
                  range_index < (uint32_t)ranges.count;
                  ++range_index) {
                 AVFrameRateRange *range = ranges[range_index];
-                if (avf_make_mode(device, format_index, range_index, 0,
-                                  &modes[count], NULL, NULL) ==
-                    SALTS_CAPTURE_OK) {
-                    if (++count == capacity) goto done;
-                }
-                if (CMTimeCompare(range.minFrameDuration,
-                                  range.maxFrameDuration) != 0 &&
-                    avf_make_mode(device, format_index, range_index, 1,
-                                  &modes[count], NULL, NULL) ==
-                        SALTS_CAPTURE_OK) {
-                    if (++count == capacity) goto done;
+                unsigned endpoints = CMTimeCompare(range.minFrameDuration,
+                                                    range.maxFrameDuration) == 0
+                                     ? 1 : 2;
+                for (unsigned endpoint = 0; endpoint < endpoints; ++endpoint) {
+                    video_native_mode_t mode = {0};
+                    if (avf_make_mode(device, format_index, range_index, endpoint,
+                                      &mode, NULL, NULL) == SALTS_CAPTURE_OK &&
+                        (!standard_fps_only || video_mode_is_standard_fps(&mode))) {
+                        modes[count++] = mode;
+                        if (count == capacity) goto done;
+                    }
                 }
             }
         }
@@ -317,13 +280,13 @@ static int avf_video_device_create_capture(
     capture_t **out_capture) {
     avf_video_device_ctx_t *device_ctx =
         (avf_video_device_ctx_t *)backend_ctx;
+    if (!device_ctx || !mode || !out_capture) return SALTS_CAPTURE_ERR_FORMAT;
+    *out_capture = NULL;
+
     uint32_t format_index = (uint32_t)(mode->mode_id >> 32);
     uint32_t range_index =
         (uint32_t)(mode->mode_id & UINT32_MAX) >> 1;
     uint32_t endpoint = (uint32_t)(mode->mode_id & 1u);
-
-    if (!device_ctx || !mode || !out_capture) return SALTS_CAPTURE_ERR_FORMAT;
-    *out_capture = NULL;
 
     @autoreleasepool {
         AVCaptureDevice *device = avf_find_video_device(device_ctx->device_id);
@@ -352,12 +315,6 @@ static int avf_video_device_create_capture(
         capture->type = SALTS_CAPTURE_TYPE_VIDEO;
         capture->state = SALTS_CAPTURE_STATE_STOPPED;
         capture->platform_ctx = ctx;
-        ctx->width = mode->width;
-        ctx->height = mode->height;
-        ctx->framerate = (int)(((uint64_t)mode->framerate_numerator +
-                                mode->framerate_denominator / 2u) /
-                               mode->framerate_denominator);
-
         if (![device lockForConfiguration:&error]) goto error;
         device.activeFormat = selected_format;
         device.activeVideoMinFrameDuration = duration;
@@ -366,13 +323,10 @@ static int avf_video_device_create_capture(
 
         ctx->session = [[AVCaptureSession alloc] init];
         if (!ctx->session) goto error;
-        ctx->input = [AVCaptureDeviceInput deviceInputWithDevice:device
-                                                           error:&error];
-        if (!ctx->input || error ||
-            ![ctx->session canAddInput:ctx->input]) {
-            goto error;
-        }
-        [ctx->session addInput:ctx->input];
+        AVCaptureDeviceInput *input =
+            [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
+        if (!input || ![ctx->session canAddInput:input]) goto error;
+        [ctx->session addInput:input];
 
         ctx->output = [[AVCaptureVideoDataOutput alloc] init];
         ctx->output.videoSettings = @{
@@ -381,12 +335,14 @@ static int avf_video_device_create_capture(
         };
         ctx->output.alwaysDiscardsLateVideoFrames = YES;
         ctx->delegate = [[SaltsVideoCaptureDelegate alloc] init];
-        ctx->delegate.capture = capture;
         ctx->captureQueue = dispatch_queue_create(
             "turbo.video.capture", DISPATCH_QUEUE_SERIAL);
-        [ctx->output setSampleBufferDelegate:ctx->delegate
-                                       queue:ctx->captureQueue];
-        if (![ctx->session canAddOutput:ctx->output]) goto error;
+        if (!ctx->output || !ctx->delegate || !ctx->captureQueue ||
+            ![ctx->session canAddOutput:ctx->output]) {
+            goto error;
+        }
+        dispatch_queue_set_specific(ctx->captureQueue, &video_queue_key, ctx,
+                                    NULL);
         [ctx->session addOutput:ctx->output];
 
         *out_capture = capture;
@@ -411,59 +367,65 @@ const video_backend_ops_t *video_platform_backend(void) {
 void video_capture_set_callback(capture_t *capture,
                                        video_capture_cb cb,
                                        void *user_data) {
-    if (!capture) return;
-    capture->video_cb = cb;
-    capture->user_data = user_data;
+    if (!capture || capture->type != SALTS_CAPTURE_TYPE_VIDEO) return;
+    avf_video_ctx_t *ctx = capture->platform_ctx;
+    void (^set_callback)(void) = ^{
+        capture->video_cb = cb;
+        capture->user_data = user_data;
+    };
+    if (dispatch_get_specific(&video_queue_key) == ctx) {
+        set_callback();
+    } else {
+        dispatch_sync(ctx->captureQueue, set_callback);
+    }
 }
 
-/* =============================================================================
- * Platform Hooks
- * ============================================================================= */
-
+/* The owner controls the session. The sample queue alone accesses the
+ * delegate's capture pointer and owns the frame scratch buffer. */
 int avfoundation_video_start(capture_t *capture) {
-    if (!capture || !capture->platform_ctx) return -1;
-    avf_video_ctx_t *ctx = (avf_video_ctx_t *)capture->platform_ctx;
-
+    avf_video_ctx_t *ctx = capture->platform_ctx;
     @autoreleasepool {
-        if (!ctx->session.isRunning) {
-            [ctx->session startRunning];
+        [ctx->output setSampleBufferDelegate:ctx->delegate
+                                       queue:ctx->captureQueue];
+        [ctx->session startRunning];
+        if (![ctx->session isRunning]) {
+            [ctx->output setSampleBufferDelegate:nil queue:NULL];
+            dispatch_sync(ctx->captureQueue, ^{});
+            return -1;
         }
-        return ctx->session.isRunning ? 0 : -1;
+        dispatch_sync(ctx->captureQueue, ^{
+            ctx->delegate.capture = capture;
+        });
+        return 0;
     }
 }
 
 void avfoundation_video_stop(capture_t *capture) {
-    if (!capture || !capture->platform_ctx) return;
-    avf_video_ctx_t *ctx = (avf_video_ctx_t *)capture->platform_ctx;
-
+    avf_video_ctx_t *ctx = capture->platform_ctx;
     @autoreleasepool {
-        if (ctx->session.isRunning) {
-            [ctx->session stopRunning];
+        if (ctx->captureQueue) {
+            dispatch_sync(ctx->captureQueue, ^{
+                ctx->delegate.capture = NULL;
+            });
         }
+        [ctx->output setSampleBufferDelegate:nil queue:NULL];
+        if ([ctx->session isRunning]) [ctx->session stopRunning];
+        if (ctx->captureQueue) dispatch_sync(ctx->captureQueue, ^{});
     }
 }
 
 void avfoundation_video_destroy(capture_t *capture) {
     if (!capture) return;
+    avf_video_ctx_t *ctx = capture->platform_ctx;
 
     avfoundation_video_stop(capture);
-
-    avf_video_ctx_t *ctx = (avf_video_ctx_t *)capture->platform_ctx;
-    if (ctx) {
-        @autoreleasepool {
-            if (ctx->session) {
-                [ctx->session removeInput:ctx->input];
-                [ctx->session removeOutput:ctx->output];
-                ctx->session = nil;
-            }
-            ctx->input = nil;
-            ctx->output = nil;
-            ctx->delegate = nil;
-            ctx->captureQueue = nil;
-        }
-        free(ctx);
+    @autoreleasepool {
+        [ctx->session release];
+        [ctx->output release];
+        if (ctx->captureQueue) dispatch_release(ctx->captureQueue);
+        [ctx->delegate release];
     }
-
+    free(ctx);
     free(capture);
 }
 

@@ -25,6 +25,11 @@ static void capture_views(const log_entry_t *entry, void *user_data) {
                entry->message);
 }
 
+static log_sink_t *make_capture_sink(void) {
+  sink_custom_opts_t opts = {.write = capture_views};
+  return sink_custom_create(&opts);
+}
+
 spec("TLog vstr ABI contract") {
   it("exposes seven-field view-native reflection") {
     const tlog_struct_desc *meta = log_entry_t_meta();
@@ -47,7 +52,7 @@ spec("TLog vstr ABI contract") {
     const char file_raw[] = {'f', '.', 'c'};
     const char message_raw[] = {'h', 'e', 'l', 'l', 'o'};
     tlog_t *logger = tlog_create(NULL);
-    log_sink_t *sink = sink_callback_create(capture_views, NULL);
+    log_sink_t *sink = make_capture_sink();
 
     check_not_null(logger);
     check_not_null(sink);
@@ -77,7 +82,7 @@ spec("TLog vstr ABI contract") {
     const char expected_file[] = {'a', '.', 'c'};
     const char expected_message[] = {'b', 'e', 'f', 'o', 'r', 'e'};
     tlog_t *logger = tlog_create(NULL);
-    log_sink_t *sink = sink_callback_create(capture_views, NULL);
+    log_sink_t *sink = make_capture_sink();
 
     check_not_null(logger);
     check_not_null(sink);
@@ -103,7 +108,7 @@ spec("TLog vstr ABI contract") {
     const char pattern_raw[] = {'[', '{', '}', ']'};
     fmt_arg_t arg = fmt_arg_int(42);
     tlog_t *logger = tlog_create(NULL);
-    log_sink_t *sink = sink_callback_create(capture_views, NULL);
+    log_sink_t *sink = make_capture_sink();
 
     check_not_null(logger);
     check_not_null(sink);

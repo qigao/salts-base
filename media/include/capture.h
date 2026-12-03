@@ -141,7 +141,8 @@ typedef struct video_device_s video_device_t;
  * Called when audio samples are captured
  *
  * @param capture   Capture instance
- * @param samples   PCM samples (16-bit or 32-bit based on config)
+ * @param samples   Borrowed interleaved PCM (16-bit or 32-bit per config).
+ *                  Valid only until the callback returns.
  * @param len       Length in bytes
  * @param timestamp Capture timestamp in microseconds
  * @param user_data User context
@@ -388,14 +389,19 @@ SALTS_MEDIA_API void screen_capture_set_callback(capture_t *capture,
  * ============================================================================= */
 
 /**
- * Start capture
+ * Start capture. Serialize lifecycle and callback registration on the
+ * capture owner. Call lifecycle functions outside audio and video callbacks.
+ * On iOS, ReplayKit screen capture reports RUNNING or ERROR when the
+ * asynchronous start completes.
  *
- * @return  0 on success
+ * @return  0 when start succeeds or the ReplayKit start request is submitted.
  */
 SALTS_MEDIA_API int capture_start(capture_t *capture);
 
 /**
- * Stop capture
+ * Stop capture. On iOS, ReplayKit screen capture stops delivering frames
+ * before this call returns and reports STOPPED or ERROR when ReplayKit
+ * finishes stopping.
  */
 SALTS_MEDIA_API void capture_stop(capture_t *capture);
 

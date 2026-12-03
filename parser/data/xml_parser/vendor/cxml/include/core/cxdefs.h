@@ -140,6 +140,11 @@ typedef struct _cx_elem_node{
     cxml_ns_node *namespace;
     cxml_list *namespaces;      // namespace(s) declared in element node
     void *parent;               // node's parent (could be a cxml_elem_node or cxml_root_node)
+    const void **index_children;
+    const void **index_attrs;
+    uint32_t index_child_count;
+    uint32_t index_attr_count;
+    bool index_valid;
 }cxml_elem_node;
 
 // root/document node
@@ -149,6 +154,7 @@ typedef struct _cx_doc_node{
     cxml_source_location source;
     bool has_child;
     bool is_well_formed;            // is the xml document well formed?
+    bool has_external_allocs;
     cxml_list children;             // child nodes
     cxml_string name;               // node name
     cxml_elem_node *root_element;
@@ -162,6 +168,7 @@ typedef struct _cx_text_node{
     cxml_source_location source;
     bool has_entity;
     bool is_cdata;
+    uint8_t ws_cache;
     cxml_string value;
     cxml_number number_value;
     void* parent;

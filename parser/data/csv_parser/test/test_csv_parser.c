@@ -814,5 +814,96 @@ spec("csv_parser") {
       check_equal(state.age_sum, 45);
       check_equal(state.note, "ok");
     }
+
+    it("should support interleaved iterators on the same thread without state corruption") {
+      const char *csv_a = ",a,\n,b,\n";
+      const char *csv_b = "1,,3\n4,,6\n";
+      csv_iter_t *it_a = csv_iter_new(csv_a, strlen(csv_a));
+      csv_iter_t *it_b = csv_iter_new(csv_b, strlen(csv_b));
+      check_not_null(it_a);
+      check_not_null(it_b);
+
+      /* Interleave lexing of two rows with empty fields on one thread */
+      check(csv_iter_next(it_a));
+      check(csv_iter_next(it_b));
+      check_equal(csv_iter_field_count(it_a), 3);
+      check_equal(csv_iter_field(it_a, 0), "");
+      check_equal(csv_iter_field(it_a, 1), "a");
+      check_equal(csv_iter_field(it_a, 2), "");
+      check_equal(csv_iter_field_count(it_b), 3);
+      check_equal(csv_iter_field(it_b, 0), "1");
+      check_equal(csv_iter_field(it_b, 1), "");
+      check_equal(csv_iter_field(it_b, 2), "3");
+
+      check(csv_iter_next(it_a));
+      check(csv_iter_next(it_b));
+      check_equal(csv_iter_field(it_a, 1), "b");
+      check_equal(csv_iter_field(it_b, 0), "4");
+      check_equal(csv_iter_field(it_b, 2), "6");
+      check(!csv_iter_next(it_a));
+      check(!csv_iter_next(it_b));
+
+      csv_iter_free(it_a);
+      csv_iter_free(it_b);
+    }
+
+    it("should unescape >64KiB SIMD-scanned quoted fields with embedded quotes and CRLF") {
+      const size_t body = 66000;
+      /* Prefix " + 33000 'a' + "" + \r\n + 33000 'b' + ",tail\n */
+      const size_t cap = body + 32;
+      char *buf = (char *)malloc(cap);
+      check_not_null(buf);
+      size_t pos = 0;
+      buf[pos++] = '"';
+      memset(buf + pos, 'a', 33000);
+      pos += 33000;
+      buf[pos++] = '"';
+      buf[pos++] = '"';
+      buf[pos++] = '\r';
+      buf[pos++] = '\n';
+      memset(buf + pos, 'b', 33000);
+      pos += 33000;
+      memcpy(buf + pos, "\",tail\n2,ok\n", 12);
+      pos += 12;
+
+      csv_doc_t *doc = csv_parse(buf, pos);
+      check_not_null(doc);
+      check_equal(csv_row_count(doc), 2);
+      vstr f0 = csv_get_v(doc, 0, 0);
+      check_equal(f0.len, 66003u);
+      check_equal((int)f0.data[33000], (int)'"');
+      check_equal((int)f0.data[33001], (int)'\r');
+      check_equal((int)f0.data[33002], (int)'\n');
+      check_equal(csv_get(doc, 0, 1), "tail");
+      check_equal(csv_get(doc, 1, 1), "ok");
+
+      csv_free(doc);
+      free(buf);
+    }
+
+    it("should preserve multiline quotes and reject malformed tails in wide direct scan") {
+      const char *valid_wide =
+          "id,country,t1,t2,t3,t4,t5,t6,t7,t8,t9,t10,t11,t12,t13,t14,t15,t16,t17,t18\n"
+          "1,CN,x,x,x,x,x,x,x,x,x,x,x,x,x,x,x,x,\"multi\nline\",end\n"
+          "2,CN,x,x,x,x,x,x,x,x,x,x,x,x,x,x,x,x,plain,end\n";
+      const char *invalid_wide =
+          "id,country,t1,t2,t3,t4,t5,t6,t7,t8,t9,t10,t11,t12,t13,t14,t15,t16,t17,t18\n"
+          "1,CN,x,x,x,x,x,x,x,x,x,x,x,x,x,x,x,x,\"unterminated\n";
+      const csv_scan_predicate_t preds[] = {
+          {.column = 1, .type = CSV_SCAN_VALUE_TEXT, .op = CSV_SCAN_OP_EQ,
+           .text = {.data = "CN", .len = 2}},
+      };
+      csv_scan_plan_t plan = {
+          .predicates = preds,
+          .predicate_count = 1,
+      };
+      csv_options_t opts = CSV_OPTIONS_DEFAULT;
+      opts.has_header = true;
+      size_t matches = 0;
+
+      check_equal(csv_filter_scan_opts(valid_wide, strlen(valid_wide), &opts, &plan, &matches), 0);
+      check_equal(matches, 2u);
+      check_equal(csv_filter_scan_opts(invalid_wide, strlen(invalid_wide), &opts, &plan, &matches), -1);
+    }
   }
 }

@@ -24,30 +24,39 @@ int platform_call_once(platform_once *flag, platform_once_fn callback) {
  * handler also releases waiting callers when the initializer exits. */
 static pthread_mutex_t guard = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
-enum { UNSTARTED, RUNNING, COMPLETE };
+enum { UNSTARTED = 0U, RUNNING = 1U, COMPLETE = 2U };
 
 static void unlock_guard(void *unused) {
     (void)unused;
     if (pthread_mutex_unlock(&guard)) abort();
 }
-static void publish(platform_once *flag, unsigned state) {
+static void publish(platform_once *flag, uint32_t state) {
     if (pthread_mutex_lock(&guard)) abort();
-    flag->state.value = state;
+    if (atomic32_store(&flag->state, state, SALTS_MEMORY_RELEASE) != SALTS_OK) abort();
     if (pthread_cond_broadcast(&changed)) abort();
     unlock_guard(NULL);
 }
 static void abandoned(void *opaque) { publish(opaque, UNSTARTED); }
 
 int platform_call_once(platform_once *flag, platform_once_fn callback) {
+    uint32_t state = 0U;
     if (!flag || !callback) return SALTS_EINVAL;
+    if (atomic32_load(&flag->state, SALTS_MEMORY_ACQUIRE, &state) != SALTS_OK)
+        return SALTS_EINVAL;
+    if (state == COMPLETE) return SALTS_OK;
+
     if (pthread_mutex_lock(&guard)) return SALTS_EINVAL;
     int run;
     pthread_cleanup_push(unlock_guard, NULL);
-    while (flag->state.value == RUNNING) {
+    for (;;) {
+        if (atomic32_load(&flag->state, SALTS_MEMORY_ACQUIRE, &state) != SALTS_OK) abort();
+        if (state != RUNNING) break;
         if (pthread_cond_wait(&changed, &guard)) abort();
     }
-    run = flag->state.value == UNSTARTED;
-    if (run) flag->state.value = RUNNING;
+    run = (state == UNSTARTED);
+    if (run) {
+        if (atomic32_store(&flag->state, RUNNING, SALTS_MEMORY_RELAXED) != SALTS_OK) abort();
+    }
     pthread_cleanup_pop(1);
     if (run) {
         pthread_cleanup_push(abandoned, flag);

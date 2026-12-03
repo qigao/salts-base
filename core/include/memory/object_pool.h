@@ -47,29 +47,29 @@ typedef struct {
  * @param config Pool configuration
  * @return Pool handle, or NULL on failure
  */
-SALTS_C_API object_pool_t *object_pool_create(const object_pool_config_t *config);
+SALTS_API object_pool_t *object_pool_create(const object_pool_config_t *config);
 
 /** Create with a slot stride respecting alignment. Alignment must be a power
  * of two no greater than object_pool_max_alignment(); NULL rejects unsupported
  * alignment, invalid configuration, overflow or allocation failure.
  * Existing object_pool_create retains pointer-stride alignment semantics. */
-SALTS_C_API object_pool_t *object_pool_create_aligned(
+SALTS_API object_pool_t *object_pool_create_aligned(
     const object_pool_config_t *config, size_t alignment);
 /** Maximum fundamental alignment supported by the native allocator ABI. */
-SALTS_C_API size_t object_pool_max_alignment(void);
+SALTS_API size_t object_pool_max_alignment(void);
 
 /** Single-threaded membership query; true only for a checked-out slot start.
  * Does not dereference obj. It shares the pool's mutation/lifetime constraints. */
-SALTS_C_API bool object_pool_is_allocated(const object_pool_t *pool, const void *obj);
+SALTS_API bool object_pool_is_allocated(const object_pool_t *pool, const void *obj);
 
 /** True for any byte in live pool storage, including free slots/interiors.
  * Read-only, O(chunks), same single-threaded lifetime constraints as the pool. */
-SALTS_C_API bool object_pool_contains(const object_pool_t *pool, const void *obj);
+SALTS_API bool object_pool_contains(const object_pool_t *pool, const void *obj);
 
-SALTS_C_API void object_pool_destroy(object_pool_t *pool);
-SALTS_C_API void *object_pool_alloc(object_pool_t *pool);
-SALTS_C_API void object_pool_free(object_pool_t *pool, void *obj);
-SALTS_C_API size_t object_pool_allocated_count(const object_pool_t *pool);
+SALTS_API void object_pool_destroy(object_pool_t *pool);
+SALTS_API void *object_pool_alloc(object_pool_t *pool);
+SALTS_API void object_pool_free(object_pool_t *pool, void *obj);
+SALTS_API size_t object_pool_allocated_count(const object_pool_t *pool);
 
 
 /*
@@ -231,7 +231,7 @@ static inline int object_pool_owner_destroy(object_pool_owner_state *pool) {
  *
  * WARNING: Does not call destructors. User must ensure all objects are properly cleaned up.
  */
-SALTS_C_API void object_pool_destroy(object_pool_t *pool);
+SALTS_API void object_pool_destroy(object_pool_t *pool);
 
 /**
  * @brief Allocate an object from the pool
@@ -240,7 +240,7 @@ SALTS_C_API void object_pool_destroy(object_pool_t *pool);
  *
  * PERFORMANCE: O(1) from the active bump chunk; O(chunks) when reusing a free slot
  */
-SALTS_C_API void *object_pool_alloc(object_pool_t *pool);
+SALTS_API void *object_pool_alloc(object_pool_t *pool);
 
 /**
  * @brief Deallocate an object back to the pool
@@ -250,20 +250,20 @@ SALTS_C_API void *object_pool_alloc(object_pool_t *pool);
  * PERFORMANCE: O(chunks) ownership lookup, then O(1) bitmap validation/free-list push
  * WARNING: Does not call destructor. User must clean up object before returning.
  */
-SALTS_C_API void object_pool_free(object_pool_t *pool, void *obj);
+SALTS_API void object_pool_free(object_pool_t *pool, void *obj);
 
 /**
  * @brief Get pool statistics
  */
-SALTS_C_API size_t object_pool_allocated_count(const object_pool_t *pool);
-SALTS_C_API size_t object_pool_free_count(const object_pool_t *pool);
-SALTS_C_API size_t object_pool_capacity(const object_pool_t *pool);
-SALTS_C_API size_t object_pool_peak_usage(const object_pool_t *pool);
+SALTS_API size_t object_pool_allocated_count(const object_pool_t *pool);
+SALTS_API size_t object_pool_free_count(const object_pool_t *pool);
+SALTS_API size_t object_pool_capacity(const object_pool_t *pool);
+SALTS_API size_t object_pool_peak_usage(const object_pool_t *pool);
 
 /**
  * @brief Reset pool statistics
  */
-SALTS_C_API void object_pool_reset_stats(object_pool_t *pool);
+SALTS_API void object_pool_reset_stats(object_pool_t *pool);
 
 #ifdef __cplusplus
 }

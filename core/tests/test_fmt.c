@@ -648,5 +648,11 @@ spec("FMT Tests") {
       printf("  auto-detect: %s\n", buf);
     }
 #endif
+    it("rejects invalid trailing specifiers even when output buffer truncates") {
+      char small[6] = {'x', 'x', 'x', 'x', 'x', 'x'};
+      fmt_arg_t args[] = {fmt_arg_str("abcdefghij"), fmt_arg_int(7)};
+      check_equal(fmt_print(small, sizeof(small), "{} {:z}", args, 2), 0);
+      check_equal(small[0], '\0');
+    }
   }
 }

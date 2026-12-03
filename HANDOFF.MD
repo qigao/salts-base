@@ -31,11 +31,15 @@ to check the renderer and its capture fixture.
 
 The Core SDK removes the public Zstd and regex adapters. Zstd callers must
 link a Zstandard implementation directly. Keeping the bounded regex engine
-in one parser-owned static archive preserves the JSONPath, YPath and XPath
-match behavior. An archive per parser would duplicate the implementation
-and its tests. The runtime and dev SDK components must be staged together
-to keep those static link dependencies available. Roll back with a
-matching, previously qualified SDK in a separate prefix.
+in one parser-owned shared runtime library (`salts_parser_regex`) backed by
+PCRE2 (`libpcre2-8` with JIT and bounded interpreter limits) preserves the
+JSONPath, YPath and XPath match behavior while encapsulating the external
+PCRE2 link input so static parser archives (`json_parser`, `cyaml`,
+`xml_parser`) export relocatable SDK manifests without build-machine library
+paths. An archive per parser would duplicate the implementation and its
+tests. The runtime and dev SDK components must be staged together to keep
+`libsalts_parser_regex` and `pcre2` runtime libraries available. Roll back
+with a matching, previously qualified SDK in a separate prefix.
 
 Unicode and Media now have their own shared libraries and SDK manifests.
 Keeping them separate from Core lets a Core-only consumer avoid loading
@@ -51,6 +55,64 @@ with TinyCC. Compile them with TinyCC using `core/include` and
 `core/src/threads` as include directories, then pass the matching
 `libsalts.dll` path as the sole executable argument. The formal Slate
 presets run the native Core tests.
+
+## Serial buffered I/O
+
+When an RX request fits the ring's total free space but straddles its tail,
+an exact contiguous claim can fail. The Serial pump previously received one
+byte at a time in this case. The `serial_backend_contract` regression seeds a
+16-byte ring with four readable bytes and four writable tail bytes. The
+baseline requested one byte first. The fixed pump reads the 11 pending
+bytes in two calls of four and seven bytes while preserving FIFO order.
+Reproduce with `slate test --preset tests --filter serial_backend_contract`.
+The Windows x64 Serial and SPSC suites passed. The same backend regression
+and the native POSIX PTY test passed on the Android API 35 x64 emulator.
+
+When a POSIX port opens at 115200 after requesting an unmapped baud rate,
+check the termios rate mapping before diagnosing the driver. The old default
+silently selected 115200. The `serial_posix_pty` regression sets the PTY
+to 9600, expects two open attempts at 12345 to return
+`SALTS_SERIAL_INVALID_VALUE`, and reads both speeds back as 9600.
+The supported-rate path reads both speeds back as 19200.
+
+## Android capture verification
+
+OpenSL ES can invoke buffer queue callbacks on both stop and clear. For
+capture restart, close callback admission and destroy the recorder before
+resetting the slot order or reusing its PCM buffers. AImageReader deletion
+stops its callback looper while holding the reader lock. Disable image access
+and drain callbacks that already entered before deleting the reader.
+[OpenSL ES buffer queues](https://developer.android.com/ndk/guides/audio/opensl/android-extensions)
+and [AImageReader implementation](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/main/media/ndk/NdkImageReader.cpp).
+
+Build the existing test with NDK 28.2/API 26 and the restored matching
+Android SDK selected by `ANDROID_NDK_TOOLCHAIN_DIR` and
+`SALTS_BUILD_ANDROID_VCPKG_INSTALLED_DIR`.
+
+```sh
+slate build --preset tests --platform android-x64 --target capture_android_test
+```
+
+Slate runs host tests on a cross-build. To run the target test, stage
+`capture_android_test`, the matching `libsalts.so` and `libmedia.so`, and the
+NDK's `libc++_shared.so` in `/data/local/tmp/salts-capture-backends`. In the
+API 35 x64 emulator shell, the Salts and Android framework libraries share
+the `libmedia.so` SONAME. Loading only the Salts copy through
+`LD_LIBRARY_PATH` caused `libmediandk.so` to fail symbol resolution for
+`IMediaHTTPService`. Load the two unmodified libraries by absolute path,
+with the framework library first.
+
+```sh
+cd /data/local/tmp/salts-capture-backends
+chmod 755 capture_android_test
+LD_LIBRARY_PATH="$PWD" \
+  LD_PRELOAD="/system/lib64/libmedia.so:$PWD/libmedia.so" \
+  ./capture_android_test
+```
+
+The API 35 x64 run passed 6 tests and 23 assertions. The arm64 test target
+also cross-linked. Stereo input and MediaProjection frame delivery require
+a device or app with the corresponding permissions.
 
 ## Slate platform matrix
 
@@ -405,3 +467,13 @@ and successive handoff experiments.
 
 The earlier commands and log names are recorded in
 `git show 9400cfbdf24e:HANDOFF.MD`.
+
+## ASN.1 SDK removal verification
+
+The parser manifest registers the `asn1` target from `parser/asn1/module.json`.
+Stage the dev package in a fresh prefix with
+`slate install --preset release --target asn1 --components dev --prefix DIR`.
+On Windows x64 LLVM-MinGW, the installed archive and headers passed inspection
+for the legacy certificate and random API removal. The archive defines
+`asn1_validate` and the Core import library defines `secure_random`.
+The seven ASN.1 test targets and all 15 scan benchmark cases passed.

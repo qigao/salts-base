@@ -291,7 +291,7 @@ SALTS_API bool fs_path_is_absolute(const char *path);
  * @param result_size Size of the result buffer in bytes
  * @param base Base path component
  * @param path Relative path component to append
- * @return 0 on success, -1 if result buffer is too small
+ * @return 0 on success, -EINVAL on invalid arguments, -ENAMETOOLONG if buffer is too small
  */
 SALTS_API int fs_path_join(char *result, size_t result_size, const char *base,
                                  const char *path);
@@ -302,7 +302,7 @@ SALTS_API int fs_path_join(char *result, size_t result_size, const char *base,
  * @param path Original path
  * @param dirname Buffer to store the directory component
  * @param dirname_size Size of the dirname buffer in bytes
- * @return 0 on success, -1 if dirname buffer is too small
+ * @return 0 on success, -EINVAL on invalid arguments, -ENAMETOOLONG if buffer is too small
  */
 SALTS_API int fs_path_dirname(const char *path, char *dirname, size_t dirname_size);
 
@@ -312,7 +312,7 @@ SALTS_API int fs_path_dirname(const char *path, char *dirname, size_t dirname_si
  * @param path Original path
  * @param basename Buffer to store the filename component
  * @param basename_size Size of the basename buffer in bytes
- * @return 0 on success, -1 if basename buffer is too small
+ * @return 0 on success, -EINVAL on invalid arguments, -ENAMETOOLONG if buffer is too small
  */
 SALTS_API int fs_path_basename(const char *path, char *basename, size_t basename_size);
 

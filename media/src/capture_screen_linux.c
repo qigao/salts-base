@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
@@ -61,7 +62,7 @@ typedef struct {
 #endif
 
     pthread_t capture_thread;
-    volatile int running;
+    atomic_int running;
 
     int monitor_index;
     int framerate;
@@ -208,12 +209,17 @@ static void *pipewire_screen_thread(void *arg) {
  *
  * This simplified version attempts to connect to any available screen source.
  */
-static int pipewire_screen_init(screen_ctx_t *ctx) {
+static pthread_once_t pipewire_init_once = PTHREAD_ONCE_INIT;
+
+static void pipewire_ensure_initialized(void) {
     pw_init(NULL, NULL);
+}
+
+static int pipewire_screen_init(screen_ctx_t *ctx) {
+    pthread_once(&pipewire_init_once, pipewire_ensure_initialized);
 
     ctx->loop = pw_main_loop_new(NULL);
     if (!ctx->loop) {
-        pw_deinit();
         return -1;
     }
 
@@ -233,7 +239,6 @@ static int pipewire_screen_init(screen_ctx_t *ctx) {
     if (!ctx->stream) {
         pw_main_loop_destroy(ctx->loop);
         ctx->loop = NULL;
-        pw_deinit();
         return -1;
     }
 
@@ -268,7 +273,6 @@ static int pipewire_screen_init(screen_ctx_t *ctx) {
         ctx->stream = NULL;
         pw_main_loop_destroy(ctx->loop);
         ctx->loop = NULL;
-        pw_deinit();
         return -1;
     }
 
@@ -277,18 +281,17 @@ static int pipewire_screen_init(screen_ctx_t *ctx) {
 }
 
 static int pipewire_screen_start(screen_ctx_t *ctx) {
-    ctx->running = 1;
+    atomic_store_explicit(&ctx->running, 1, memory_order_release);
     if (pthread_create(&ctx->capture_thread, NULL,
                        pipewire_screen_thread, ctx) != 0) {
-        ctx->running = 0;
+        atomic_store_explicit(&ctx->running, 0, memory_order_release);
         return -1;
     }
     return 0;
 }
 
 static void pipewire_screen_stop(screen_ctx_t *ctx) {
-    if (ctx->running) {
-        ctx->running = 0;
+    if (atomic_exchange_explicit(&ctx->running, 0, memory_order_acq_rel)) {
         if (ctx->loop) {
             pw_main_loop_quit(ctx->loop);
         }
@@ -305,7 +308,6 @@ static void pipewire_screen_cleanup(screen_ctx_t *ctx) {
         pw_main_loop_destroy(ctx->loop);
         ctx->loop = NULL;
     }
-    pw_deinit();
 }
 
 #endif /* SALTS_HAS_PIPEWIRE */
@@ -320,7 +322,7 @@ static void *x11_screen_thread(void *arg) {
     screen_ctx_t *ctx = (screen_ctx_t *)arg;
     capture_t *capture = ctx->capture;
 
-    while (ctx->running) {
+    while (atomic_load_explicit(&ctx->running, memory_order_acquire)) {
         uint64_t now = get_timestamp_us();
         uint64_t elapsed = now - ctx->last_frame_time;
 
@@ -405,23 +407,35 @@ static int x11_screen_init(screen_ctx_t *ctx) {
     ctx->frame_buffer_size =
         (size_t)ctx->image->bytes_per_line * (size_t)ctx->height;
 
-    /* Allocate shared memory */
+    /* Allocate owner-only shared memory */
     ctx->shminfo.shmid = shmget(IPC_PRIVATE, ctx->frame_buffer_size,
-                                 IPC_CREAT | 0777);
+                                 IPC_CREAT | 0600);
     if (ctx->shminfo.shmid < 0) {
         XDestroyImage(ctx->image);
+        ctx->image = NULL;
         XCloseDisplay(ctx->display);
         ctx->display = NULL;
         return -1;
     }
 
-    ctx->shminfo.shmaddr = ctx->image->data = shmat(ctx->shminfo.shmid, NULL, 0);
+    void *shm_addr = shmat(ctx->shminfo.shmid, NULL, 0);
+    if (shm_addr == (void *)-1) {
+        shmctl(ctx->shminfo.shmid, IPC_RMID, NULL);
+        XDestroyImage(ctx->image);
+        ctx->image = NULL;
+        XCloseDisplay(ctx->display);
+        ctx->display = NULL;
+        return -1;
+    }
+    ctx->shminfo.shmaddr = ctx->image->data = (char *)shm_addr;
     ctx->shminfo.readOnly = False;
 
     if (!XShmAttach(ctx->display, &ctx->shminfo)) {
         shmdt(ctx->shminfo.shmaddr);
         shmctl(ctx->shminfo.shmid, IPC_RMID, NULL);
+        ctx->image->data = NULL;
         XDestroyImage(ctx->image);
+        ctx->image = NULL;
         XCloseDisplay(ctx->display);
         ctx->display = NULL;
         return -1;
@@ -437,20 +451,19 @@ static int x11_screen_init(screen_ctx_t *ctx) {
 }
 
 static int x11_screen_start(screen_ctx_t *ctx) {
-    ctx->running = 1;
+    atomic_store_explicit(&ctx->running, 1, memory_order_release);
     ctx->last_frame_time = get_timestamp_us();
 
     if (pthread_create(&ctx->capture_thread, NULL,
                        x11_screen_thread, ctx) != 0) {
-        ctx->running = 0;
+        atomic_store_explicit(&ctx->running, 0, memory_order_release);
         return -1;
     }
     return 0;
 }
 
 static void x11_screen_stop(screen_ctx_t *ctx) {
-    if (ctx->running) {
-        ctx->running = 0;
+    if (atomic_exchange_explicit(&ctx->running, 0, memory_order_acq_rel)) {
         pthread_join(ctx->capture_thread, NULL);
     }
 }
@@ -546,6 +559,7 @@ capture_t *screen_capture_create(const screen_capture_config_t *config) {
     capture->state = SALTS_CAPTURE_STATE_STOPPED;
     capture->platform_ctx = ctx;
 
+    atomic_init(&ctx->running, 0);
     ctx->capture = capture;
     ctx->monitor_index = config ? config->monitor_index : -1;
     if (config && config->framerate <= 0) {
@@ -585,7 +599,7 @@ capture_t *screen_capture_create(const screen_capture_config_t *config) {
 void screen_capture_set_callback(capture_t *capture,
                                         video_capture_cb cb,
                                         void *user_data) {
-    if (!capture) return;
+    if (!capture || capture->type != SALTS_CAPTURE_TYPE_SCREEN) return;
     capture->video_cb = cb;
     capture->user_data = user_data;
 }

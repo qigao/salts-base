@@ -22,6 +22,7 @@
 #include <string.h>
 
 #define SALTS_PROCESS_POLL_INTERVAL_MS 10U
+#define SALTS_PROCESS_PIPE_BUFFER_BYTES 65536U
 #define SALTS_PROCESS_WINDOWS_BLOCK_MAX 32767U
 #define SALTS_PROCESS_WINDOWS_JOB_DRAIN_MS 5000U
 
@@ -715,7 +716,7 @@ static int process_platform_terminate(process_t *process) {
 }
 
 static int drain_windows_pipe(process_t *process, HANDLE pipe, int is_stdout,
-                              atomic_int *open) {
+                              atomic_int *open, int *did_read) {
   char buffer[4096];
   while (*open) {
     DWORD available = 0;
@@ -738,6 +739,7 @@ static int drain_windows_pipe(process_t *process, HANDLE pipe, int is_stdout,
       }
       return -(int)error;
     }
+    if (read_count > 0 && did_read != NULL) *did_read = 1;
     {
       int rc = process_append_output(process, is_stdout, buffer, read_count);
       if (rc != SALTS_OK) return rc;
@@ -773,12 +775,16 @@ static void process_monitor(void *arg) {
   DWORD exit_code = 1;
 
   for (;;) {
+    int did_read = 0;
     int out_rc = process->stdout_open
-                     ? drain_windows_pipe(process, process->stdout_read, 1, &process->stdout_open)
+                     ? drain_windows_pipe(process, process->stdout_read, 1, &process->stdout_open,
+                                          &did_read)
                      : SALTS_OK;
     int err_rc = process->stderr_open
-                     ? drain_windows_pipe(process, process->stderr_read, 0, &process->stderr_open)
+                     ? drain_windows_pipe(process, process->stderr_read, 0, &process->stderr_open,
+                                          &did_read)
                      : SALTS_OK;
+    DWORD wait_ms = did_read ? 1U : SALTS_PROCESS_POLL_INTERVAL_MS;
     DWORD wait_result;
     if (out_rc == SALTS_ERANGE || err_rc == SALTS_ERANGE) {
       terminal = SALTS_PROCESS_OUTPUT_LIMIT_EXCEEDED;
@@ -789,7 +795,7 @@ static void process_monitor(void *arg) {
       process_platform_terminate(process);
     }
 
-    wait_result = WaitForSingleObject(process->process_handle, SALTS_PROCESS_POLL_INTERVAL_MS);
+    wait_result = WaitForSingleObject(process->process_handle, wait_ms);
     if (wait_result == WAIT_OBJECT_0) {
       if (!TerminateJobObject(process->job_handle, 1u)) {
         terminal = SALTS_PROCESS_WAIT_FAILED;
@@ -822,7 +828,8 @@ static void process_monitor(void *arg) {
   }
 
   if (process->stdout_open) {
-    int final_rc = drain_windows_pipe(process, process->stdout_read, 1, &process->stdout_open);
+    int final_rc =
+        drain_windows_pipe(process, process->stdout_read, 1, &process->stdout_open, NULL);
     if (terminal == SALTS_PROCESS_EXITED && final_rc == SALTS_ERANGE)
       terminal = SALTS_PROCESS_OUTPUT_LIMIT_EXCEEDED;
     else if (terminal == SALTS_PROCESS_EXITED && final_rc != SALTS_OK) {
@@ -831,7 +838,8 @@ static void process_monitor(void *arg) {
     }
   }
   if (process->stderr_open) {
-    int final_rc = drain_windows_pipe(process, process->stderr_read, 0, &process->stderr_open);
+    int final_rc =
+        drain_windows_pipe(process, process->stderr_read, 0, &process->stderr_open, NULL);
     if (terminal == SALTS_PROCESS_EXITED && final_rc == SALTS_ERANGE)
       terminal = SALTS_PROCESS_OUTPUT_LIMIT_EXCEEDED;
     else if (terminal == SALTS_PROCESS_EXITED && final_rc != SALTS_OK) {
@@ -900,7 +908,8 @@ static int process_platform_spawn(process_t *process, const process_options_t *o
     rc = duplicate_bound_handle(bindings->stdin_handle, &inherited_handles[0]);
     if (rc != SALTS_OK) goto cleanup;
   } else if ((options->flags & SALTS_PROCESS_PIPE_STDIN) != 0U) {
-    if (!CreatePipe(&stdin_read, &process->stdin_write, &security, 0) ||
+    if (!CreatePipe(&stdin_read, &process->stdin_write, &security,
+                    SALTS_PROCESS_PIPE_BUFFER_BYTES) ||
         !SetHandleInformation(process->stdin_write, HANDLE_FLAG_INHERIT, 0)) {
       rc = win32_error();
       goto cleanup;
@@ -914,7 +923,8 @@ static int process_platform_spawn(process_t *process, const process_options_t *o
     rc = duplicate_bound_handle(bindings->stdout_handle, &inherited_handles[1]);
     if (rc != SALTS_OK) goto cleanup;
   } else if ((options->flags & SALTS_PROCESS_CAPTURE_STDOUT) != 0U) {
-    if (!CreatePipe(&process->stdout_read, &stdout_write, &security, 0) ||
+    if (!CreatePipe(&process->stdout_read, &stdout_write, &security,
+                    SALTS_PROCESS_PIPE_BUFFER_BYTES) ||
         !SetHandleInformation(process->stdout_read, HANDLE_FLAG_INHERIT, 0)) {
       rc = win32_error();
       goto cleanup;
@@ -929,7 +939,8 @@ static int process_platform_spawn(process_t *process, const process_options_t *o
     rc = duplicate_bound_handle(bindings->stderr_handle, &inherited_handles[2]);
     if (rc != SALTS_OK) goto cleanup;
   } else if ((options->flags & SALTS_PROCESS_CAPTURE_STDERR) != 0U) {
-    if (!CreatePipe(&process->stderr_read, &stderr_write, &security, 0) ||
+    if (!CreatePipe(&process->stderr_read, &stderr_write, &security,
+                    SALTS_PROCESS_PIPE_BUFFER_BYTES) ||
         !SetHandleInformation(process->stderr_read, HANDLE_FLAG_INHERIT, 0)) {
       rc = win32_error();
       goto cleanup;
@@ -1468,7 +1479,33 @@ static void process_monitor(void *arg) {
         process_platform_terminate(process);
       }
     }
-    sleep_ms(SALTS_PROCESS_POLL_INTERVAL_MS);
+    {
+      struct pollfd pfds[2];
+      nfds_t nfds = 0;
+      int poll_ms = (int)SALTS_PROCESS_POLL_INTERVAL_MS;
+      if (process->timeout_ms != 0) {
+        uint64_t elapsed = monotonic_ms() - started;
+        uint64_t remaining = elapsed < process->timeout_ms ? (process->timeout_ms - elapsed) : 0U;
+        if (remaining < (uint64_t)poll_ms) poll_ms = (int)remaining;
+      }
+      if (process->stdout_open && process->stdout_fd >= 0) {
+        pfds[nfds].fd = process->stdout_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        ++nfds;
+      }
+      if (process->stderr_open && process->stderr_fd >= 0) {
+        pfds[nfds].fd = process->stderr_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        ++nfds;
+      }
+      if (nfds > 0) {
+        (void)poll(pfds, nfds, poll_ms);
+      } else if (poll_ms > 0) {
+        sleep_ms((uint32_t)poll_ms);
+      }
+    }
   }
 
   if (process->stdout_open) {

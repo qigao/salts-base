@@ -25,7 +25,9 @@ static void _cxml_stringify_node(void* root, cxml_string* acc, bool check_type){
             text = child;
             // stop searching immediately we confirm that at least one text node's
             // numeric type is NaN
-            if (check_type && text->number_value.type == CXML_NUMERIC_NAN_T){
+            if (check_type &&
+                cxml_node_resolve_number(&text->number_value, &text->value).type ==
+                    CXML_NUMERIC_NAN_T){
                 break;
             }
             cxml_string_str_append(acc, &text->value);
@@ -91,12 +93,16 @@ void _cxml_xp__node_num_val(void* node /*: cxml node*/, cxml_number *num){
 
     switch(_cxml_get_node_type(node))
     {
-        case CXML_TEXT_NODE:
-            *num = _unwrap_cxtext_node(node)->number_value;
+        case CXML_TEXT_NODE: {
+            cxml_text_node *text = _unwrap_cxtext_node(node);
+            *num = cxml_node_resolve_number(&text->number_value, &text->value);
             break;
-        case CXML_ATTR_NODE:
-            *num = _unwrap_cxattr_node(node)->number_value;
+        }
+        case CXML_ATTR_NODE: {
+            cxml_attr_node *attr = _unwrap_cxattr_node(node);
+            *num = cxml_node_resolve_number(&attr->number_value, &attr->value);
             break;
+        }
         default:
         {
             cxml_string str = new_cxml_string();

@@ -1,214 +1,214 @@
 /**
- * iOS Screen Capture Implementation
- *
- * Uses ReplayKit and emits contiguous NV12 frames through video_capture_cb.
+ * iOS screen capture delivers packed NV12 frames from ReplayKit.
  */
-
-#import <Foundation/Foundation.h>
 #import <ReplayKit/ReplayKit.h>
-#import "capture_ios_guard.h"
+#import <dispatch/dispatch.h>
+#import "../capture_apple_pixels.h"
 #include <capture.h>
-#include <limits.h>
-#include <stdlib.h>
-#include <string.h>
 
-typedef struct {
-    capture_t base;
+static char screen_queue_key;
+
+@interface SaltsReplayCapture : NSObject {
+@public
+    dispatch_queue_t queue;
+    capture_t *capture;
     RPScreenRecorder *recorder;
-    uint8_t *frame_buffer;
-    size_t frame_buffer_size;
-    int is_running;
-    SaltsCaptureGuard *guard;
-} ios_screen_capture_t;
+    NSObject *run;
+    BOOL starting;
+    BOOL stopping;
+    BOOL ownsRecording;
+    capture_pixel_storage_t pixels;
+}
+- (void)requestStop;
+@end
 
-static void ios_screen_finalize(void *capture) {
-    ios_screen_capture_t *cap = (ios_screen_capture_t *)capture;
-    free(cap->frame_buffer);
-    cap->frame_buffer = NULL;
-    cap->frame_buffer_size = 0;
-    cap->guard = nil;
-    free(cap);
+static void ios_screen_on_queue(SaltsReplayCapture *owner, dispatch_block_t block) {
+    if (dispatch_get_specific(&screen_queue_key) == (__bridge void *)owner) {
+        block();
+    } else {
+        dispatch_sync(owner->queue, block);
+    }
 }
 
-static uint8_t *copy_nv12_frame(ios_screen_capture_t *cap,
-                               CVPixelBufferRef pixel_buffer,
-                               int *width,
-                               int *height,
-                               size_t *len) {
-    const size_t w = CVPixelBufferGetWidth(pixel_buffer);
-    const size_t h = CVPixelBufferGetHeight(pixel_buffer);
-    if (w == 0 || h == 0 || w > INT_MAX || h > INT_MAX ||
-        w > SIZE_MAX / h) {
-        return NULL;
-    }
-    const size_t y_size = w * h;
-    const size_t uv_size = y_size / 2;
-    if (y_size > SIZE_MAX - uv_size ||
-        CVPixelBufferGetPlaneCount(pixel_buffer) < 2) {
-        return NULL;
-    }
-    const size_t needed = y_size + uv_size;
+static void ios_screen_notify(capture_t *capture, capture_state_t state) {
+    __atomic_store_n(&capture->state, state, __ATOMIC_RELEASE);
+    capture_state_cb callback = capture->state_cb;
+    if (callback) callback(capture, state, capture->user_data);
+}
 
-    if (cap->frame_buffer_size < needed) {
-        uint8_t *new_buffer = realloc(cap->frame_buffer, needed);
-        if (!new_buffer) return NULL;
-        cap->frame_buffer = new_buffer;
-        cap->frame_buffer_size = needed;
-    }
+@implementation SaltsReplayCapture
 
-    uint8_t *dst_y = cap->frame_buffer;
-    uint8_t *dst_uv = cap->frame_buffer + y_size;
-    const uint8_t *src_y = CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 0);
-    const uint8_t *src_uv = CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 1);
-    const size_t stride_y = CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 0);
-    const size_t stride_uv = CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 1);
-    if (!src_y || !src_uv || stride_y < w || stride_uv < w) return NULL;
+- (void)dealloc {
+    free(pixels.data);
+}
 
-    for (size_t row = 0; row < h; ++row) {
-        memcpy(dst_y + row * w, src_y + row * stride_y, w);
-    }
-    for (size_t row = 0; row < h / 2; ++row) {
-        memcpy(dst_uv + row * w, src_uv + row * stride_uv, w);
+- (void)requestStop {
+    if (starting || stopping || !ownsRecording) return;
+    stopping = YES;
+    run = nil;
+    [recorder stopCaptureWithHandler:^(NSError *error) {
+        dispatch_async(self->queue, ^{
+            self->stopping = NO;
+            self->ownsRecording = error && self->recorder.isRecording;
+            if (self->capture) {
+                ios_screen_notify(self->capture, error ? SALTS_CAPTURE_STATE_ERROR
+                                                       : SALTS_CAPTURE_STATE_STOPPED);
+            }
+        });
+    }];
+}
+
+@end
+
+static void ios_screen_deliver(SaltsReplayCapture *owner, NSObject *run,
+                               CMSampleBufferRef sample) {
+    capture_t *capture = owner->capture;
+    if (!capture || owner->run != run || !capture->video_cb ||
+        __atomic_load_n(&capture->state, __ATOMIC_ACQUIRE) !=
+            SALTS_CAPTURE_STATE_RUNNING) {
+        return;
     }
 
-    *width = (int)w;
-    *height = (int)h;
-    *len = needed;
-    return cap->frame_buffer;
+    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+    if (!CMTIME_IS_NUMERIC(pts) || pts.value < 0) return;
+    CMTime timestamp = CMTimeConvertScale(pts, 1000000, kCMTimeRoundingMethod_RoundTowardZero);
+    if (!CMTIME_IS_NUMERIC(timestamp) || timestamp.value < 0) return;
+
+    CVPixelBufferRef pixel = CMSampleBufferGetImageBuffer(sample);
+    if (!pixel ||
+        CVPixelBufferLockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly) !=
+            kCVReturnSuccess) {
+        return;
+    }
+
+    size_t length;
+    const uint8_t *frame = capture_pixel_nv12(pixel, &owner->pixels, &length);
+    if (frame) {
+        capture->video_cb(capture, frame, length, (int)CVPixelBufferGetWidth(pixel),
+                          (int)CVPixelBufferGetHeight(pixel), (uint64_t)timestamp.value,
+                          capture->user_data);
+    }
+    CVPixelBufferUnlockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly);
 }
 
 int ios_screen_start(capture_t *capture) {
-    ios_screen_capture_t *cap = (ios_screen_capture_t *)capture;
-
-    @autoreleasepool {
-        if (!cap->recorder.isAvailable) {
-            return -1;
+    SaltsReplayCapture *owner = (__bridge SaltsReplayCapture *)capture->platform_ctx;
+    __block int result = 0;
+    ios_screen_on_queue(owner, ^{
+        capture_state_t state = capture_get_state(capture);
+        if (state == SALTS_CAPTURE_STATE_STARTING ||
+            state == SALTS_CAPTURE_STATE_RUNNING) {
+            return;
+        }
+        if (owner->starting || owner->stopping || owner->ownsRecording) {
+            result = SALTS_CAPTURE_ERR_DEVICE;
+            return;
+        }
+        if (!owner->recorder.isAvailable) {
+            result = SALTS_CAPTURE_ERR_DEVICE;
+            ios_screen_notify(capture, SALTS_CAPTURE_STATE_ERROR);
+            return;
         }
 
-        SaltsCaptureGuard *guard = cap->guard;
-        [cap->recorder
-            startCaptureWithHandler:^(CMSampleBufferRef sample_buffer,
-                                      RPSampleBufferType buffer_type,
-                                      NSError *error) {
-                ios_screen_capture_t *cap_ref =
-                    (ios_screen_capture_t *)[guard acquireCapture];
-                if (!cap_ref) return;
-
-                if (!cap_ref->base.video_cb) {
-                    [guard releaseCapture];
-                    return;
-                }
-
-                if (error) {
-                    [guard releaseCapture];
-                    return;
-                }
-
-                if (buffer_type != RPSampleBufferTypeVideo) {
-                    [guard releaseCapture];
-                    return;
-                }
-
-                CVPixelBufferRef pixel_buffer = CMSampleBufferGetImageBuffer(sample_buffer);
-                if (!pixel_buffer) {
-                    [guard releaseCapture];
-                    return;
-                }
-
-                CVPixelBufferLockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
-
-                int width = 0;
-                int height = 0;
-                size_t len = 0;
-                uint8_t *frame = copy_nv12_frame(cap_ref, pixel_buffer, &width, &height, &len);
-                if (frame) {
-                    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample_buffer);
-                    uint64_t timestamp = (uint64_t)(CMTimeGetSeconds(pts) * 1000000.0);
-                    cap_ref->base.video_cb((capture_t *)cap_ref, frame, len,
-                                           width, height, timestamp,
-                                           cap_ref->base.user_data);
-                }
-
-                CVPixelBufferUnlockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
-                [guard releaseCapture];
+        /* The token tags all sample blocks from this start. The recorder
+         * may retain an earlier handler past stop completion. */
+        NSObject *run = [[NSObject alloc] init];
+        owner->run = run;
+        owner->starting = YES;
+        __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STARTING, __ATOMIC_RELEASE);
+        __weak SaltsReplayCapture *weakOwner = owner;
+        [owner->recorder
+            startCaptureWithHandler:^(CMSampleBufferRef sample,
+                                      RPSampleBufferType type, NSError *error) {
+                if (error || type != RPSampleBufferTypeVideo || !sample) return;
+                SaltsReplayCapture *strongOwner = weakOwner;
+                if (!strongOwner) return;
+                ios_screen_on_queue(strongOwner, ^{
+                    ios_screen_deliver(strongOwner, run, sample);
+                });
             }
             completionHandler:^(NSError *error) {
-                ios_screen_capture_t *cap_ref =
-                    (ios_screen_capture_t *)[guard acquireCapture];
-                if (!cap_ref) return;
-                if (error) {
-                    cap_ref->is_running = 0;
-                    cap_ref->base.state = SALTS_CAPTURE_STATE_ERROR;
-                    if (cap_ref->base.state_cb) {
-                        cap_ref->base.state_cb((capture_t *)cap_ref,
-                                               cap_ref->base.state,
-                                               cap_ref->base.user_data);
+                dispatch_async(owner->queue, ^{
+                    owner->starting = NO;
+                    owner->ownsRecording = !error;
+                    if (error) owner->run = nil;
+                    capture_t *current = owner->capture;
+                    if (!current || capture_get_state(current) == SALTS_CAPTURE_STATE_STOPPING) {
+                        if (!error) {
+                            [owner requestStop];
+                        } else if (current) {
+                            ios_screen_notify(current, SALTS_CAPTURE_STATE_STOPPED);
+                        }
+                    } else {
+                        ios_screen_notify(current, error ? SALTS_CAPTURE_STATE_ERROR
+                                                         : SALTS_CAPTURE_STATE_RUNNING);
                     }
-                } else {
-                    cap_ref->is_running = 1;
-                }
-                [guard releaseCapture];
+                });
             }];
-
-        return 0;
-    }
+    });
+    return result;
 }
 
 void ios_screen_stop(capture_t *capture) {
-    ios_screen_capture_t *cap = (ios_screen_capture_t *)capture;
+    SaltsReplayCapture *owner = (__bridge SaltsReplayCapture *)capture->platform_ctx;
+    ios_screen_on_queue(owner, ^{
+        if (capture_get_state(capture) == SALTS_CAPTURE_STATE_STOPPED || owner->stopping) return;
 
-    @autoreleasepool {
-        SaltsCaptureGuard *guard = cap->guard;
-        [cap->recorder stopCaptureWithHandler:^(NSError *error) {
-            (void)error;
-            ios_screen_capture_t *cap_ref =
-                (ios_screen_capture_t *)[guard acquireCapture];
-            if (cap_ref) {
-                cap_ref->is_running = 0;
-                [guard releaseCapture];
-            }
-        }];
-    }
+        owner->run = nil;
+        if (owner->starting || owner->ownsRecording) {
+            __atomic_store_n(&capture->state, SALTS_CAPTURE_STATE_STOPPING, __ATOMIC_RELEASE);
+            [owner requestStop];
+        } else {
+            ios_screen_notify(capture, SALTS_CAPTURE_STATE_STOPPED);
+        }
+    });
 }
 
 void ios_screen_destroy(capture_t *capture) {
-    ios_screen_capture_t *cap = (ios_screen_capture_t *)capture;
+    SaltsReplayCapture *owner = (__bridge_transfer SaltsReplayCapture *)capture->platform_ctx;
+    ios_screen_on_queue(owner, ^{
+        owner->capture = NULL;
+        owner->run = nil;
+        [owner requestStop];
+    });
+    free(capture);
+}
 
-    @autoreleasepool {
-        if (cap->recorder) {
-            [cap->recorder stopCaptureWithHandler:nil];
-        }
+void ios_screen_set_callback(capture_t *capture, video_capture_cb callback,
+                             void *context) {
+    SaltsReplayCapture *owner = (__bridge SaltsReplayCapture *)capture->platform_ctx;
+    ios_screen_on_queue(owner, ^{
+        capture->video_cb = callback;
+        capture->user_data = context;
+    });
+}
 
-        cap->recorder = nil;
-        [cap->guard detachOwner];
-    }
+void ios_screen_on_state(capture_t *capture, capture_state_cb callback) {
+    SaltsReplayCapture *owner = (__bridge SaltsReplayCapture *)capture->platform_ctx;
+    ios_screen_on_queue(owner, ^{
+        capture->state_cb = callback;
+    });
 }
 
 capture_t *screen_capture_create(const screen_capture_config_t *config) {
     (void)config;
-
     @autoreleasepool {
-        ios_screen_capture_t *cap = calloc(1, sizeof(ios_screen_capture_t));
-        if (!cap) return NULL;
+        RPScreenRecorder *recorder = [RPScreenRecorder sharedRecorder];
+        if (!recorder.isAvailable) return NULL;
+        SaltsReplayCapture *owner = [[SaltsReplayCapture alloc] init];
+        if (!owner) return NULL;
+        owner->recorder = recorder;
+        owner->queue = dispatch_queue_create("salts.replaykit.capture", DISPATCH_QUEUE_SERIAL);
+        if (!owner->queue) return NULL;
+        dispatch_queue_set_specific(owner->queue, &screen_queue_key,
+                                    (__bridge void *)owner, NULL);
 
-        cap->guard = [[SaltsCaptureGuard alloc] initWithCapture:cap
-                                                     finalizer:ios_screen_finalize];
-        if (!cap->guard) {
-            free(cap);
-            return NULL;
-        }
-
-        cap->base.type = SALTS_CAPTURE_TYPE_SCREEN;
-        cap->base.state = SALTS_CAPTURE_STATE_STOPPED;
-        cap->base.platform_ctx = cap;
-        cap->recorder = [RPScreenRecorder sharedRecorder];
-
-        if (!cap->recorder.isAvailable) {
-            cap->recorder = nil;
-            [cap->guard detachOwner];
-            return NULL;
-        }
-
-        return (capture_t *)cap;
+        capture_t *capture = calloc(1, sizeof(*capture));
+        if (!capture) return NULL;
+        capture->type = SALTS_CAPTURE_TYPE_SCREEN;
+        capture->state = SALTS_CAPTURE_STATE_STOPPED;
+        capture->platform_ctx = (__bridge_retained void *)owner;
+        owner->capture = capture;
+        return capture;
     }
 }

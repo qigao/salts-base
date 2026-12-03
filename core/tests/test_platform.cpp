@@ -54,8 +54,6 @@ spec("Platform native C++17 public ABI") {
   void *(*timer_get_data_fn)(native_timer_t *) = &native_timer_get_data;
   std::uint64_t (*timer_get_repeat_fn)(native_timer_t *) =
       &native_timer_get_repeat;
-  void (*single_set_fn)(int) = &sync_set_single_threaded;
-  int (*single_get_fn)(void) = &sync_is_single_threaded;
   int (*getpid_fn)(void) = &process_id;
 
   check(!(!gettimeofday_fn || !gmtime_fn || !localtime_fn || !timegm_fn ||
@@ -64,12 +62,9 @@ spec("Platform native C++17 public ABI") {
       !username_fn || !hostname_fn || !cpu_info_fn || !memory_info_fn ||
       !load_fn || !interfaces_fn || !timer_create_fn || !timer_destroy_fn ||
       !timer_start_fn || !timer_stop_fn || !timer_set_data_fn ||
-      !timer_get_data_fn || !timer_get_repeat_fn || !single_set_fn ||
-      !single_get_fn || !getpid_fn));
+      !timer_get_data_fn || !timer_get_repeat_fn || !getpid_fn));
 
-  single_set_fn(1);
-  check(single_get_fn() == 1 && getpid_fn() > 0);
-  single_set_fn(0);
+  check(getpid_fn() > 0);
   }
   it("keeps C++ once APIs intact when mutex is included after the merged thread header") {
     std::once_flag guard;

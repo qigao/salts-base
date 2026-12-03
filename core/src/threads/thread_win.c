@@ -170,6 +170,8 @@ void sleep_ms(uint32_t ms) { Sleep(ms); }
 void sync_thread_yield(void) { SwitchToThread(); }
 
 int cpu_count(void) {
+  DWORD active = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+  if (active > 0) return (int)active;
   SYSTEM_INFO info;
   GetSystemInfo(&info);
   return info.dwNumberOfProcessors > 0 ? (int)info.dwNumberOfProcessors : 4;

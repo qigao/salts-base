@@ -1,5 +1,4 @@
 #include <json_cserde_reader.h>
-#include <core/scan.h>
 
 #include "json_types.h"
 
@@ -15,11 +14,17 @@ enum { JSON_CSERDE_NUMBER_TEXT_CAPACITY = 64 };
 
 typedef struct json_cserde_frame {
   json_type_t type;
-  union {
-    const json_element_t *element;
-    const json_pair_t *pair;
-  } next;
   bool object_value_pending;
+  union {
+    struct {
+      json_value_t *const *cur;
+      json_value_t *const *end;
+    } array;
+    struct {
+      const json_member_t *cur;
+      const json_member_t *end;
+    } object;
+  } iter;
 } json_cserde_frame;
 
 typedef struct json_cserde_context {
@@ -33,17 +38,28 @@ typedef struct json_cserde_context {
 static cserde_status json_cserde_integer_token(const char *text, size_t len, cserde_token *out) {
   const bool negative = len > 0u && text[0] == '-';
   const uint64_t signed_limit = (uint64_t)INT64_MAX + UINT64_C(1);
-  const uint64_t limit = negative ? signed_limit : UINT64_MAX;
+  const uint64_t pre_limit = negative ? (signed_limit / UINT64_C(10)) : (UINT64_MAX / UINT64_C(10));
+  const uint64_t max_last_digit =
+      negative ? (signed_limit % UINT64_C(10)) : (UINT64_MAX % UINT64_C(10));
   uint64_t magnitude = 0u;
   size_t i = negative ? 1u : 0u;
 
   if (text == NULL || i == len) return CSERDE_SOURCE_ERROR;
+  size_t fast_end = (len - i > 18u) ? (i + 18u) : len;
+  for (; i < fast_end; ++i) {
+    const unsigned char ch = (unsigned char)text[i];
+    const unsigned int digit = (unsigned int)(ch - (unsigned char)'0');
+    if (digit > 9u) return CSERDE_SOURCE_ERROR;
+    magnitude = magnitude * UINT64_C(10) + (uint64_t)digit;
+  }
   for (; i < len; ++i) {
     const unsigned char ch = (unsigned char)text[i];
-    const uint64_t digit = (uint64_t)(ch - (unsigned char)'0');
-    if (ch < (unsigned char)'0' || ch > (unsigned char)'9') return CSERDE_SOURCE_ERROR;
-    if (magnitude > (limit - digit) / UINT64_C(10)) return CSERDE_VALUE_OUT_OF_RANGE;
-    magnitude = magnitude * UINT64_C(10) + digit;
+    const unsigned int digit = (unsigned int)(ch - (unsigned char)'0');
+    if (digit > 9u) return CSERDE_SOURCE_ERROR;
+    if (magnitude > pre_limit || (magnitude == pre_limit && (uint64_t)digit > max_last_digit)) {
+      return CSERDE_VALUE_OUT_OF_RANGE;
+    }
+    magnitude = magnitude * UINT64_C(10) + (uint64_t)digit;
   }
 
   if (!negative) {
@@ -56,25 +72,39 @@ static cserde_status json_cserde_integer_token(const char *text, size_t len, cse
   return CSERDE_OK;
 }
 
+static bool json_cserde_has_float_marker(const char *text, size_t len) {
+  for (size_t i = 0u; i < len; ++i) {
+    char c = text[i];
+    if (c == '.' || c == 'e' || c == 'E') return true;
+  }
+  return false;
+}
+
 static cserde_status json_cserde_number_token(const json_value_t *value, cserde_token *out) {
   char generated[JSON_CSERDE_NUMBER_TEXT_CAPACITY];
-  const char *text;
-  size_t len = 0u;
+  const char *text = value->data.number_val.lexeme;
+  size_t len = value->data.number_val.lexeme_len;
 
-  text = json_number_text(value, &len);
-  out->value.floating = json_number(value);
+  out->value.floating = value->data.number_val.value;
   if (!isfinite(out->value.floating)) return CSERDE_VALUE_OUT_OF_RANGE;
-  if (text == NULL || len == 0u) {
-    int generated_len;
 
-    generated_len = snprintf(generated, sizeof(generated), "%.17g", out->value.floating);
+  if (text != NULL && len > 0u) {
+    if ((value->flags & JSON_VALUE_FLAG_INT_LEXEME) != 0u) {
+      return json_cserde_integer_token(text, len, out);
+    }
+    if ((value->flags & JSON_VALUE_FLAG_FLOAT_LEXEME) != 0u) {
+      out->kind = CSERDE_FLOAT;
+      return CSERDE_OK;
+    }
+  } else {
+    int generated_len = snprintf(generated, sizeof(generated), "%.17g", out->value.floating);
     if (generated_len <= 0 || (size_t)generated_len >= sizeof(generated))
       return CSERDE_SOURCE_ERROR;
     text = generated;
     len = (size_t)generated_len;
   }
 
-  if (scan_to_any3(text, text + len, '.', 'e', 'E') == text + len)
+  if (!json_cserde_has_float_marker(text, len))
     return json_cserde_integer_token(text, len, out);
 
   out->kind = CSERDE_FLOAT;
@@ -90,10 +120,16 @@ static cserde_status json_cserde_push_container(json_cserde_context *context,
   frame->type = value->type;
   frame->object_value_pending = false;
   if (value->type == JSON_ARRAY) {
-    frame->next.element = value->data.array_val.elements;
+    frame->iter.array.cur = value->data.array_val.items;
+    frame->iter.array.end = value->data.array_val.items
+                                ? value->data.array_val.items + value->data.array_val.count
+                                : NULL;
     out->kind = CSERDE_ARRAY_BEGIN;
   } else {
-    frame->next.pair = value->data.object_val.pairs;
+    frame->iter.object.cur = value->data.object_val.members;
+    frame->iter.object.end = value->data.object_val.members
+                                 ? value->data.object_val.members + value->data.object_val.count
+                                 : NULL;
     out->kind = CSERDE_MAP_BEGIN;
   }
   return CSERDE_OK;
@@ -143,35 +179,33 @@ static cserde_status json_cserde_next(void *opaque, cserde_token *out) {
     {
       json_cserde_frame *frame = &context->frames[context->depth - 1u];
       if (frame->type == JSON_ARRAY) {
-        const json_element_t *element = frame->next.element;
-        if (element == NULL) {
+        if (frame->iter.array.cur >= frame->iter.array.end) {
           --context->depth;
           out->kind = CSERDE_ARRAY_END;
           return CSERDE_OK;
         }
-        frame->next.element = element->next;
-        context->pending = element->value;
+        context->pending = *frame->iter.array.cur++;
         continue;
       }
 
       if (frame->type == JSON_OBJECT) {
-        const json_pair_t *pair = frame->next.pair;
-        if (pair == NULL) {
+        const json_member_t *member = frame->iter.object.cur;
+        if (member >= frame->iter.object.end) {
           --context->depth;
           out->kind = CSERDE_MAP_END;
           return CSERDE_OK;
         }
         if (frame->object_value_pending) {
-          frame->next.pair = pair->next;
+          ++frame->iter.object.cur;
           frame->object_value_pending = false;
-          context->pending = pair->value;
+          context->pending = member->value;
           continue;
         }
-        if (pair->key_len != 0u && pair->key == NULL) return CSERDE_SOURCE_ERROR;
+        if (member->key_len != 0u && member->key == NULL) return CSERDE_SOURCE_ERROR;
         frame->object_value_pending = true;
         out->kind = CSERDE_STRING;
-        out->value.slice.data = (const unsigned char *)pair->key;
-        out->value.slice.size = pair->key_len;
+        out->value.slice.data = (const unsigned char *)member->key;
+        out->value.slice.size = member->key_len;
         out->value.slice.lifetime = CSERDE_VIEW_STABLE;
         return CSERDE_OK;
       }

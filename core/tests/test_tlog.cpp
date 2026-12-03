@@ -102,7 +102,8 @@ spec("TLog C++ Tests") {
   it("should keep TLOG_VEC alive across statements and isolate multiple ADL args") {
     tlog_t *logger = tlog_create(nullptr);
     check_not_null(logger);
-    log_sink_t *cb = sink_callback_create(capture_cpp_log, nullptr);
+    sink_custom_opts_t opts{capture_cpp_log, nullptr, nullptr, nullptr};
+    log_sink_t *cb = sink_custom_create(&opts);
     check_not_null(cb);
     check_equal(tlog_add_sink(logger, cb), 0);
 

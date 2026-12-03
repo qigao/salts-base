@@ -14,7 +14,7 @@
   "install": {
     "headers": [
       {
-        "from": "include",
+        "from": "include/json_parser.h",
         "to": "include"
       }
     ]
@@ -48,7 +48,10 @@
         "$moduledir/parser/json_lexer.re"
       ],
       "inputs": [
-        "parser/json_lexer.re"
+        "parser/json_lexer.re",
+        "parser/json_lexer.h",
+        "parser/json_lexer_whitespace.h",
+        "$builddir/gen/json/json_grammar_gen.h"
       ],
       "outputs": [
         "$builddir/gen/json/json_lexer_gen.c"
@@ -118,6 +121,18 @@
           "src/json_cserde_writer.c"
         ]
       },
+      "install": {
+        "headers": [
+          {
+            "from": "include/json_cserde_reader.h",
+            "to": "include"
+          },
+          {
+            "from": "include/json_cserde_writer.h",
+            "to": "include"
+          }
+        ]
+      },
       "public": {
         "includeDirs": [
           "include"
@@ -130,6 +145,9 @@
       "private": {
         "includeDirs": [
           "parser"
+        ],
+        "deps": [
+          "simde"
         ]
       }
     }

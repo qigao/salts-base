@@ -87,13 +87,13 @@ typedef struct bytes_s {
  *
  * Destroy an initialized buffer before initializing it again.
  */
-SALTS_C_API int bytes_init(bytes_t *buffer, size_t max_bytes);
+SALTS_API int bytes_init(bytes_t *buffer, size_t max_bytes);
 
 /**
  * @brief Release storage and clear the object.
  * @param buffer Initialized buffer, or NULL.
  */
-SALTS_C_API void bytes_destroy(bytes_t *buffer);
+SALTS_API void bytes_destroy(bytes_t *buffer);
 
 /**
  * @brief Append an entire byte range.
@@ -107,7 +107,7 @@ SALTS_C_API void bytes_destroy(bytes_t *buffer);
  * is rejected. Time is amortized O(size), with occasional O(unread_size)
  * compaction or growth.
  */
-SALTS_C_API int bytes_append(bytes_t *buffer, const void *data, size_t size);
+SALTS_API int bytes_append(bytes_t *buffer, const void *data, size_t size);
 
 /**
  * @brief Return a borrowed view of all unread bytes.
@@ -116,7 +116,7 @@ SALTS_C_API int bytes_append(bytes_t *buffer, const void *data, size_t size);
  * @return SALTS_OK or SALTS_EINVAL. On failure, out is unchanged.
  * @complexity Time O(1), space O(1).
  */
-SALTS_C_API int bytes_view(const bytes_t *buffer,
+SALTS_API int bytes_view(const bytes_t *buffer,
                                      bytes_view_t *out);
 
 /**
@@ -129,23 +129,23 @@ SALTS_C_API int bytes_view(const bytes_t *buffer,
  * allocates memory; compaction is deferred until a later append needs space.
  * @complexity Time O(1), space O(1).
  */
-SALTS_C_API int bytes_consume(bytes_t *buffer, size_t size);
+SALTS_API int bytes_consume(bytes_t *buffer, size_t size);
 
 /**
  * @brief Discard unread bytes while retaining allocation capacity.
  * @param buffer Initialized buffer. Invalid or NULL objects are ignored.
  * @complexity Time O(1), space O(1).
  */
-SALTS_C_API void bytes_reset(bytes_t *buffer);
+SALTS_API void bytes_reset(bytes_t *buffer);
 
 /** @brief Return unread byte count, or zero for an invalid object. */
-SALTS_C_API size_t bytes_size(const bytes_t *buffer);
+SALTS_API size_t bytes_size(const bytes_t *buffer);
 
 /** @brief Return remaining logical quota, or zero for an invalid object. */
-SALTS_C_API size_t bytes_available(const bytes_t *buffer);
+SALTS_API size_t bytes_available(const bytes_t *buffer);
 
 /** @brief Return allocated byte capacity, or zero for an invalid object. */
-SALTS_C_API size_t bytes_capacity(const bytes_t *buffer);
+SALTS_API size_t bytes_capacity(const bytes_t *buffer);
 
 #ifdef __cplusplus
 }

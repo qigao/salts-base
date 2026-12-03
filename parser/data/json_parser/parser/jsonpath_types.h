@@ -31,10 +31,12 @@ typedef struct jsonpath_opcode_s {
   struct jsonpath_opcode_s *down;
   struct jsonpath_opcode_s *sibling;
   char *str;
+  size_t str_len;
   int num;
   int num2;
   int num3;
   uint32_t slice_mask;
+  uint32_t has_exact_int;
   int is_selector; /* bracket/union selector root needing a filter VM program */
   double number;
   size_t compiled_index_plus_one;
@@ -50,7 +52,10 @@ typedef struct jsonpath_parse_ctx_s {
 
 jsonpath_opcode_t *jsonpath_append_op(jsonpath_opcode_t *a, jsonpath_opcode_t *b);
 jsonpath_opcode_t *jsonpath_alloc_op(jsonpath_parse_ctx_t *ctx, int type, int num,
-                                      double number, const char *str, ...);
+                                     double number, const char *str, ...);
+jsonpath_opcode_t *jsonpath_alloc_op_len(jsonpath_parse_ctx_t *ctx, int type, int num,
+                                         uint32_t has_exact_int, double number,
+                                         const char *str, size_t str_len);
 
 #ifdef __cplusplus
 }

@@ -187,9 +187,10 @@ spec("Bucket Priority Queue SPSC") {
 
     // Init with small capacity (but min is 16 due to BUCKET_MIN_CAPACITY)
     check(bucket_priority_queue_spsc_init(&queue, 4));
+    check_equal(bucket_priority_queue_spsc_capacity_at(&queue, BUCKET_PRIORITY_SPSC_NORMAL), 16);
 
-    // Ring buffer with 16 entries can hold 15 items (needs 1 empty slot)
-    for (size_t i = 0; i < 15; ++i) {
+    // Bucket with capacity 16 holds all 16 promised items
+    for (size_t i = 0; i < 16; ++i) {
       check(bucket_priority_queue_spsc_push(&queue, BUCKET_PRIORITY_SPSC_NORMAL, i));
     }
 

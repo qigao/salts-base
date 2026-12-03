@@ -19,7 +19,16 @@
 // A number in xpath 1.0 represents a floating-point number
 void cxml_number_init(cxml_number *literal){
     if (!literal) return;
-    __init_number(literal)
+    literal->type = CXML_NUMERIC_UNRESOLVED_T;
+    literal->dec_val = 0;
+}
+
+cxml_number cxml_node_resolve_number(cxml_number *slot, cxml_string *str){
+    if (!slot) return new_cxml_number();
+    if (slot->type == CXML_NUMERIC_UNRESOLVED_T) {
+        *slot = cxml_literal_to_num(str);
+    }
+    return *slot;
 }
 
 cxml_number new_cxml_number(){

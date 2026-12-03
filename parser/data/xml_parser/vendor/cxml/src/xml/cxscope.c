@@ -7,6 +7,7 @@
 
 void _cxml_scope_table_init(struct _cxml_scope_table *table){
     table->enclosing_scope = NULL;
+    table->owner_elem = NULL;
     cxml_table_init(&table->symbols);
 }
 
@@ -23,10 +24,21 @@ struct _cxml_scope_table * _cxml_scope_table_new(){
 }
 
 void* _cxml_scope_table_lookup(struct _cxml_scope_table *table, const char *name){
-    if (!table) return NULL;
-    void *val = cxml_table_get(&table->symbols, name);
-    if (val == NULL) return _cxml_scope_table_lookup(table->enclosing_scope, name);
-    return val;
+    while (table) {
+        void *val = cxml_table_get(&table->symbols, name);
+        if (val != NULL) return val;
+        table = table->enclosing_scope;
+    }
+    return NULL;
+}
+
+void* _cxml_scope_table_lookup_len(struct _cxml_scope_table *table, const char *name, int len){
+    while (table) {
+        void *val = cxml_table_get_len(&table->symbols, name, len);
+        if (val != NULL) return val;
+        table = table->enclosing_scope;
+    }
+    return NULL;
 }
 
 int _cxml_scope_table_insert(struct _cxml_scope_table *table, const char *name, void *symbol){

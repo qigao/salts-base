@@ -25,6 +25,27 @@ void cxml_test_fail_allocation_after(size_t successful_allocations);
 void cxml_test_clear_allocation_failure(void);
 size_t cxml_test_outstanding_allocations(void);
 
+typedef struct cxml_arena_slab {
+    struct cxml_arena_slab *next;
+    size_t cap;
+    size_t used;
+    size_t _pad;
+} cxml_arena_slab;
+
+typedef struct cxml_arena {
+    cxml_arena_slab *head;
+    size_t live_allocations;
+    size_t default_slab_cap;
+    void *last_ptr;
+    size_t last_used_before;
+} cxml_arena;
+
+void cxml_arena_init(cxml_arena *arena, size_t size_hint);
+void cxml_arena_destroy(cxml_arena *arena);
+void cxml_arena_release_all(cxml_arena *arena);
+void cxml_set_active_arena(cxml_arena *arena);
+void cxml_set_free_arena(cxml_arena *arena);
+
 #define ALLOC(type, length)                     _cxml_allocate((sizeof (type) * length))
 #define CALLOC(type, length)                     _cxml_callocate((length), sizeof(type))
 #define RALLOC(type, ptr, length)               _cxml_rallocate(ptr, (sizeof(type) * length))

@@ -37,23 +37,15 @@
   #endif
 #endif
 
-#ifndef SALTS_C_API
-  #ifdef __cplusplus
-    #define SALTS_C_API extern "C" SALTS_API
-  #else
-    #define SALTS_C_API SALTS_API
-  #endif
-#endif
-
 /* Native ABI admission remains available through the common Core header.
  * Public records and lifecycle contracts belong to this producer epoch. */
 #define SALTS_CORE_RUNTIME_ABI_MAJOR UINT32_C(0)
 #define SALTS_CORE_RUNTIME_ABI_MINOR UINT32_C(1)
 #define SALTS_CORE_RUNTIME_ABI_VERSION UINT32_C(1)
-SALTS_C_API void core_runtime_abi_0_1_required(void);
-SALTS_C_API uint32_t core_runtime_abi_version(void);
-SALTS_C_API size_t core_runtime_mem_pool_size(void);
-SALTS_C_API size_t core_runtime_mem_buffer_size(void);
-SALTS_C_API size_t core_runtime_mem_slice_size(void);
+SALTS_API void core_runtime_abi_0_1_required(void);
+SALTS_API uint32_t core_runtime_abi_version(void);
+SALTS_API size_t core_runtime_mem_pool_size(void);
+SALTS_API size_t core_runtime_mem_buffer_size(void);
+SALTS_API size_t core_runtime_mem_slice_size(void);
 
 #endif /* SALTS_API_H */

@@ -33,9 +33,76 @@ static _cxml_token new_cxml_err_token(_cxml_lexer *cxlexer, const char *msg);
 
 static _cxml_token lex_comment(_cxml_lexer *cxlexer);
 
-static void set_type(_cxml_token *token);
-
 static void _cxml__read(_cxml_lexer *cxlexer);
+
+enum {
+    CXML_CHAR_ALPHA = 1u,
+    CXML_CHAR_IDENT = 2u,
+    CXML_CHAR_SPACE = 4u
+};
+
+#define CXML_A_I (CXML_CHAR_ALPHA | CXML_CHAR_IDENT)
+#define CXML_UTF8_4(b) \
+    [(b)] = CXML_A_I, [(b) + 1] = CXML_A_I, [(b) + 2] = CXML_A_I, [(b) + 3] = CXML_A_I
+
+static const uint8_t k_cxml_char_flags[256] = {
+    ['\t'] = CXML_CHAR_SPACE,
+    ['\n'] = CXML_CHAR_SPACE,
+    ['\v'] = CXML_CHAR_SPACE,
+    ['\f'] = CXML_CHAR_SPACE,
+    ['\r'] = CXML_CHAR_SPACE,
+    [' ']  = CXML_CHAR_SPACE,
+    ['-']  = CXML_CHAR_IDENT,
+    ['.']  = CXML_CHAR_IDENT,
+    ['0']  = CXML_CHAR_IDENT, ['1'] = CXML_CHAR_IDENT, ['2'] = CXML_CHAR_IDENT,
+    ['3']  = CXML_CHAR_IDENT, ['4'] = CXML_CHAR_IDENT, ['5'] = CXML_CHAR_IDENT,
+    ['6']  = CXML_CHAR_IDENT, ['7'] = CXML_CHAR_IDENT, ['8'] = CXML_CHAR_IDENT,
+    ['9']  = CXML_CHAR_IDENT,
+    ['A']  = CXML_A_I, ['B'] = CXML_A_I, ['C'] = CXML_A_I, ['D'] = CXML_A_I,
+    ['E']  = CXML_A_I, ['F'] = CXML_A_I, ['G'] = CXML_A_I, ['H'] = CXML_A_I,
+    ['I']  = CXML_A_I, ['J'] = CXML_A_I, ['K'] = CXML_A_I, ['L'] = CXML_A_I,
+    ['M']  = CXML_A_I, ['N'] = CXML_A_I, ['O'] = CXML_A_I, ['P'] = CXML_A_I,
+    ['Q']  = CXML_A_I, ['R'] = CXML_A_I, ['S'] = CXML_A_I, ['T'] = CXML_A_I,
+    ['U']  = CXML_A_I, ['V'] = CXML_A_I, ['W'] = CXML_A_I, ['X'] = CXML_A_I,
+    ['Y']  = CXML_A_I, ['Z'] = CXML_A_I,
+    ['_']  = CXML_A_I,
+    ['a']  = CXML_A_I, ['b'] = CXML_A_I, ['c'] = CXML_A_I, ['d'] = CXML_A_I,
+    ['e']  = CXML_A_I, ['f'] = CXML_A_I, ['g'] = CXML_A_I, ['h'] = CXML_A_I,
+    ['i']  = CXML_A_I, ['j'] = CXML_A_I, ['k'] = CXML_A_I, ['l'] = CXML_A_I,
+    ['m']  = CXML_A_I, ['n'] = CXML_A_I, ['o'] = CXML_A_I, ['p'] = CXML_A_I,
+    ['q']  = CXML_A_I, ['r'] = CXML_A_I, ['s'] = CXML_A_I, ['t'] = CXML_A_I,
+    ['u']  = CXML_A_I, ['v'] = CXML_A_I, ['w'] = CXML_A_I, ['x'] = CXML_A_I,
+    ['y']  = CXML_A_I, ['z'] = CXML_A_I,
+    CXML_UTF8_4(0xC0), CXML_UTF8_4(0xC4), CXML_UTF8_4(0xC8), CXML_UTF8_4(0xCC),
+    CXML_UTF8_4(0xD0), CXML_UTF8_4(0xD4), CXML_UTF8_4(0xD8), CXML_UTF8_4(0xDC),
+    CXML_UTF8_4(0xE0), CXML_UTF8_4(0xE4), CXML_UTF8_4(0xE8), CXML_UTF8_4(0xEC),
+    CXML_UTF8_4(0xF0), CXML_UTF8_4(0xF4), CXML_UTF8_4(0xF8), CXML_UTF8_4(0xFC),
+};
+
+#undef CXML_UTF8_4
+#undef CXML_A_I
+
+inline static bool cxml__is_space(char ch) {
+    return (k_cxml_char_flags[(unsigned char)ch] & CXML_CHAR_SPACE) != 0u;
+}
+
+inline static void cxml__advance_to(_cxml_lexer *cxlexer, char *target) {
+    char *p = cxlexer->current;
+    size_t delta = (size_t)(target - p);
+    if (delta == 0u) return;
+    cxlexer->byte_offset += delta;
+    while (p < target) {
+        char *nl = (char *)memchr(p, '\n', (size_t)(target - p));
+        if (!nl) {
+            cxlexer->column += (int)(target - p);
+            break;
+        }
+        cxlexer->line++;
+        cxlexer->column = 1;
+        p = nl + 1;
+    }
+    cxlexer->current = target;
+}
 
 
 inline static bool is_digit(char ch) {
@@ -69,9 +136,10 @@ inline static bool has_utf8_bom(const char *str){
             && ((unsigned char)str[idx] & 0XFF)   == 0xBF);
 }
 
-void _cxml_lexer_init(
+void _cxml_lexer_init_len(
         _cxml_lexer *cxlexer,
         const char *source,
+        size_t source_len,
         const char *filename,
         bool stream)
 {
@@ -79,11 +147,13 @@ void _cxml_lexer_init(
     if (stream && filename){
         _cxml_stream_init(&cxlexer->_stream_obj, filename, cxlexer->cfg.chunk_size);
         cxlexer->start = cxlexer->current = cxlexer->_stream_obj._stream_buff;
+        cxlexer->end = NULL;
         // copy some (_cxml_config_gb.chunk_size) bytes into the buffer in preparation for lexing.
         _cxml__read(cxlexer);
     }else{
         cxlexer->start = (void*)source;
         cxlexer->current = (void*)source;
+        cxlexer->end = source ? (char *)(source + source_len) : NULL;
     }
     cxlexer->line = 1;
     cxlexer->column = 1;
@@ -109,6 +179,16 @@ void _cxml_lexer_init(
     cxlexer->_returned = 0;
 }
 
+void _cxml_lexer_init(
+        _cxml_lexer *cxlexer,
+        const char *source,
+        const char *filename,
+        bool stream)
+{
+    size_t len = (!stream && source) ? strlen(source) : 0u;
+    _cxml_lexer_init_len(cxlexer, source, len, filename, stream);
+}
+
 void _cxml_lexer_close(_cxml_lexer *cxlexer){
     if (cxlexer->_stream){
         _cxml__close_stream(&cxlexer->_stream_obj);
@@ -126,14 +206,14 @@ inline static int get_length(_cxml_lexer *cxlexer) {
     if (!cxlexer->preserve_sp) {
         int spaces = 0, len = _cxml_int_cast(cxlexer->current - cxlexer->start);
         for (int i = len, j = 1; i > 0; i--, j++) { // trim ending spaces
-            if (isspace((unsigned char)*(cxlexer->current - j )))
+            if (cxml__is_space(*(cxlexer->current - j )))
             {
                 spaces++;
             } else {
                 break;
             }
         }
-        while (isspace((unsigned char)*cxlexer->start)) {  // trim beginning spaces
+        while (cxml__is_space(*cxlexer->start)) {  // trim beginning spaces
             cxlexer->start++;
         }
         return _cxml_int_cast(cxlexer->current - cxlexer->start - spaces);
@@ -187,13 +267,8 @@ static _cxml_token new_cxml_token(_cxml_lexer *cxlexer, _cxml_token_t type) {
     }
     if (token.type == CXML_TOKEN_STRING){
         token.length--;  // escape ending quotation '"' | '\''
-        set_type(&token);
     }
-    else if (token.type == CXML_TOKEN_TEXT){
-        set_type(&token);
-    }else{
-        token.literal_type = CXML_NON_LITERAL;
-    }
+    token.literal_type = CXML_NON_LITERAL;
     return token;
 }
 
@@ -237,11 +312,27 @@ static _cxml_token lex_comment(_cxml_lexer *cxlexer) {
         cxml__move(cxlexer);
         cxml__move(cxlexer);
 
-        while (peek(cxlexer) != '-' && !is_at_end(cxlexer)) {
-            cxml__move(cxlexer);
-
-            if (*cxlexer->current == '-' && *(cxlexer->current + 1) != '-') {
+        if (!cxlexer->_should_stream && cxlexer->end) {
+            while (cxlexer->current < cxlexer->end) {
+                char *dash = (char *)memchr(
+                    cxlexer->current, '-', (size_t)(cxlexer->end - cxlexer->current));
+                if (!dash) {
+                    cxml__advance_to(cxlexer, cxlexer->end);
+                    break;
+                }
+                if (dash + 1 < cxlexer->end && dash[1] == '-') {
+                    cxml__advance_to(cxlexer, dash);
+                    break;
+                }
+                cxml__advance_to(cxlexer, dash + 1);
+            }
+        } else {
+            while (peek(cxlexer) != '-' && !is_at_end(cxlexer)) {
                 cxml__move(cxlexer);
+
+                if (*cxlexer->current == '-' && *(cxlexer->current + 1) != '-') {
+                    cxml__move(cxlexer);
+                }
             }
         }
         if (is_at_end(cxlexer)) {
@@ -276,7 +367,22 @@ static void skip_whitespace(_cxml_lexer *cxlexer) {
     // if we're at the start of a value (text), and
     // the preserve space flag is on, we do not skip spaces
     if (cxlexer->vflag == '>' && cxlexer->preserve_sp) return;
-    while (isspace((unsigned char)peek(cxlexer))) {
+    if (!cxlexer->_should_stream) {
+        char *p = cxlexer->current;
+        while (cxml__is_space(*p)) {
+            if (*p == '\n') {
+                cxlexer->line++;
+                cxlexer->column = 1;
+            } else {
+                cxlexer->column++;
+            }
+            ++p;
+        }
+        cxlexer->byte_offset += (size_t)(p - cxlexer->current);
+        cxlexer->current = p;
+        return;
+    }
+    while (cxml__is_space(peek(cxlexer))) {
         cxml__move(cxlexer);
     }
 }
@@ -341,9 +447,16 @@ inline static void cxml__move(_cxml_lexer *cxlexer) {
 _cxml_token _cxml_move_until(_cxml_lexer *lexer, char target,
                              _cxml_token_t type, const char *msg)
 {
-    while (peek(lexer) != target){
-        if (is_at_end(lexer)) break;
-        cxml__move(lexer);
+    if (!lexer->_should_stream && lexer->end) {
+        char *hit = (char *)memchr(
+            lexer->current, (unsigned char)target,
+            (size_t)(lexer->end - lexer->current));
+        cxml__advance_to(lexer, hit ? hit : lexer->end);
+    } else {
+        while (peek(lexer) != target){
+            if (is_at_end(lexer)) break;
+            cxml__move(lexer);
+        }
     }
     return is_at_end(lexer) ?
            new_cxml_err_token(lexer, msg) :
@@ -389,36 +502,30 @@ inline static bool is_id_symbol(char ch) {
 }
 
 bool _cxml__is_alpha(char ch) {
-    return ((ch >= 'a' && ch <= 'z')
-            || ((ch >= 'A' && ch <= 'Z'))
-            || (ch == '_')
-            || (unsigned char) ch >= 0xC0);
+    return (k_cxml_char_flags[(unsigned char)ch] & CXML_CHAR_ALPHA) != 0u;
 }
 
 bool _cxml__is_identifier(char ch){
-    return _cxml__is_alpha(ch)
-           || (ch >= '0' && ch <= '9')
-           || ch == '-'
-           || ch == '.';
+    return (k_cxml_char_flags[(unsigned char)ch] & CXML_CHAR_IDENT) != 0u;
 }
 
 inline static bool is_open_or_close(_cxml_lexer *cxlexer, char ch) {
     return (ch == '>' || ch == '<') || is_at_end(cxlexer);
 }
 
-static void set_type(_cxml_token* token){
-    int ret;
-    if ((ret = _cxml_is_integer(token->start, token->length))){
-        token->literal_type = ret == 1 ? CXML_INTEGER_LITERAL : CXML_XINTEGER_LITERAL;
-    }else if (_cxml_is_double(token->start, token->length)){
-        token->literal_type = CXML_DOUBLE_LITERAL;
-    }else{
-        token->literal_type = CXML_STRING_LITERAL;
-    }
-}
-
 //<tag attr="value">real value</tag>
 static _cxml_token_t lex_attr_identifier(_cxml_lexer *cxlexer) {
+    if (!cxlexer->_should_stream) {
+        char *p = cxlexer->current;
+        while ((k_cxml_char_flags[(unsigned char)*p] & CXML_CHAR_IDENT) != 0u) {
+            ++p;
+        }
+        size_t n = (size_t)(p - cxlexer->current);
+        cxlexer->current = p;
+        cxlexer->column += (int)n;
+        cxlexer->byte_offset += n;
+        return CXML_TOKEN_IDENTIFIER;
+    }
     while (_cxml__is_identifier(peek(cxlexer)))
     {
         cxml__move(cxlexer);
@@ -1007,6 +1114,12 @@ static _cxml_token lex_dtd(_cxml_lexer *lexer){
 
 
 static _cxml_token_t lex_value(_cxml_lexer *cxlexer) {
+    if (!cxlexer->_should_stream && cxlexer->end) {
+        char *lt = (char *)memchr(
+            cxlexer->current, '<', (size_t)(cxlexer->end - cxlexer->current));
+        cxml__advance_to(cxlexer, lt ? lt : cxlexer->end);
+        return CXML_TOKEN_TEXT;
+    }
     while (!is_at_end(cxlexer) && peek(cxlexer) != '<') {
         cxml__move(cxlexer);
     }
@@ -1016,6 +1129,20 @@ static _cxml_token_t lex_value(_cxml_lexer *cxlexer) {
 
 static _cxml_token lex_string(_cxml_lexer *cxlexer) {
     char ch = peek_prev(cxlexer, 1) == '\'' ? '\'' : '"';
+    if (!cxlexer->_should_stream && cxlexer->end) {
+        char *q = (char *)memchr(
+            cxlexer->current, (unsigned char)ch,
+            (size_t)(cxlexer->end - cxlexer->current));
+        if (!q) {
+            cxml__advance_to(cxlexer, cxlexer->end);
+            return new_cxml_err_token(cxlexer, "Unterminated string -> ");
+        }
+        cxml__advance_to(cxlexer, q + 1);
+        cxlexer->start++;  // escape beginning quotation '"' | '\''
+        cxlexer->start_column++;
+        cxlexer->start_byte_offset++;
+        return new_cxml_token(cxlexer, CXML_TOKEN_STRING);
+    }
     while (!is_at_end(cxlexer) && *cxlexer->current != ch) {
         cxml__move(cxlexer);
     }
@@ -1031,6 +1158,24 @@ static _cxml_token lex_string(_cxml_lexer *cxlexer) {
 
 static _cxml_token_t lex_cdata(_cxml_lexer *cxlexer){
     _move(cxlexer, 8);
+    if (!cxlexer->_should_stream && cxlexer->end) {
+        while (cxlexer->current < cxlexer->end) {
+            char *br = (char *)memchr(
+                cxlexer->current, ']', (size_t)(cxlexer->end - cxlexer->current));
+            if (!br) {
+                cxml__advance_to(cxlexer, cxlexer->end);
+                cxlexer->error = true;
+                return CXML_TOKEN_CDATA;
+            }
+            if (br + 2 < cxlexer->end && br[1] == ']' && br[2] == '>') {
+                cxml__advance_to(cxlexer, br + 3);
+                return CXML_TOKEN_CDATA;
+            }
+            cxml__advance_to(cxlexer, br + 1);
+        }
+        cxlexer->error = true;
+        return CXML_TOKEN_CDATA;
+    }
     while (!is_at_end(cxlexer)){
         // handle ']' in cdata when ']' doesn't terminate the cdata
         if ((*cxlexer->current == ']' && *(cxlexer->current + 1) != ']'))
@@ -1086,7 +1231,7 @@ _cxml_token cxml_get_token(_cxml_lexer *cxlexer) {
     // In "preserve space" option,
     // this could potentially be a value (text), may be valid (text) or
     // invalid (spaces separating two different tags/elements)
-    if (isspace((unsigned char)*cxlexer->current)) skip_whitespace(cxlexer);
+    if (cxml__is_space(*cxlexer->current)) skip_whitespace(cxlexer);
 
     cxlexer->start = cxlexer->current;
     cxlexer->start_line = cxlexer->line;

@@ -1,5 +1,6 @@
 #include <queue/bucket_priority_queue_mpmc.h>
 #include "tinytest.h"
+#include <core/clock.h>
 #include <threads/threads.h>
 #include <atomic/atomic.h>
 #include <stdlib.h>
@@ -253,6 +254,19 @@ spec("Bucket Priority Queue MPMC") {
       ++popped;
     }
     check_equal(popped, (size_t)(CONTENDERS * ITEMS_EACH));
+
+    test_bucket_priority_queue_destroy(queue);
+  }
+
+  it("enforces monotonic deadline in pop_blocking") {
+    bucket_priority_queue_mpmc_t *queue = test_bucket_priority_queue_create(8, 2);
+    bucket_priority_mpmc_value_t out = 0;
+    check_not_null(queue);
+
+    uint64_t t0 = monotonic_ms();
+    check(!bucket_priority_queue_mpmc_pop_blocking(queue, &out, 25));
+    uint64_t elapsed = monotonic_ms() - t0;
+    check(elapsed >= 15 && elapsed < 1000);
 
     test_bucket_priority_queue_destroy(queue);
   }

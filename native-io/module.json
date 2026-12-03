@@ -31,11 +31,6 @@
       "salts"
     ]
   },
-  "private": {
-    "deps": [
-      "coroutine"
-    ]
-  },
   "variants": [
     {
       "when": {

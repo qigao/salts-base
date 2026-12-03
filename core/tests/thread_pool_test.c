@@ -1,6 +1,6 @@
 /**
- * @file test_threadpool.c
- * @brief Thread pool unit tests
+ * @file thread_pool_test.c
+ * @brief Thread pool unit tests on the unified Leader/Followers runtime
  */
 
 #include <core/clock.h>
@@ -13,11 +13,44 @@
 
 #define UNUSED(x) (void)(x)
 #define NUM_TASKS 100
+#define DEFAULT_TEST_CAPACITY 4096U
 
 static sync_mutex_t counter_mutex;
 static volatile int counter = 0;
 static atomic_int gate_open;
 static atomic_int mpmc_counter;
+
+static threadpool_t *create_pool_ex(int num_threads, size_t queue_capacity) {
+    threadpool_t *pool = NULL;
+    int workers = num_threads > 0 ? num_threads : cpu_count();
+    size_t cap = queue_capacity > 0U ? queue_capacity : DEFAULT_TEST_CAPACITY;
+    const threadpool_lf_config_t config = {
+        sizeof(config), SALTS_THREADPOOL_LF_VERSION, workers, cap, 1U};
+    if (threadpool_create_leader_followers(&config, &pool) != SALTS_OK) {
+        return NULL;
+    }
+    return pool;
+}
+
+static threadpool_t *create_pool(int num_threads) {
+    return create_pool_ex(num_threads, DEFAULT_TEST_CAPACITY);
+}
+
+static int submit_fn(threadpool_t *pool, task_fn fn, void *arg) {
+    const threadpool_task_t task = {.run = fn, .arg = arg};
+    return threadpool_submit_task(pool, &task);
+}
+
+static int try_submit_fn(threadpool_t *pool, task_fn fn, void *arg) {
+    const threadpool_task_t task = {.run = fn, .arg = arg};
+    return threadpool_try_submit_task(pool, &task);
+}
+
+static int64_t pending_count(threadpool_t *pool) {
+    threadpool_stats_t stats = {0};
+    threadpool_get_stats(pool, &stats);
+    return stats.pending_tasks;
+}
 
 typedef struct callback_protocol_ctx {
     threadpool_t *pool;
@@ -128,17 +161,15 @@ static void wait_for_pool(void *arg) {
 static void callback_protocol_probe(void *arg) {
     callback_protocol_ctx *ctx = (callback_protocol_ctx *)arg;
     atomic_store(&ctx->entered, 1);
-    ctx->first_post_status = threadpool_submit(
-        ctx->pool, mpmc_count_task, NULL);
-    ctx->second_post_status = threadpool_submit(
-        ctx->pool, mpmc_count_task, NULL);
+    ctx->first_post_status = submit_fn(ctx->pool, mpmc_count_task, NULL);
+    ctx->second_post_status = submit_fn(ctx->pool, mpmc_count_task, NULL);
     ctx->wait_status = threadpool_wait_status(ctx->pool);
 }
 
 static void submitter_thread(void *arg) {
     submitter_ctx_t *ctx = (submitter_ctx_t *)arg;
     for (int i = 0; i < ctx->tasks; ++i) {
-        if (threadpool_submit(ctx->pool, mpmc_count_task, NULL) != 0) {
+        if (submit_fn(ctx->pool, mpmc_count_task, NULL) != 0) {
             atomic_fetch_add(ctx->submit_failures, 1);
         }
     }
@@ -162,22 +193,22 @@ spec("Thread Pool Tests") {
     }
 
     it("should create and destroy pool") {
-        threadpool_t *pool = threadpool_create(2);
+        threadpool_t *pool = create_pool(2);
         check(pool != NULL);
         check_equal(threadpool_size(pool), 2);
         threadpool_destroy(pool);
     }
 
-    it("should ignore invalid self-destroy from ordinary worker callback") {
-        threadpool_t *pool = threadpool_create(2);
+    it("should ignore invalid self-destroy from worker callback") {
+        threadpool_t *pool = create_pool(2);
         check(pool != NULL);
-        check_equal(threadpool_submit(pool, self_destroy_probe_task, pool), 0);
-        threadpool_wait(pool);
+        check_equal(submit_fn(pool, self_destroy_probe_task, pool), 0);
+        check_equal(threadpool_wait_status(pool), SALTS_OK);
         threadpool_destroy(pool);
     }
 
-    it("should auto-detect CPU cores when 0") {
-        threadpool_t *pool = threadpool_create(0);
+    it("should support cpu_count worker sizing") {
+        threadpool_t *pool = create_pool(0);
         check(pool != NULL);
         check(threadpool_size(pool) >= 1);
         printf("  (detected %d cores)\n", threadpool_size(pool));
@@ -185,24 +216,24 @@ spec("Thread Pool Tests") {
     }
 
     it("should execute single task") {
-        threadpool_t *pool = threadpool_create(2);
+        threadpool_t *pool = create_pool(2);
 
         int result = 0;
-        threadpool_submit(pool, slow_task, &result);
-        threadpool_wait(pool);
+        check_equal(submit_fn(pool, slow_task, &result), SALTS_OK);
+        check_equal(threadpool_wait_status(pool), SALTS_OK);
 
         check_equal(result, 42);
         threadpool_destroy(pool);
     }
 
     it("should execute many tasks") {
-        threadpool_t *pool = threadpool_create(4);
+        threadpool_t *pool = create_pool(4);
 
         for (int i = 0; i < NUM_TASKS; i++) {
-            threadpool_submit(pool, increment_task, NULL);
+            check_equal(submit_fn(pool, increment_task, NULL), SALTS_OK);
         }
 
-        threadpool_wait(pool);
+        check_equal(threadpool_wait_status(pool), SALTS_OK);
         check_equal(counter, NUM_TASKS);
 
         threadpool_destroy(pool);
@@ -210,7 +241,7 @@ spec("Thread Pool Tests") {
 
     it("should accept tasks from multiple producers") {
         enum { PRODUCERS = 4, TASKS_PER_PRODUCER = 250 };
-        threadpool_t *pool = threadpool_create(4);
+        threadpool_t *pool = create_pool(4);
         sync_thread_t producers[PRODUCERS];
         submitter_ctx_t contexts[PRODUCERS];
         atomic_int submit_failures;
@@ -229,7 +260,7 @@ spec("Thread Pool Tests") {
             sync_thread_join(&producers[i]);
         }
 
-        threadpool_wait(pool);
+        check_equal(threadpool_wait_status(pool), SALTS_OK);
         check_equal(atomic_load(&submit_failures), 0);
         check_equal(atomic_load(&mpmc_counter), PRODUCERS * TASKS_PER_PRODUCER);
 
@@ -237,91 +268,80 @@ spec("Thread Pool Tests") {
     }
 
     it("should handle more tasks than threads") {
-        threadpool_t *pool = threadpool_create(2);
+        threadpool_t *pool = create_pool(2);
 
         for (int i = 0; i < 50; i++) {
-            threadpool_submit(pool, increment_task, NULL);
+            check_equal(submit_fn(pool, increment_task, NULL), SALTS_OK);
         }
 
-        threadpool_wait(pool);
+        check_equal(threadpool_wait_status(pool), SALTS_OK);
         check_equal(counter, 50);
 
         threadpool_destroy(pool);
     }
 
     it("should pass arguments correctly") {
-        threadpool_t *pool = threadpool_create(4);
+        threadpool_t *pool = create_pool(4);
 
         int values[10];
         for (int i = 0; i < 10; i++) {
-            values[i] = i + 1;  // 1..10
-            threadpool_submit(pool, sum_task, &values[i]);
+            values[i] = i + 1;
+            check_equal(submit_fn(pool, sum_task, &values[i]), SALTS_OK);
         }
 
-        threadpool_wait(pool);
-        // Sum of 1..10 = 55
+        check_equal(threadpool_wait_status(pool), SALTS_OK);
         check_equal(counter, 55);
 
         threadpool_destroy(pool);
     }
 
     it("should report pending count") {
-        threadpool_t *pool = threadpool_create(1);
+        threadpool_t *pool = create_pool(1);
 
-        // Submit slow tasks
         int results[5] = {0};
         for (int i = 0; i < 5; i++) {
-            threadpool_submit(pool, slow_task, &results[i]);
+            check_equal(submit_fn(pool, slow_task, &results[i]), SALTS_OK);
         }
 
-        // Should have pending tasks
-        check(threadpool_pending(pool) > 0);
+        check(pending_count(pool) > 0);
 
-        threadpool_wait(pool);
-        check_equal(threadpool_pending(pool), 0);
+        check_equal(threadpool_wait_status(pool), SALTS_OK);
+        check_equal(pending_count(pool), (int64_t)0);
 
         threadpool_destroy(pool);
     }
 
     it("should handle empty wait") {
-        threadpool_t *pool = threadpool_create(2);
+        threadpool_t *pool = create_pool(2);
 
-        // Wait with no tasks should return immediately
-        threadpool_wait(pool);
-        check_equal(threadpool_pending(pool), 0);
+        check_equal(threadpool_wait_status(pool), SALTS_OK);
+        check_equal(pending_count(pool), (int64_t)0);
 
         threadpool_destroy(pool);
     }
 
     it("should reject tasks after shutdown") {
-        threadpool_t *pool = threadpool_create(2);
-        threadpool_shutdown(pool);
+        threadpool_t *pool = create_pool(2);
+        check_equal(threadpool_shutdown_with_policy(
+                        pool, SALTS_THREADPOOL_SHUTDOWN_DRAIN), SALTS_OK);
         check_equal(threadpool_is_accepting(pool), 0);
-        check_equal(threadpool_submit(pool, increment_task, NULL),
-                    SALTS_ESHUTDOWN);
+        check_equal(submit_fn(pool, increment_task, NULL), SALTS_ESHUTDOWN);
         threadpool_destroy(pool);
-
-        check(1);
     }
 
     it("should reject invalid submissions with an exact status") {
-        threadpool_t *pool = threadpool_create(1);
+        threadpool_t *pool = create_pool(1);
 
         check(pool != NULL);
-        check_equal(threadpool_try_submit(NULL, gated_task, NULL),
-                    SALTS_EINVAL);
-        check_equal(threadpool_try_submit(pool, NULL, NULL),
-                    SALTS_EINVAL);
+        check_equal(try_submit_fn(NULL, gated_task, NULL), SALTS_EINVAL);
+        check_equal(try_submit_fn(pool, NULL, NULL), SALTS_EINVAL);
+        check_equal(threadpool_try_submit_task(pool, NULL), SALTS_EINVAL);
 
         threadpool_destroy(pool);
     }
 
-    it("should honor configured queue capacity for try_submit") {
-        threadpool_config_t config = {
-            .num_threads = 1,
-            .queue_capacity = 2,
-        };
-        threadpool_t *pool = threadpool_create_with_config(&config);
+    it("should honor configured queue capacity for try_submit_task") {
+        threadpool_t *pool = create_pool_ex(1, 2);
         threadpool_stats_t stats = {0};
         int accepted = 0;
         int rejected = 0;
@@ -332,7 +352,7 @@ spec("Thread Pool Tests") {
         check_equal((int)threadpool_capacity(pool), 2);
 
         while (accepted < 1 && attempts < 200) {
-            if (threadpool_try_submit(pool, gated_task, NULL) == 0) {
+            if (try_submit_fn(pool, gated_task, NULL) == 0) {
                 accepted++;
                 break;
             }
@@ -354,7 +374,7 @@ spec("Thread Pool Tests") {
 
         attempts = 0;
         while ((accepted < 3 || rejected < 1) && attempts < 400) {
-            int status = threadpool_try_submit(pool, gated_task, NULL);
+            int status = try_submit_fn(pool, gated_task, NULL);
             if (status == SALTS_OK) {
                 accepted++;
             } else {
@@ -376,7 +396,7 @@ spec("Thread Pool Tests") {
         check_equal((int)stats.peak_pending_tasks, 3);
 
         atomic_store(&gate_open, 1);
-        threadpool_wait(pool);
+        check_equal(threadpool_wait_status(pool), SALTS_OK);
         threadpool_get_stats(pool, &stats);
         check_equal((int)stats.pending_tasks, 0);
         threadpool_destroy(pool);
@@ -384,11 +404,7 @@ spec("Thread Pool Tests") {
 
     it("keeps running tasks outside configured queue capacity") {
         enum { WORKERS = 4 };
-        threadpool_config_t config = {
-            .num_threads = WORKERS,
-            .queue_capacity = 1,
-        };
-        threadpool_t *pool = threadpool_create_with_config(&config);
+        threadpool_t *pool = create_pool_ex(WORKERS, 1);
         threadpool_stats_t stats = {0};
         int submit_status[WORKERS] = {0};
         int queued_status;
@@ -397,8 +413,7 @@ spec("Thread Pool Tests") {
         check_not_null(pool);
         for (int i = 0; i < WORKERS; ++i) {
             int attempts = 0;
-            submit_status[i] =
-                threadpool_try_submit(pool, gated_count_task, NULL);
+            submit_status[i] = try_submit_fn(pool, gated_count_task, NULL);
             if (submit_status[i] != SALTS_OK) continue;
             do {
                 threadpool_get_stats(pool, &stats);
@@ -407,10 +422,8 @@ spec("Thread Pool Tests") {
             } while (++attempts < 200);
         }
 
-        queued_status =
-            threadpool_try_submit(pool, gated_count_task, NULL);
-        full_status =
-            threadpool_try_submit(pool, gated_count_task, NULL);
+        queued_status = try_submit_fn(pool, gated_count_task, NULL);
+        full_status = try_submit_fn(pool, gated_count_task, NULL);
         threadpool_get_stats(pool, &stats);
         atomic_store(&gate_open, 1);
         check_equal(threadpool_wait_status(pool), SALTS_OK);
@@ -426,11 +439,7 @@ spec("Thread Pool Tests") {
     }
 
     it("fails callback self-blocking operations without deadlock") {
-        threadpool_config_t config = {
-            .num_threads = 1,
-            .queue_capacity = 1,
-        };
-        threadpool_t *pool = threadpool_create_with_config(&config);
+        threadpool_t *pool = create_pool_ex(1, 1);
         callback_protocol_ctx ctx = {
             .pool = pool,
             .first_post_status = SALTS_UNKNOWN,
@@ -440,8 +449,7 @@ spec("Thread Pool Tests") {
 
         check_not_null(pool);
         atomic_init(&ctx.entered, 0);
-        check_equal(threadpool_submit(
-                        pool, callback_protocol_probe, &ctx), SALTS_OK);
+        check_equal(submit_fn(pool, callback_protocol_probe, &ctx), SALTS_OK);
         check_equal(threadpool_wait_status(pool), SALTS_OK);
         check_equal(atomic_load(&ctx.entered), 1);
         check_equal(ctx.first_post_status, SALTS_OK);
@@ -452,27 +460,20 @@ spec("Thread Pool Tests") {
     }
 
     it("cancels queued callbacks while allowing running work to finish") {
-        threadpool_config_t config = {
-            .num_threads = 1,
-            .queue_capacity = 2,
-        };
-        threadpool_t *pool = threadpool_create_with_config(&config);
+        threadpool_t *pool = create_pool_ex(1, 2);
         threadpool_stats_t stats = {0};
         int attempts = 0;
 
         check_not_null(pool);
-        check_equal(threadpool_submit(pool, gated_count_task, NULL),
-                    SALTS_OK);
+        check_equal(submit_fn(pool, gated_count_task, NULL), SALTS_OK);
         do {
             threadpool_get_stats(pool, &stats);
             if (stats.active_tasks == 1) break;
             sleep_ms(1);
         } while (++attempts < 200);
         check_equal((int)stats.active_tasks, 1);
-        check_equal(threadpool_submit(pool, mpmc_count_task, NULL),
-                    SALTS_OK);
-        check_equal(threadpool_submit(pool, mpmc_count_task, NULL),
-                    SALTS_OK);
+        check_equal(submit_fn(pool, mpmc_count_task, NULL), SALTS_OK);
+        check_equal(submit_fn(pool, mpmc_count_task, NULL), SALTS_OK);
 
         check_equal(threadpool_shutdown_with_policy(
                         pool, SALTS_THREADPOOL_SHUTDOWN_CANCEL_PENDING),
@@ -481,12 +482,12 @@ spec("Thread Pool Tests") {
         check_equal(threadpool_wait_status(pool), SALTS_OK);
         check_equal(atomic_load(&mpmc_counter), 1);
         check_equal(threadpool_cancelled(pool), (int64_t)2);
-        check_equal(threadpool_pending(pool), 0);
+        check_equal(pending_count(pool), (int64_t)0);
         threadpool_destroy(pool);
     }
 
     it("runs and finalizes an accepted task exactly once") {
-        threadpool_t *pool = threadpool_create(1);
+        threadpool_t *pool = create_pool(1);
         task_lifecycle_probe probe = {0};
         threadpool_task_t task = {
             .run = lifecycle_run,
@@ -507,7 +508,7 @@ spec("Thread Pool Tests") {
     }
 
     it("keeps a running descriptor pending until finalize returns") {
-        threadpool_t *pool = threadpool_create(1);
+        threadpool_t *pool = create_pool(1);
         task_lifecycle_probe lifecycle = {0};
         wait_probe waiter = {
             .pool = pool,
@@ -556,11 +557,7 @@ spec("Thread Pool Tests") {
     }
 
     it("cancels and finalizes queued task exactly once") {
-        threadpool_config_t config = {
-            .num_threads = 1,
-            .queue_capacity = 1,
-        };
-        threadpool_t *pool = threadpool_create_with_config(&config);
+        threadpool_t *pool = create_pool_ex(1, 1);
         task_lifecycle_probe probe = {0};
         threadpool_task_t task = {
             .run = lifecycle_run,
@@ -572,7 +569,7 @@ spec("Thread Pool Tests") {
         int attempts = 0;
 
         check_not_null(pool);
-        check_equal(threadpool_submit(pool, gated_task, NULL), SALTS_OK);
+        check_equal(submit_fn(pool, gated_task, NULL), SALTS_OK);
         do {
             threadpool_get_stats(pool, &stats);
             if (stats.active_tasks == 1) break;
@@ -594,11 +591,7 @@ spec("Thread Pool Tests") {
     }
 
     it("keeps a cancelling descriptor pending until finalize returns") {
-        threadpool_config_t config = {
-            .num_threads = 1,
-            .queue_capacity = 1,
-        };
-        threadpool_t *pool = threadpool_create_with_config(&config);
+        threadpool_t *pool = create_pool_ex(1, 1);
         task_lifecycle_probe lifecycle = {0};
         wait_probe waiter = {
             .pool = pool,
@@ -615,7 +608,7 @@ spec("Thread Pool Tests") {
         int attempts = 0;
 
         check_not_null(pool);
-        check_equal(threadpool_submit(pool, gated_task, NULL), SALTS_OK);
+        check_equal(submit_fn(pool, gated_task, NULL), SALTS_OK);
         do {
             threadpool_get_stats(pool, &stats);
             if (stats.active_tasks == 1) break;
@@ -634,7 +627,7 @@ spec("Thread Pool Tests") {
         check_equal(atomic_load(&lifecycle.finalize_entered), 1);
 
         threadpool_get_stats(pool, &stats);
-        check_equal((int)stats.queued_tasks, 1);
+        check_equal((int)stats.queued_tasks, 0);
         check_equal((int)stats.active_tasks, 0);
         check_equal((int)stats.pending_tasks, 1);
         check_equal(threadpool_cancelled(pool), (int64_t)0);
@@ -660,11 +653,7 @@ spec("Thread Pool Tests") {
     }
 
     it("does not invoke descriptor callbacks after full rejection") {
-        threadpool_config_t config = {
-            .num_threads = 1,
-            .queue_capacity = 1,
-        };
-        threadpool_t *pool = threadpool_create_with_config(&config);
+        threadpool_t *pool = create_pool_ex(1, 1);
         task_lifecycle_probe accepted_probe = {0};
         task_lifecycle_probe rejected_probe = {0};
         threadpool_task_t accepted = {
@@ -683,7 +672,7 @@ spec("Thread Pool Tests") {
         int attempts = 0;
 
         check_not_null(pool);
-        check_equal(threadpool_submit(pool, gated_task, NULL), SALTS_OK);
+        check_equal(submit_fn(pool, gated_task, NULL), SALTS_OK);
         do {
             threadpool_get_stats(pool, &stats);
             if (stats.active_tasks == 1) break;
@@ -709,7 +698,7 @@ spec("Thread Pool Tests") {
     }
 }
 
-/* Query through Core's public ABI in both native pool implementations. */
+/* Query through Core's public ABI across independent pools. */
 typedef struct pool_identity_probe {
     threadpool_t *pool;
     threadpool_t *other;
@@ -736,15 +725,12 @@ static void identity_cleanup(void) {
         identity_pools[i] = NULL;
     }
 }
-static void identity_case(int leader_followers, int cancel) {
-    const threadpool_config_t ordinary = {1, 2};
-    const threadpool_lf_config_t lf = {sizeof(lf), SALTS_THREADPOOL_LF_VERSION, 1, 2, 1};
+static void identity_case(size_t max_batch, int cancel) {
+    const threadpool_lf_config_t lf = {
+        sizeof(lf), SALTS_THREADPOOL_LF_VERSION, 1, 2, max_batch};
     const threadpool_task_t task = {identity_run, identity_cancel, identity_finalize, NULL};
-    if (leader_followers)
-        check_equal(threadpool_create_leader_followers(&lf, &identity_pools[0]), SALTS_OK);
-    else
-        identity_pools[0] = threadpool_create_with_config(&ordinary);
-    identity_pools[1] = threadpool_create_with_config(&ordinary);
+    check_equal(threadpool_create_leader_followers(&lf, &identity_pools[0]), SALTS_OK);
+    check_equal(threadpool_create_leader_followers(&lf, &identity_pools[1]), SALTS_OK);
     check_not_null(identity_pools[0]);
     check_not_null(identity_pools[1]);
     identity_probe.pool = identity_pools[0];
@@ -757,7 +743,7 @@ static void identity_case(int leader_followers, int cancel) {
     if (cancel) {
         threadpool_stats_t stats = {0};
         unsigned attempts = 0;
-        check_equal(threadpool_submit(identity_pools[0], gated_task, NULL), SALTS_OK);
+        check_equal(submit_fn(identity_pools[0], gated_task, NULL), SALTS_OK);
         do {
             threadpool_get_stats(identity_pools[0], &stats);
             if (stats.active_tasks == 1) break;
@@ -781,17 +767,17 @@ static void identity_case(int leader_followers, int cancel) {
 }
 spec("Thread pool callback identity") {
     after_each() { identity_cleanup(); }
-    it("reports ordinary run and finalize without retaining callback identity") {
-        identity_case(0, 0);
-    }
-    it("reports ordinary cancellation and finalize without retaining callback identity") {
-        identity_case(0, 1);
-    }
-    it("reports leader/followers run and finalize through the same owner") {
+    it("reports single-item run and finalize without retaining callback identity") {
         identity_case(1, 0);
     }
-    it("reports leader/followers cancellation and finalize through the same owner") {
+    it("reports single-item cancellation and finalize without retaining callback identity") {
         identity_case(1, 1);
+    }
+    it("reports batched run and finalize through the same owner") {
+        identity_case(2, 0);
+    }
+    it("reports batched cancellation and finalize through the same owner") {
+        identity_case(2, 1);
     }
 }
 
@@ -859,8 +845,7 @@ spec("Thread pool concurrent admission") {
         }
     }
     it("does not report a full queue when simultaneous producers have bounded outstanding work") {
-        const threadpool_config_t config = {.num_threads = 4, .queue_capacity = 16u};
-        admission_pool = threadpool_create_with_config(&config);
+        admission_pool = create_pool_ex(4, 16u);
         check_not_null(admission_pool);
         for (unsigned i = 0u; i < ADMISSION_PRODUCERS; ++i) {
             admission_producers[i].pool = admission_pool;

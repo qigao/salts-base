@@ -79,30 +79,13 @@ int video_device_list_modes(video_device_t *device,
                                   video_native_mode_t *modes,
                                   size_t capacity,
                                   size_t *out_count) {
-    size_t count;
-    size_t written;
-    int result;
-
     if (out_count) *out_count = 0;
     if (!device || !modes || capacity == 0 ||
         capacity > SIZE_MAX / sizeof(*modes) || !out_count) {
         return SALTS_CAPTURE_ERR_FORMAT;
     }
-    result = device->ops->list_modes(device->backend_ctx, modes,
-                                     capacity, out_count);
-    if (result != SALTS_CAPTURE_OK) return result;
-
-    /* Default output: only standard frame rates (24/25/30/50/60/90/120).
-     * Use video_device_list_modes_all() for every native mode. */
-    count = *out_count;
-    written = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (video_mode_is_standard_fps(&modes[i])) {
-            modes[written++] = modes[i];
-        }
-    }
-    *out_count = written;
-    return SALTS_CAPTURE_OK;
+    return device->ops->list_modes(device->backend_ctx, 1, modes,
+                                   capacity, out_count);
 }
 
 int video_device_list_modes_all(video_device_t *device,
@@ -114,7 +97,7 @@ int video_device_list_modes_all(video_device_t *device,
         capacity > SIZE_MAX / sizeof(*modes) || !out_count) {
         return SALTS_CAPTURE_ERR_FORMAT;
     }
-    return device->ops->list_modes(device->backend_ctx, modes,
+    return device->ops->list_modes(device->backend_ctx, 0, modes,
                                    capacity, out_count);
 }
 

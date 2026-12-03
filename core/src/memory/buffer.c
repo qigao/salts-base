@@ -26,7 +26,7 @@ typedef union salts_mem_max_align {
 #endif
 #define SLAB_HEADER_SIZE MEM_ALIGNMENT
 #define MEM_BUFFER_HEADER_SIZE ((sizeof(mem_buffer_t) + MEM_ALIGNMENT - 1U) & ~(MEM_ALIGNMENT - 1U))
-#define POOL_SIZE_CLASSES 9
+#define POOL_SIZE_CLASSES 10
 #define BUFFER_CACHE_LINE_SIZE 64U
 #define BUFFER_CACHE_SHARDS 8U
 #define BUFFER_CACHE_SLOTS 8U
@@ -521,11 +521,12 @@ static int size_class_index(size_t size) {
     if (size <= 2048) return 6;
     if (size <= 4096) return 7;
     if (size <= 8192) return 8;
+    if (size <= 16384) return 9;
     return -1;
 }
 
 static size_t index_to_size(int idx) {
-    static const size_t sizes[] = {32, 64, 128, 256, 512, 1024, 2048, 4096, 8192};
+    static const size_t sizes[] = {32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384};
     return (idx >= 0 && idx < POOL_SIZE_CLASSES) ? sizes[idx] : 0;
 }
 
@@ -591,7 +592,9 @@ static void oversize_free_all_nolock(mem_pool_t* pool) {
     oversize_header_t* curr = (oversize_header_t*)pool->oversize_head;
     while (curr) {
         oversize_header_t* next = (oversize_header_t*)curr->next;
+        atomic_fetch_sub(&pool->total_allocated, curr->total_size);
         atomic_fetch_sub(&pool->total_used, curr->total_size);
+        curr->magic = 0;
         free(curr);
         curr = next;
     }
@@ -815,6 +818,7 @@ void* mem_alloc(mem_pool_t* pool, size_t size) {
         oversize_link_nolock(pool, hdr);
         sync_mutex_unlock(lock);
 
+        atomic_fetch_add(&pool->total_allocated, alloc_size);
         atomic_fetch_add(&pool->total_used, alloc_size);
         return user_ptr;
     }
@@ -855,6 +859,7 @@ void mem_free(mem_pool_t* pool, void* ptr) {
             sync_mutex_lock(lock);
             oversize_unlink_nolock(pool, hdr);
             sync_mutex_unlock(lock);
+            atomic_fetch_sub(&pool->total_allocated, hdr->total_size);
             atomic_fetch_sub(&pool->total_used, hdr->total_size);
             hdr->magic = 0;
             free(hdr);
@@ -904,9 +909,14 @@ char* mem_sprintf(mem_pool_t* pool, const char* fmt, ...) {
 static void pool_return_buffer_to_allocator_nolock(mem_pool_t* pool, mem_buffer_t* buffer) {
     if (!pool || !buffer) return;
     if (buffer->is_oversized) {
-        size_t total_size = MEM_BUFFER_HEADER_SIZE + buffer->capacity;
-        atomic_fetch_sub(&pool->total_used, total_size);
-        free(buffer);
+        oversize_header_t* hdr = (oversize_header_t*)((char*)buffer - OVERSIZE_HEADER_SIZE);
+        if (hdr->magic == OVERSIZE_MAGIC) {
+            oversize_unlink_nolock(pool, hdr);
+            atomic_fetch_sub(&pool->total_allocated, hdr->total_size);
+            atomic_fetch_sub(&pool->total_used, hdr->total_size);
+            hdr->magic = 0;
+            free(hdr);
+        }
     } else {
         void **tag_ptr = (void **)((char *)buffer - sizeof(void *));
         mem_slab_t *slab = (mem_slab_t *)(*tag_ptr);
@@ -938,7 +948,7 @@ mem_buffer_t* mem_get_buffer(mem_pool_t* pool, size_t min_size) {
     (void)internal_buffer_cache_ensure_nolock(pool);
     {
         int class_idx = size_class_index(total_with_tag);
-        void* raw;
+        void* raw = NULL;
 
         if (class_idx >= 0) {
             raw = slab_alloc_nolock(pool, class_idx);
@@ -946,10 +956,17 @@ mem_buffer_t* mem_get_buffer(mem_pool_t* pool, size_t min_size) {
                 buffer = (mem_buffer_t*)raw;
                 buffer->is_oversized = 0;
             }
-        } else {
-            raw = malloc(total_size);
-            if (raw) {
-                atomic_fetch_add(&pool->total_used, total_size);
+        } else if (total_size <= SIZE_MAX - OVERSIZE_HEADER_SIZE) {
+            size_t alloc_size = OVERSIZE_HEADER_SIZE + total_size;
+            oversize_header_t* hdr = (oversize_header_t*)malloc(alloc_size);
+            if (hdr) {
+                raw = (char*)hdr + OVERSIZE_HEADER_SIZE;
+                hdr->magic = OVERSIZE_MAGIC;
+                hdr->total_size = alloc_size;
+                *((void**)((char*)raw - sizeof(void*))) = NULL;
+                oversize_link_nolock(pool, hdr);
+                atomic_fetch_add(&pool->total_allocated, alloc_size);
+                atomic_fetch_add(&pool->total_used, alloc_size);
                 buffer = (mem_buffer_t*)raw;
                 buffer->is_oversized = 1;
             }
@@ -971,13 +988,9 @@ mem_buffer_t* mem_get_buffer(mem_pool_t* pool, size_t min_size) {
     return buffer;
 }
 
-void mem_ref(mem_buffer_t* buffer) {
-    if (!buffer) return;
-    atomic_fetch_add(&buffer->ref_count, 1);
-}
-
 mem_buffer_t* mem_buffer_retain(mem_buffer_t* buffer) {
-    mem_ref(buffer);
+    if (!buffer) return NULL;
+    atomic_fetch_add(&buffer->ref_count, 1);
     return buffer;
 }
 
@@ -1004,14 +1017,7 @@ static void release_internal_buffer(mem_buffer_t* buffer) {
     sync_mutex_t* lock;
     if (!pool) return;
 
-    if (buffer->is_oversized) {
-        size_t total_size = MEM_BUFFER_HEADER_SIZE + buffer->capacity;
-        atomic_fetch_sub(&pool->total_used, total_size);
-        free(buffer);
-        return;
-    }
-
-    if (!internal_buffer_cache_put(pool, buffer)) {
+    if (buffer->is_oversized || !internal_buffer_cache_put(pool, buffer)) {
         lock = get_pool_lock(pool);
         if (!lock) return;
         sync_mutex_lock(lock);
@@ -1020,20 +1026,12 @@ static void release_internal_buffer(mem_buffer_t* buffer) {
     }
 }
 
-void mem_unref(mem_buffer_t* buffer) {
+void mem_buffer_release(mem_buffer_t* buffer) {
     if (!buffer) return;
     uint32_t old_ref = atomic_fetch_sub(&buffer->ref_count, 1);
     if (old_ref == 1) {
         buffer->is_external ? release_external_buffer(buffer) : release_internal_buffer(buffer);
     }
-}
-
-void mem_release(mem_buffer_t* buffer) {
-    if (buffer) mem_unref(buffer);
-}
-
-void mem_buffer_release(mem_buffer_t* buffer) {
-    mem_release(buffer);
 }
 
 mem_slice_t mem_slice(mem_buffer_t* buffer, size_t offset, size_t length) {
@@ -1045,14 +1043,13 @@ mem_slice_t mem_slice(mem_buffer_t* buffer, size_t offset, size_t length) {
     if (length > remaining) length = remaining;
     slice.data = buffer->data + offset;
     slice.length = length;
-    slice.buffer = buffer;
-    mem_ref(buffer);
+    slice.buffer = mem_buffer_retain(buffer);
     return slice;
 }
 
 void mem_slice_release(mem_slice_t* slice) {
     if (slice && slice->buffer) {
-        mem_unref(slice->buffer);
+        mem_buffer_release(slice->buffer);
         memset(slice, 0, sizeof(*slice));
     }
 }

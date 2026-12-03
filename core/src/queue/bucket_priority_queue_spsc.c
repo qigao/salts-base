@@ -14,7 +14,7 @@ static bool bucket_capacity_overflow(size_t entries) {
   if (entries == 0) {
     return false;
   }
-  return entries > ((SIZE_MAX - 1U) / BUCKET_ENTRY_SIZE);
+  return entries > (SIZE_MAX / (2U * BUCKET_ENTRY_SIZE));
 }
 
 static bool is_power_of_two(size_t n) {
@@ -42,7 +42,10 @@ static bool bucket_reserve_entries_spsc(bucket_priority_bucket_spsc_t *bucket, s
     return false;
   }
 
-  const size_t new_bytes = new_capacity * BUCKET_ENTRY_SIZE;
+  /* spsc_ring reserves 1 byte as full/empty sentinel and requires power-of-two
+   * byte storage; allocating 2x power-of-two bytes guarantees at least
+   * new_capacity full entries without wrap starvation. */
+  const size_t new_bytes = new_capacity * BUCKET_ENTRY_SIZE * 2U;
 
   if (!is_power_of_two(new_bytes)) {
     return false;
@@ -53,8 +56,8 @@ static bool bucket_reserve_entries_spsc(bucket_priority_bucket_spsc_t *bucket, s
     return false;
   }
 
-  ring_spsc_t new_ring;
-  if (!ring_spsc_init(&new_ring, new_storage, new_bytes)) {
+  spsc_ring new_ring;
+  if (!spsc_ring_init(&new_ring, new_storage, new_bytes)) {
     free(new_storage);
     return false;
   }
@@ -62,23 +65,23 @@ static bool bucket_reserve_entries_spsc(bucket_priority_bucket_spsc_t *bucket, s
   // Copy existing data if any
   if (bucket->storage != NULL) {
     size_t available = 0;
-    uint8_t *read_ptr = ring_spsc_read_acquire(&bucket->ring, &available);
+    uint8_t *read_ptr = spsc_ring_read_acquire(&bucket->ring, &available);
 
     while (read_ptr != NULL && available >= BUCKET_ENTRY_SIZE) {
       size_t entries_available = available / BUCKET_ENTRY_SIZE;
 
       for (size_t i = 0; i < entries_available; ++i) {
-        uint8_t *write_ptr = ring_spsc_write_acquire(&new_ring, BUCKET_ENTRY_SIZE);
+        uint8_t *write_ptr = spsc_ring_write_acquire(&new_ring, BUCKET_ENTRY_SIZE);
         if (write_ptr == NULL) {
           free(new_storage);
           return false;
         }
         memcpy(write_ptr, read_ptr + i * BUCKET_ENTRY_SIZE, BUCKET_ENTRY_SIZE);
-        ring_spsc_write_release(&new_ring, BUCKET_ENTRY_SIZE);
+        spsc_ring_write_release(&new_ring, BUCKET_ENTRY_SIZE);
       }
 
-      ring_spsc_read_release(&bucket->ring, entries_available * BUCKET_ENTRY_SIZE);
-      read_ptr = ring_spsc_read_acquire(&bucket->ring, &available);
+      spsc_ring_read_release(&bucket->ring, entries_available * BUCKET_ENTRY_SIZE);
+      read_ptr = spsc_ring_read_acquire(&bucket->ring, &available);
     }
 
     free(bucket->storage);
@@ -134,7 +137,7 @@ void bucket_priority_queue_spsc_clear(bucket_priority_queue_spsc_t *queue) {
   for (size_t p = 0; p < BUCKET_PRIORITY_SPSC_COUNT; ++p) {
     bucket_priority_bucket_spsc_t *bucket = &queue->buckets[p];
     if (bucket->storage != NULL && bucket->storage_bytes > 0) {
-      ring_spsc_init(&bucket->ring, bucket->storage, bucket->storage_bytes);
+      spsc_ring_init(&bucket->ring, bucket->storage, bucket->storage_bytes);
     } else {
       memset(&bucket->ring, 0, sizeof(bucket->ring));
     }
@@ -168,14 +171,19 @@ bool bucket_priority_queue_spsc_push(bucket_priority_queue_spsc_t *queue,
     return false;
   }
 
-  uint8_t *write_ptr = ring_spsc_write_acquire(&bucket->ring, BUCKET_ENTRY_SIZE);
+  const size_t used_bytes =
+      (bucket->storage_bytes - 1U) - spsc_ring_write_available(&bucket->ring);
+  if (used_bytes / BUCKET_ENTRY_SIZE >= bucket->capacity_entries) {
+    return false;
+  }
+
+  uint8_t *write_ptr = spsc_ring_write_acquire(&bucket->ring, BUCKET_ENTRY_SIZE);
   if (write_ptr == NULL) {
-    // Queue full or needs wrapping - cannot expand in SPSC mode
     return false;
   }
 
   memcpy(write_ptr, &value, BUCKET_ENTRY_SIZE);
-  ring_spsc_write_release(&bucket->ring, BUCKET_ENTRY_SIZE);
+  spsc_ring_write_release(&bucket->ring, BUCKET_ENTRY_SIZE);
   return true;
 }
 
@@ -193,11 +201,11 @@ bool bucket_priority_queue_spsc_pop(bucket_priority_queue_spsc_t *queue,
     }
 
     size_t available = 0;
-    uint8_t *read_ptr = ring_spsc_read_acquire(&bucket->ring, &available);
+    uint8_t *read_ptr = spsc_ring_read_acquire(&bucket->ring, &available);
 
     if (read_ptr != NULL && available >= BUCKET_ENTRY_SIZE) {
       memcpy(out_value, read_ptr, BUCKET_ENTRY_SIZE);
-      ring_spsc_read_release(&bucket->ring, BUCKET_ENTRY_SIZE);
+      spsc_ring_read_release(&bucket->ring, BUCKET_ENTRY_SIZE);
       return true;
     }
   }
@@ -219,7 +227,7 @@ bool bucket_priority_queue_spsc_peek(const bucket_priority_queue_spsc_t *queue,
     }
 
     size_t available = 0;
-    const uint8_t *read_ptr = ring_spsc_peek(&bucket->ring, &available);
+    const uint8_t *read_ptr = spsc_ring_peek(&bucket->ring, &available);
 
     if (read_ptr != NULL && available >= BUCKET_ENTRY_SIZE) {
       memcpy(out_value, read_ptr, BUCKET_ENTRY_SIZE);
@@ -248,7 +256,7 @@ size_t bucket_priority_queue_spsc_pop_batch(bucket_priority_queue_spsc_t *queue,
 
     while (popped < max_items) {
       size_t available = 0;
-      uint8_t *read_ptr = ring_spsc_read_acquire(&bucket->ring, &available);
+      uint8_t *read_ptr = spsc_ring_read_acquire(&bucket->ring, &available);
 
       if (read_ptr == NULL || available < BUCKET_ENTRY_SIZE) {
         break;
@@ -259,7 +267,7 @@ size_t bucket_priority_queue_spsc_pop_batch(bucket_priority_queue_spsc_t *queue,
       size_t take = available_entries < remaining ? available_entries : remaining;
 
       memcpy(out_values + popped, read_ptr, take * BUCKET_ENTRY_SIZE);
-      ring_spsc_read_release(&bucket->ring, take * BUCKET_ENTRY_SIZE);
+      spsc_ring_read_release(&bucket->ring, take * BUCKET_ENTRY_SIZE);
       popped += take;
     }
   }
@@ -277,7 +285,7 @@ bool bucket_priority_queue_spsc_empty(const bucket_priority_queue_spsc_t *queue)
     if (bucket->storage == NULL || bucket->capacity_entries == 0) {
       continue;
     }
-    if (ring_spsc_read_available(&bucket->ring) >= BUCKET_ENTRY_SIZE) {
+    if (spsc_ring_read_available(&bucket->ring) >= BUCKET_ENTRY_SIZE) {
       return false;
     }
   }
@@ -296,7 +304,7 @@ size_t bucket_priority_queue_spsc_size(const bucket_priority_queue_spsc_t *queue
     if (bucket->storage == NULL || bucket->capacity_entries == 0) {
       continue;
     }
-    total += ring_spsc_read_available(&bucket->ring) / BUCKET_ENTRY_SIZE;
+    total += spsc_ring_read_available(&bucket->ring) / BUCKET_ENTRY_SIZE;
   }
   return total;
 }
@@ -313,7 +321,7 @@ size_t bucket_priority_queue_spsc_size_at(const bucket_priority_queue_spsc_t *qu
   if (bucket->storage == NULL || bucket->capacity_entries == 0) {
     return 0;
   }
-  return ring_spsc_read_available(&bucket->ring) / BUCKET_ENTRY_SIZE;
+  return spsc_ring_read_available(&bucket->ring) / BUCKET_ENTRY_SIZE;
 }
 
 size_t bucket_priority_queue_spsc_capacity_at(const bucket_priority_queue_spsc_t *queue,

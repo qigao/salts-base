@@ -12,6 +12,9 @@
       "src/base64.c",
       "src/bytes.c",
       "src/clock.c",
+      "src/coro/coro.c",
+      "src/coro/coro_executor.c",
+      "src/coro/coro_pool.c",
       "src/error.c",
       "src/file/fs.c",
       "src/file/fs_root.c",
@@ -29,7 +32,6 @@
       "src/queue/deadline_queue.c",
       "src/queue/disruptor.c",
       "src/queue/ring_buffer.c",
-      "src/queue/ring_buffer_spsc.c",
       "src/queue/spsc_ring.c",
       "src/random.c",
       "src/rcu.c",
@@ -40,7 +42,6 @@
       "src/threads/portable_once.c",
       "src/threads/thread_policy.c",
       "src/threads/thread_pool.c",
-      "src/threads/thread_pool_lf.c",
       "src/tlog.c",
       "src/tstr.c",
       "src/uuid.c",
@@ -59,6 +60,12 @@
         "from": "include",
         "to": "include"
       }
+    ],
+    "assets": [
+      {
+        "from": "$root/vendor/minicoro/LICENSE",
+        "to": "share/licenses/SaltsCore/minicoro"
+      }
     ]
   },
   "public": {
@@ -70,7 +77,8 @@
     "includeDirs": [
       "src",
       "sds",
-      "parser"
+      "parser",
+      "$root/vendor/minicoro"
     ],
     "defines": {
       "SALTS_CORE_BUILD": "1"

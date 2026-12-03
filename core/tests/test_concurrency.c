@@ -92,11 +92,12 @@ static int legacy_entry_test_concurrency_c(void) {
 
   /* Real concurrent run/finalize settlement on a bounded thread pool. */
   {
-    threadpool_config_t config = {2, 8u};
-    threadpool_t *pool = threadpool_create_with_config(&config);
+    const threadpool_lf_config_t config = {
+        sizeof(config), SALTS_THREADPOOL_LF_VERSION, 2, 8u, 1u};
+    threadpool_t *pool = NULL;
     sample counters;
     threadpool_task_t task = {on_run, on_cancel, on_final, &counters};
-    if (!pool) return 71;
+    if (threadpool_create_leader_followers(&config, &pool) != SALTS_OK || !pool) return 71;
     atomic_init(&counters.ran, 0);
     atomic_init(&counters.final, 0);
     atomic_init(&counters.cancelled, 0);

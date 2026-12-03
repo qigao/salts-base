@@ -7,7 +7,7 @@
       "private": {
         "includeDirs": ["../src"],
         "defines": { "SALTS_NATIVE_IO_KERNEL_TEST_HOOK": "1" },
-        "deps": ["native_io", "coroutine"]
+        "deps": ["native_io"]
       },
       "variants": [
         {

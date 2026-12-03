@@ -1,4 +1,5 @@
 #include <json_cserde_writer.h>
+#include "json_lexer_whitespace.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -64,10 +65,21 @@ static cserde_status json_writer_string(
   status = json_writer_literal(context, "\"");
   if (status != CSERDE_OK) return status;
 
-  for (i = 0u; i < slice->size; ++i) {
+  const char *raw = (const char *)(slice->data != NULL ? slice->data : (const unsigned char *)"");
+  const char *end = raw + slice->size;
+  for (i = 0u; i < slice->size;) {
+    const char *stop = json_scan_unescaped_string_simde(raw + i, end);
+    i = (size_t)(stop - raw);
+    if (i >= slice->size) break;
+
     const unsigned char ch = slice->data[i];
     const char *escape = NULL;
     char unicode_escape[6];
+
+    if (i > start) {
+      status = json_writer_sink(context, slice->data + start, i - start);
+      if (status != CSERDE_OK) return status;
+    }
 
     switch (ch) {
     case '"': escape = "\\\""; break;
@@ -78,31 +90,23 @@ static cserde_status json_writer_string(
     case '\r': escape = "\\r"; break;
     case '\t': escape = "\\t"; break;
     default:
-      if (ch < 0x20u) {
-        unicode_escape[0] = '\\';
-        unicode_escape[1] = 'u';
-        unicode_escape[2] = '0';
-        unicode_escape[3] = '0';
-        unicode_escape[4] = hex[(ch >> 4u) & 0x0fu];
-        unicode_escape[5] = hex[ch & 0x0fu];
-        if (i > start) {
-          status = json_writer_sink(context, slice->data + start, i - start);
-          if (status != CSERDE_OK) return status;
-        }
-        status = json_writer_sink(context, unicode_escape, sizeof(unicode_escape));
-        if (status != CSERDE_OK) return status;
-        start = i + 1u;
-      }
+      unicode_escape[0] = '\\';
+      unicode_escape[1] = 'u';
+      unicode_escape[2] = '0';
+      unicode_escape[3] = '0';
+      unicode_escape[4] = hex[(ch >> 4u) & 0x0fu];
+      unicode_escape[5] = hex[ch & 0x0fu];
+      status = json_writer_sink(context, unicode_escape, sizeof(unicode_escape));
+      if (status != CSERDE_OK) return status;
+      ++i;
+      start = i;
       continue;
     }
 
-    if (i > start) {
-      status = json_writer_sink(context, slice->data + start, i - start);
-      if (status != CSERDE_OK) return status;
-    }
     status = json_writer_literal(context, escape);
     if (status != CSERDE_OK) return status;
-    start = i + 1u;
+    ++i;
+    start = i;
   }
 
   if (slice->size > start) {

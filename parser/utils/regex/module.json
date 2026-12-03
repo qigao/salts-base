@@ -1,14 +1,24 @@
 {
   "include": ["tests/module.json"],
   "name": "salts_parser_regex",
-  "kind": "static",
+  "kind": "shared",
+  "outputPrefix": "lib",
+  "options": { "symbolVisibility": "hidden" },
   "sources": { "files": ["re.c"] },
   "public": { "includeDirs": ["."] },
+  "private": {
+    "defines": { "SALTS_PARSER_REGEX_BUILD": "1" },
+    "deps": ["salts", "pcre2"]
+  },
   "visibility": ["json_parser", "cyaml", "salts_cxml", "benchmark_regex", "test_parser_regex_smoke", "test_parser_regex_contract"],
   "variants": [
     {
-      "when": { "driver": ["clang", "gcc", "llvm-mingw"] },
-      "private": { "flags": ["-fvisibility=hidden"] }
+      "when": { "os": ["linux", "android"] },
+      "private": { "linkFlags": ["-Wl,--exclude-libs,ALL"] }
+    },
+    {
+      "when": { "os": "android" },
+      "private": { "linkFlags": ["-Wl,-z,max-page-size=16384", "-Wl,-z,common-page-size=16384"] }
     }
   ]
 }
