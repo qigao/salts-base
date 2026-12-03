@@ -290,6 +290,46 @@ parsed document and expire when `ini_free()` releases it.
 When migrating from the earlier header layout or symbol names, update includes
 and rebuild consumers together with their dependencies.
 
+## Downstream SDK rollout
+
+The [Downstream SDK rollout workflow](.github/workflows/sdk-rollout.yml)
+reconciles the repositories after a stable SaltsBase SDK is published. It also
+runs hourly to pick up downstream releases. This lets each repository qualify
+an SDK change in its own PR and keeps the dependency selection reproducible
+across CI runs.
+
+```text
+SaltsBase → SaltsCNet → CMeta → SaltsUtils → CHttp and TurboDB → TurboRaft
+```
+
+CMeta qualifies against SaltsCNet in CI. CHttp and TurboDB can proceed
+independently, and TurboRaft starts once both have published matching releases.
+The workflow checks the latest stable SDK release manifests for exact version
+composition, including the vcpkg-cache selected by SaltsBase. It opens a PR
+updating the downstream CI defaults and `.env.example`. The repository's
+existing PR CI checks its platforms and tests. Merging and publishing a new
+SDK version remain the responsibility of the package maintainer. A failure or
+pending release leaves consumers of that SDK waiting.
+
+Run **Downstream SDK rollout** manually for a read-only plan. Leave
+`base_version` blank for the newest stable Base release. Select **apply** on
+the default branch to open PRs once the App is configured. The run summary
+shows matching releases, pending dependencies, and links to existing PRs and
+their failing CI. Closing an upgrade PR stops automatic proposals for that
+exact set of pins. To revert a merged upgrade, revert its pin commit in the
+affected repository and run that repository's CI.
+
+To enable writes, register a private GitHub App and install it on
+`salts-cnet`, `cmeta`, `salts-utils`, `chttp`, `turbodb`, and `turboraft`.
+Grant repository permissions **Actions: Read**, **Contents: Read and write**,
+**Pull requests: Read and write**, and **Workflows: Read and write**.
+The workflow permission allows the App to edit version defaults in existing
+CI files. Store the App's client ID in the SaltsBase Actions variable
+`SDK_ROLLOUT_APP_CLIENT_ID` and its private key in the Actions secret
+`SDK_ROLLOUT_APP_PRIVATE_KEY`. Set the variable after the secret to enable
+automatic PR creation. Remove the variable to return scheduled runs to
+read-only mode.
+
 ## Testing
 
 List or select tests by name substring or exact label.
