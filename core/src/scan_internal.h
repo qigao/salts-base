@@ -2,6 +2,7 @@
 #define SALTS_SCAN_INTERNAL_H
 
 #include <stddef.h>
+#include <stdatomic.h>
 #include <simde/x86/sse2.h>
 
 /* Private Core kernels: borrowed [p, end) within one array, O(n) time and

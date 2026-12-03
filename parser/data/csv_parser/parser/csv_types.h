@@ -7,6 +7,7 @@
 #define CSV_TYPES_H
 
 #include <csv_parser.h>
+#include <memory/memory_pool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,10 +25,10 @@ extern "C" {
 #define CSV_ROW_PAGE_MASK         (CSV_ROW_PAGE_SIZE - 1U)
 
 typedef struct csv_slab_s {
-    struct csv_slab_s *next;
-    size_t             used;
-    size_t             cap;
-    max_align_t        data[];
+    struct csv_slab_s           *next;
+    size_t                       used;
+    size_t                       cap;
+    salts_memory_pool_max_align_t data[];
 } csv_slab_t;
 
 typedef struct csv_arena_s {

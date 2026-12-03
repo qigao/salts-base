@@ -202,10 +202,13 @@ spec("frame_parser") {
             MemoryPool *tiny_pool = pool_create(16);
             check_not_null(tiny_pool);
 
-            tlv_frame_t frame;
+            tlv_frame_t frame = {0};
+            frame.payload = buf;
+            frame.owned_buf = buf;
             check_equal(tlv_frame_parse_copy(buf, frame_len, &frame, tiny_pool),
                         TLV_ERR_OUT_OF_MEMORY);
-            check_null(frame.owned_buf);
+            check_true(frame.payload == buf);
+            check_true(frame.owned_buf == buf);
 
             pool_destroy(tiny_pool);
         }

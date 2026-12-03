@@ -2,9 +2,10 @@
 #define SALTS_ASN1_SIMD_SCAN_H
 
 #include <asn1.h>
-#include <simde/x86/sse2.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include <stdint.h>
+#include <simde/x86/sse2.h>
 
 #if defined(_MSC_VER) && !defined(__clang__)
   #include <intrin.h>

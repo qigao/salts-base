@@ -499,3 +499,17 @@ On Windows x64 LLVM-MinGW, the installed archive and headers passed inspection
 for the legacy certificate and random API removal. The archive defines
 `asn1_validate` and the Core import library defines `secure_random`.
 The seven ASN.1 test targets and all 15 scan benchmark cases passed.
+
+## Windows ARM64 SIMD compile failures
+
+- On MSVC ARM64, SIMDe's SSE fence uses C11 atomics. Include `<stdatomic.h>`
+  before the SIMDe SSE2 header in C code. The MSVC presets already pass
+  `/experimental:c11atomics`.
+- LLVM-MinGW ARM64 can expose the CRC intrinsics on a baseline build. Apply
+  Clang's `target("crc")` to the CRC routine. On Windows builds without CRC in
+  the compiler baseline, check the processor feature before dispatch.
+- MSVC C does not provide `max_align_t`. CSV's slab payload uses Core's
+  portable alignment type. Validate with the full `tests-msvc` graph and
+  `slate test --preset tests --filter test_csv` on LLVM-MinGW.
+- A failed pooled frame copy leaves the output untouched. Initialize the
+  output before checking it in `slate test --preset tests --filter test_frame_parser`.

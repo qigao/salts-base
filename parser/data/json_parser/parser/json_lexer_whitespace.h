@@ -2,6 +2,7 @@
 #define JSON_LEXER_WHITESPACE_H
 
 #include <core/scan.h>
+#include <stdatomic.h>
 #include <simde/x86/sse2.h>
 
 #include <stdbool.h>

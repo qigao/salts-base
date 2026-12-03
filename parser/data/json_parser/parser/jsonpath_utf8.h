@@ -1,9 +1,9 @@
 #ifndef JSONPATH_UTF8_H
 #define JSONPATH_UTF8_H
 
-#include <simde/x86/sse2.h>
-
 #include <stddef.h>
+#include <stdatomic.h>
+#include <simde/x86/sse2.h>
 
 /* Number of Unicode code points in a UTF-8 byte slice (RFC 9535 length() on a
  * string counts characters, not bytes): every byte that is not a continuation

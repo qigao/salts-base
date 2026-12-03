@@ -29,6 +29,16 @@
   #define TLV_CRC32_ARM_HW 0
 #endif
 
+#if defined(_M_ARM64) && !defined(__ARM_FEATURE_CRC32)
+  #define TLV_CRC32_ARM_PROBE 1
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN 1
+  #endif
+  #include <windows.h>
+#else
+  #define TLV_CRC32_ARM_PROBE 0
+#endif
+
 /* Precomputed IEEE 802.3 (0xEDB88320) Slicing-by-8 lookup tables (8 KiB). */
 static const uint32_t TLV_CRC32_TABLE[8][256] = {
     {
@@ -426,6 +436,9 @@ static TLV_TARGET_PCLMUL uint32_t tlv_crc32_pclmul(uint32_t crc, const uint8_t *
 #endif
 
 #if TLV_CRC32_ARM_HW
+#if defined(__clang__)
+__attribute__((target("crc")))
+#endif
 static uint32_t tlv_crc32_arm_hw(uint32_t crc, const uint8_t *p, size_t len) {
     uint32_t state = ~crc;
     while (len >= 8U) {
@@ -460,6 +473,11 @@ uint32_t tlv_crc32_update(uint32_t crc, const void *buf, size_t len) {
 
     const uint8_t *p = (const uint8_t *)buf;
 #if TLV_CRC32_ARM_HW
+  #if TLV_CRC32_ARM_PROBE
+    if (!IsProcessorFeaturePresent(PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE)) {
+        return tlv_crc32_sb8(crc, p, len);
+    }
+  #endif
     return tlv_crc32_arm_hw(crc, p, len);
 #elif TLV_CRC32_X86
     if (len >= 64U && tlv_cpu_has_pclmul()) {
