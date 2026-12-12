@@ -18,7 +18,6 @@
     "cron",
     "parser",
     "unicode",
-    "media",
     "third_party"
   ],
   "presets": {

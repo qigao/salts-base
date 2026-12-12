@@ -15,31 +15,16 @@
     "libjpeg-turbo": {
       "kind": "external",
       "when": { "os": ["windows", "linux", "android"] },
-      "package": { "provider": "vcpkg", "name": "libjpeg-turbo", "pc": "libjpeg" }
+      "package": {
+        "provider": "vcpkg",
+        "name": "libjpeg-turbo",
+        "pc": "libjpeg"
+      }
     },
     "libyuv": {
-      "kind": "prebuilt",
+      "kind": "external",
       "when": { "os": ["windows", "linux", "android"] },
-      "public": {
-        "includeDirs": ["$vcpkg/include"],
-        "deps": ["libjpeg-turbo"]
-      },
-      "variants": [
-        {
-          "when": { "os": "windows", "driver": "llvm-mingw" },
-          "public": { "libs": ["$vcpkgConfig/lib/libyuv.dll.a"] },
-          "runtimeBins": ["$vcpkgConfig/bin/libyuv.dll"]
-        },
-        {
-          "when": { "os": "windows", "driver": "msvc" },
-          "public": { "libs": ["$vcpkgConfig/lib/libyuv.lib"] },
-          "runtimeBins": ["$vcpkgConfig/bin/libyuv.dll"]
-        },
-        {
-          "when": { "os": ["linux", "android"] },
-          "public": { "libs": ["$vcpkgConfig/lib/libyuv.a"] }
-        }
-      ]
+      "package": { "provider": "vcpkg", "name": "libyuv", "pc": "libyuv" }
     }
   }
 }
