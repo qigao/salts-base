@@ -25,7 +25,7 @@ Strings, concurrency, native I/O, parsers and Unicode ship in the SaltsBase SDK.
   case folding, text segmentation and bidirectional processing.
 - **Portable SIMD** — 128-bit vector operations through `simd.h`, with bounded
   scanning shared by Core strings and selected parser paths.
-- **Device and media support** — serial ports, audio/video/screen capture and playback.
+- **Serial ports** — device I/O through the Serial module.
 
 ## Modules
 
@@ -41,21 +41,19 @@ Slate module manifests declare each target and its link dependencies.
 | ASN.1 BER/DER and MIB/OID tooling | `asn1` | [asn1.h](parser/asn1/include/asn1.h), `asn1_value.h`, [mib_compiler.h](parser/asn1/include/mib_compiler.h) |
 | SIMD | `simd` | [`simd.h`](simd/include/simd.h) |
 | Serial ports | `serial` | [`serial.h`](serial/include/serial.h) |
-| Media | `media` | [`capture.h`](media/include/capture.h), `playback.h` |
 | Scheduling | `cron` | [`cron.h`](cron/include/cron.h) |
 | Tests and benchmarks | `tinytest` | [`tinytest.h`](tinytest/include/tinytest.h), `tinytest.hpp` |
 
-Core, Unicode and Media build as shared libraries. NativeIO and Serial build
+Core and Unicode build as shared libraries. NativeIO and Serial build
 as static libraries. `<salts.h>` is the Core umbrella. Other modules expose
-their own headers.
+their own headers. Audio, video and screen capture and playback have moved to
+[TurboMedia](https://github.com/qigao/turbomedia).
 
 ## Quick start
 
 Build from the repository root with [Slate 0.1.24](https://github.com/qigao/slates-build/releases/tag/v0.1.24),
 Ninja, Git, Python 3.12+, curl, pkgconf and the compiler for the target
 platform. Slate exports SDK metadata from each library's `install` record.
-For Linux Media system dependencies, see the package installation
-step in the [CI workflow](.github/workflows/native-ci.yml).
 
 Copy [`.env.example`](.env.example) to `.env` and fill in the paths for your
 platform. Slate reads `.env` from the project root and gives process
@@ -146,11 +144,7 @@ See the [platform definitions](slates/Platforms.json) for exact triplets.
 Each root contains the matching vcpkg triplet directory. Linux and macOS
 profiles use a native compiler on the indicated architecture. The macOS x64
 profile requires an existing `x64-osx` SDK. The checked-in macOS release
-descriptor covers ARM64. Linux Media
-uses the system PipeWire, SPA, X11 and Xext development libraries. Set
-`SALTS_BUILD_PIPEWIRE_INCLUDE_DIR` and `SALTS_BUILD_SPA_INCLUDE_DIR` to the
-installed header directories. macOS Media uses
-the Xcode SDK's AVFoundation and ScreenCaptureKit frameworks.
+descriptor covers ARM64.
 
 For Android, point `ANDROID_NDK_TOOLCHAIN_DIR` to
 `toolchains/llvm/prebuilt/<host-tag>` in the NDK. For Windows ARM64 MSVC use
@@ -167,11 +161,10 @@ Cross builds use the configured host-tool roots for re2c and Lemon. Use
 
 CI builds and installs the complete graph, runs the formal suite on native
 runners and checks 16 KiB ELF load alignment for the Android Core, Unicode
-and Media shared libraries.
+and regex parser shared libraries.
 The Linux x64 Clang ThreadSanitizer job tests with `tsan` and stages its
-instrumented SDK with `tsan-release`. Its software audio-monitor test requires
-PulseAudio and its utilities. The job archives the staged SDK as a workflow
-artifact. [Native CI workflow](.github/workflows/native-ci.yml)
+instrumented SDK with `tsan-release`.
+The job archives the staged SDK as a workflow artifact. [Native CI workflow](.github/workflows/native-ci.yml)
 
 ## Usage
 
@@ -191,12 +184,12 @@ exports `share/slate/salts/pkg.json` and `lib/pkgconfig/salts.pc`. Set
 
 Add `salts` to the consumer's `private.deps` or `public.deps`. Libraries with
 an `install` record export `share/slate/<target>/pkg.json`, including Unicode,
-Media, Serial, Coroutine, NativeIO, ASN.1, SIMD, URI and TinyTest.
+Serial, Coroutine, NativeIO, ASN.1, SIMD, URI and TinyTest.
 Consumers can also import the `cyaml_json_adapter` and
 `json_cserde_adapter` SDK packages. Their static package manifests include
 their parser and serialization link dependencies. Rebuild applications that
-previously linked the Unicode or Media static archive and deploy the matching
-shared libraries with them. Use a matching compiler ABI and build configuration.
+previously linked the Unicode static archive and deploy the matching
+shared library with them. Use a matching compiler ABI and build configuration.
 Make required shared libraries available on the application's runtime search path.
 
 Applications using Zstandard link it directly.

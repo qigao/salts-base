@@ -387,20 +387,10 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           packages=(ninja-build pkg-config)
-          if [[ '${{ matrix.id }}' == linux-* ]]; then
-            packages+=(libpipewire-0.3-dev libx11-dev libxext-dev)
-          fi
           if [[ '${{ matrix.slate_compiler }}' == clang ]]; then
             packages+=(clang llvm)
           fi
-          if [[ '${{ matrix.tsan }}' == 'true' ]]; then
-            packages+=(pulseaudio pulseaudio-utils)
-          fi
           sudo apt-get install --yes --no-install-recommends "${packages[@]}"
-          if [[ '${{ matrix.id }}' == linux-* ]]; then
-            echo "SALTS_BUILD_PIPEWIRE_INCLUDE_DIR=/usr/include/pipewire-0.3" >> "$GITHUB_ENV"
-            echo "SALTS_BUILD_SPA_INCLUDE_DIR=/usr/include/spa-0.2" >> "$GITHUB_ENV"
-          fi
 
       - name: Install macOS build tools
         if: runner.os == 'macOS'
@@ -579,7 +569,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $readelf = Join-Path $env:ANDROID_NDK_HOME 'toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf'
-          foreach ($library in @('libsalts.so', 'libunicode.so', 'libmedia.so', 'libsalts_parser_regex.so')) {
+          foreach ($library in @('libsalts.so', 'libunicode.so', 'libsalts_parser_regex.so')) {
             $path = "build/slate-${{ matrix.id }}/stage/lib/$library"
             $headers = & $readelf --program-headers --wide $path
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

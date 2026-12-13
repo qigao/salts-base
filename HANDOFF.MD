@@ -1,5 +1,18 @@
 # Native thread runtime verification
 
+## Media extraction and SDK qualification
+
+After Media moved to TurboMedia, [11 profiles failed during Slate doctor](https://github.com/qigao/salts-base/actions/runs/48910710494).
+Slate resolves declared external targets even when no remaining target links them.
+The unused libyuv provider required pkg-config metadata absent from the cache.
+Removing the Media-only providers, manifest dependencies, miniaudio registry and
+Linux capture prerequisites restores the Base graph. Android checks the three
+remaining project shared libraries for 16 KiB LOAD alignment.
+
+On Windows x64 LLVM-MinGW with Slate 0.1.24 and vcpkg-cache 0.1.9, the tests
+graph had 226 targets and all 173 tests passed. The release install exported 27
+package manifests without Media dependencies and packaged successfully.
+
 ## Slate migration and SDK compatibility
 
 The Slate presets own library builds, tests, benchmarks and SDK staging.

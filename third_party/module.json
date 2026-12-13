@@ -7,24 +7,6 @@
     "simde": {
       "kind": "external",
       "package": { "provider": "vcpkg", "name": "simde" }
-    },
-    "miniaudio": {
-      "kind": "external",
-      "package": { "provider": "vcpkg", "name": "miniaudio" }
-    },
-    "libjpeg-turbo": {
-      "kind": "external",
-      "when": { "os": ["windows", "linux", "android"] },
-      "package": {
-        "provider": "vcpkg",
-        "name": "libjpeg-turbo",
-        "pc": "libjpeg"
-      }
-    },
-    "libyuv": {
-      "kind": "external",
-      "when": { "os": ["windows", "linux", "android"] },
-      "package": { "provider": "vcpkg", "name": "libyuv", "pc": "libyuv" }
     }
   }
 }
