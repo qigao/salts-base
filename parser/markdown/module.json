@@ -27,7 +27,7 @@
       "install": {
         "headers": [
           {
-            "from": "include",
+            "from": "include/markdown.h",
             "to": "include"
           }
         ]
@@ -46,6 +46,14 @@
         ],
         "deps": [
           "markdown_parser"
+        ]
+      },
+      "install": {
+        "headers": [
+          {
+            "from": "include/markdown_html.h",
+            "to": "include"
+          }
         ]
       }
     }
